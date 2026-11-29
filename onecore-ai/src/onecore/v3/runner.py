@@ -120,12 +120,27 @@ def _validate_resource_evidence(
         raise ValueError("V3 CPU resource benchmark must contain zero optimizer updates")
 
     model_report = report.get("model_report")
+    if not isinstance(model_report, dict):
+        raise ValueError("V3 CPU resource benchmark model report is missing")
+    if model_report.get("architecture_version") != "onecore-v3-corrected-spec-3":
+        raise ValueError("V3 CPU resource benchmark model report architecture version mismatch")
+    if model_report.get("config_sha256") != config_fingerprint:
+        raise ValueError("V3 CPU resource benchmark model report config fingerprint mismatch")
     if (
-        not isinstance(model_report, dict)
-        or model_report.get("config_sha256") != config_fingerprint
-        or model_report.get("trainable_parameters") != 39_906_568
+        isinstance(model_report.get("trainable_parameters"), bool)
+        or model_report.get("trainable_parameters") != 86_152_897
     ):
-        raise ValueError("V3 CPU resource benchmark model report does not match the exact V3 architecture")
+        raise ValueError("V3 CPU resource benchmark model report must contain exactly 86,152,897 trainable parameters")
+    if (
+        isinstance(model_report.get("text_vocab_size"), bool)
+        or model_report.get("text_vocab_size") != 32_000
+    ):
+        raise ValueError("V3 CPU resource benchmark model report text vocabulary must be exactly 32,000")
+    if (
+        isinstance(model_report.get("unified_vocab_size"), bool)
+        or model_report.get("unified_vocab_size") != 33_048
+    ):
+        raise ValueError("V3 CPU resource benchmark model report unified vocabulary must be exactly 33,048")
 
     shape_distributions = report.get("shape_distributions")
     if not isinstance(shape_distributions, dict):

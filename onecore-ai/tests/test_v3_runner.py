@@ -21,7 +21,13 @@ def _resource_report():
         "github_sha": "a" * 40,
         "cpu": {"cuda_available": False, "threads": 4},
         "optimizer_updates": 0,
-        "model_report": {"config_sha256": "a" * 64, "trainable_parameters": 39_906_568},
+        "model_report": {
+            "architecture_version": "onecore-v3-corrected-spec-3",
+            "config_sha256": "a" * 64,
+            "trainable_parameters": 86_152_897,
+            "text_vocab_size": 32_000,
+            "unified_vocab_size": 33_048,
+        },
         "shape_distributions": {
             "image_width": {"count": 100, "min": 128.0, "median": 512.0, "p95": 1024.0, "max": 2048.0},
             "image_height": {"count": 100, "min": 128.0, "median": 512.0, "p95": 1024.0, "max": 2048.0},
@@ -137,6 +143,20 @@ def test_v3_training_requires_a_measured_resource_report(tmp_path):
     assert len(digest) == 64
     with pytest.raises(ValueError, match="resource benchmark report is supplied"):
         _validate(None)
+
+def test_v3_resource_evidence_requires_the_exact_corrected_spec_3_model_contract(tmp_path):
+    for field, value, message in (
+        ("architecture_version", "onecore-v3-corrected-spec-2", "architecture version mismatch"),
+        ("trainable_parameters", 39_906_568, "86,152,897 trainable parameters"),
+        ("text_vocab_size", 4096, "text vocabulary must be exactly 32,000"),
+        ("unified_vocab_size", 5144, "unified vocabulary must be exactly 33,048"),
+    ):
+        report = _resource_report()
+        report["model_report"][field] = value
+        path = tmp_path / f"wrong-{field}.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        with pytest.raises(ValueError, match=message):
+            _validate(path)
 
 
 def test_v3_resource_evidence_must_match_exact_config_manifest_and_tokenizer(tmp_path):
