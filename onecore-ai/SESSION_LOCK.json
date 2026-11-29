@@ -1,17 +1,15 @@
 {
   "schema_version": 1,
   "status": "active",
-  "holder": "OpenAI ChatGPT",
-  "session_id": "onecore-report-contract-20261129-0940",
-  "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-11-29T09:40:00Z",
-  "lease_expires_at_utc": "2026-11-29T10:25:00Z",
-  "base_head_sha": "2384c7177c2442bc2ceb1aa8a9e6749dd9797731",
-  "planned_scope": "Fail-closed validation of corrected-spec-3 CPU benchmark report against exact run, config, corpus, tokenizer, five-family measurements; focused tests and canonical Verify. No optimizer training, no workflow dispatch, no main merge.",
+  "holder": "ChatGPT GPT-6",
+  "session_id": "onecore-corrected-spec3-resource-parameter-contract-20261130-01",
+  "client": "ChatGPT",
+  "started_at_utc": "2026-11-29T21:13:00Z",
+  "lease_expires_at_utc": "2026-11-29T22:13:00Z",
+  "base_head_sha": "6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f",
+  "planned_scope": "Correct and regression-test the fail-closed corrected-spec-3 CPU resource-report validator, including its exact 86,152,897 parameter contract and config/corpus/tokenizer/run bindings. Update the durable handover with exact results. No CPU workflow dispatch, no optimizer training, no checkpoint writes, no PR merge, no main mutation, no parallel branch/model.",
   "last_released_at_utc": null,
-  "last_session_summary": null,
-  "last_verified_branch_head": "2384c7177c2442bc2ceb1aa8a9e6749dd9797731",
-  "last_result": null,
-  "released_at_utc": null,
-  "released_from_head_sha": null
+  "last_session_summary": "The previous report-contract session lock expired without a final handover. Live branch is 6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f; PR #12 remains open and unmerged. CI Verify #860 and #859 passed; both skipped real CPU benchmark, corpus restore, step-zero checkpoint audit and held-out evaluation. Source package #65 succeeded. Review found runner._validate_resource_evidence still expects prototype parameter count 39,906,568 although corrected-spec-3 report is 86,152,897, which would reject any valid CPU benchmark report.",
+  "last_verified_branch_head": "6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f",
+  "last_result": "New session acquired to repair the exact stale parameter-count contract and add regression tests. Training and workflow dispatch remain blocked."
 }
