@@ -25,18 +25,30 @@ _DATA_CLASS_ALIASES = {
 
 
 def classify_record_data(record: dict[str, Any]) -> str:
+    """Classify local fixture provenance before trusting an explicit data_class label."""
     explicit = str(record.get("data_class", "")).strip().lower()
-    if explicit in DATA_CLASSES:
-        return explicit
-    if explicit in _DATA_CLASS_ALIASES:
-        return _DATA_CLASS_ALIASES[explicit]
     source_url = str(record.get("source_url", "")).strip().lower()
+
+    # A local source URI is authoritative provenance. Never let a conflicting
+    # external label (including staged/reviewed aliases) promote local fixtures.
     if source_url == "local://onecore-bootstrap":
         return "bootstrap"
     if source_url.startswith("local://onecore-verified-curriculum"):
         return "synthetic"
     if source_url.startswith("local://owner-created"):
         return "owner_curated"
+    if source_url.startswith("local://"):
+        if explicit in DATA_CLASSES and explicit != "external":
+            return explicit
+        alias = _DATA_CLASS_ALIASES.get(explicit)
+        if alias is not None and alias != "external":
+            return alias
+        return "other"
+
+    if explicit in DATA_CLASSES:
+        return explicit
+    if explicit in _DATA_CLASS_ALIASES:
+        return _DATA_CLASS_ALIASES[explicit]
     if source_url.startswith(("http://", "https://")):
         return "external"
     return "other"
