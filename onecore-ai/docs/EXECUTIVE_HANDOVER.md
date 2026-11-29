@@ -51,6 +51,13 @@ The 4K artifact `15256164799` remains immutable historical evidence only; it is 
 - Test coverage: text 22,758; tool 400; image 10; audio 148; video 10.
 - Provenance caveat: 37 historical source rows were not found and 1,302 non-external rows were excluded; no synthetic rows were added. Do not claim complete restoration of every historic source row.
 
+## Data rights and license review status — unresolved
+
+- The active `data/sources.yaml` registry contains 58 source definitions: 48 enabled, 10 disabled and 10 marked `requires_access: true`.
+- The source registry and `data/manifest.schema.json` contain no license, commercial-use or human-review evidence fields. No license-review or license-evidence file is tracked under `onecore-ai/`.
+- No repository-backed human license review is recorded for these sources. Commercial eligibility therefore remains unverified; source names, URLs, access flags and SHA-256 digests are not permission evidence. Do not mark any source commercially approved until a human review and its actual terms/evidence are recorded.
+- Access authorization and license permission are separate checks. The 10 access-restricted sources remain subject to their access controls.
+
 ## Implementation and verification status — current code head passed
 
 The current implementation includes:
@@ -60,8 +67,9 @@ The current implementation includes:
 - lazy public exports in onecore-ai/src/onecore/v3/__init__.py so tokenizer/config tooling does not load all training/data/evaluation dependencies unnecessarily;
 - a corrected artifact-download redirect handler that does not forward GitHub bearer credentials to external signed storage URLs;
 - descendant-aware Linux process-tree RSS sampling in resource_benchmark.py: the sampler walks every /proc/<pid>/task/<tid>/children list recursively and sums RSS for the parent, worker and visible descendants.
+- fail-closed source classification in onecore/data.py: known local bootstrap, synthetic-curriculum and owner-created URIs override conflicting explicit external labels; unknown local URIs cannot be promoted by external/staged/reviewed labels.
 
-Current validated code head: **5eddc1e9ffbf5f9843197c1ea087a785ed828abb**.
+Current validated code head: **65335754a31b43dc2964c55bb7efac705650984f**.
 
 Verification on the current corrected-spec-3 code head:
 - CI push run **46233345742**: success; **210 tests passed in 12.52s**. Compile, exact architecture/parameter/FLOPs/T-LDM checks, the single-model/fail-closed policy and FineWeb-2 exact cursor-resume smoke test all passed.
@@ -93,7 +101,7 @@ After the first update, run a separate non-zero-step checkpoint continuation aud
 
 - Repository: jonsnow-org/Lena9.
 - Active branch: research/onecore-v3-implementation.
-- PR **#12**: https://github.com/jonsnow-org/Lena9/pull/12 — open, unmerged, target main; its head is the verified code commit 5eddc1e9ffbf5f9843197c1ea087a785ed828abb.
+- PR **#12**: https://github.com/jonsnow-org/Lena9/pull/12 — open, unmerged, target main; its head is the verified code commit 65335754a31b43dc2964c55bb7efac705650984f.
 - main remains unchanged. Do not merge PR #12 while its target is main; this session's scope explicitly forbids changes to main. The RSS fix is already committed and verified on the active branch, with no uncommitted change left behind.
 - PR #7 and issue #6 were reviewed and are unrelated to OneCore. No additional OneCore PR or issue was open.
 - Session lease onecore-rss-tree-audit-20261129-0921 was acquired by commit 627a766292e8aabe9d15dfe47985bc1d8a46585f and is released in the final handover commit. At release, SESSION_LOCK.json is set to released and holder/session/expiry are cleared. The verified code head recorded at release is 5eddc1e9ffbf5f9843197c1ea087a785ed828abb.
@@ -110,7 +118,21 @@ After the first update, run a separate non-zero-step checkpoint continuation aud
 - Training gates remain closed: corrected-spec-3 has no successful real CPU RSS/throughput benchmark and no current-config real-artifact step-zero checkpoint audit. The optional benchmark, checkpoint audit, corpus restore and held-out evaluation jobs were skipped in both new Verify runs. No optimizer update or training occurred; the training workflow still contains its fail-closed && false guard. The older step-zero audit from a prior configuration is not valid for corrected-spec-3 and must not be reused.
 - Provenance caveat remains: 37 historical source rows were not found and 1,302 non-external rows were excluded; no synthetic rows were added. Do not claim complete restoration of every historical source row.
 - Do not repeat: runs 46135365352/46135343020; successful tokenizer adoption 46135570153; corpus conversion/restoration; old-config checkpoint audit; or any prior benchmark attempt with unchanged code/inputs. Do not start optimizer training, run a benchmark without the authorized manual workflow path, or weaken the training guard.
-- Next exact engineering step: inspect onecore-ai/src/onecore/v3/resource_evidence.py functions verify_resource_benchmark_artifact and verify_resource_benchmark_report_binding against the report schema emitted by resource_benchmark._run_parent; extend only the existing tests in onecore-ai/tests/test_v3_resource_evidence.py if a concrete binding gap is found. Keep benchmark dispatch and optimizer training unexecuted until the required gates and owner authorization are satisfied.
+- Follow-up review in the next session inspected verify_resource_benchmark_artifact and verify_resource_benchmark_report_binding against _github_run_identity and the emitted report schema. The run/repository/ref/commit binding and GitHub artifact ID/name/size/digest/expiry/ownership checks align; no concrete gap was found, so no resource_evidence code change was made.
+
+## Latest maintenance session — 2026-11-29 (fail-closed local-source classification)
+
+- Initial branch head: `ba841b7f3787087707ad35cac03bf18ab0eeeb0f`. Lease acquisition commit: `a038f832de4bab5296deb64b85bd8ac20a859d57`. Code/test commit: `65335754a31b43dc2964c55bb7efac705650984f`. Only `onecore-ai/src/onecore/data.py` and `onecore-ai/tests/test_v3_manifest.py` changed in the code commit.
+- Engineering change: `classify_record_data` now checks local URI provenance before explicit `data_class`. Known bootstrap, verified-curriculum and owner-created URIs cannot be relabeled external. Any other `local://` URI is non-external even when the explicit label is `external`, `external_staged` or `external_reviewed`. The regression test covers 12 combinations and deliberately supplies well-formed revision/hash metadata to prove that metadata shape cannot override local provenance.
+- Verification: push Verify run **46234013650** and PR Verify run **46234017763** both succeeded on code head `65335754a31b43dc2964c55bb7efac705650984f`; **222 tests passed** in 9.10s and 10.44s respectively. The compile, architecture/FLOPs/T-LDM, single-model/fail-closed policy and FineWeb-2 cursor-resume steps also passed. Source package run **46234013675** succeeded; artifact **15298608762**, size **248,193 bytes**, SHA-256 `6abe981b97a4df73b2fd682a757631683ea875a9eb2a47c142baae12ed15a175`.
+- In push run 46234013650, corpus restore job 141256174115, held-out evaluation job 141256174387, step-zero checkpoint audit job 141256174719 and CPU benchmark job 141256174832 were **skipped**. In PR run 46234017763, checkpoint audit job 141256220168, held-out evaluation job 141256220169, corpus restore job 141256220645 and CPU benchmark job 141256220706 were **skipped**. These are not passes.
+- The previous session's descendant-aware RSS fix remains verified: commit `5eddc1e9ffbf5f9843197c1ea087a785ed828abb`, with 210 tests passing in push/PR runs 46233345742 and 46233350938. The RSS sampler fix does not substitute for a real CPU benchmark.
+- Resource-evidence review: `_github_run_identity` emits run ID, repository, ref and SHA; report binding checks those exact fields. Artifact metadata verification checks the successful manual run identity, successful required jobs, artifact name, positive size/ID, SHA-256 format, expiry state and owning run. Existing regression tests cover mismatches; no concrete binding gap was found.
+- CPU benchmark status: the only manual dispatches found on this branch remain runs **681**, **700** and **736**, all failed. Run 681's failure artifact reports only 16 eligible video rows against 100 required (84 rejected by resource caps); run 736 failed tests before the benchmark gate; no new manual CPU run has occurred after the RSS fix. Failure artifact 15033704533 is 593 bytes with SHA-256 `5852f1f58228f458fef3ca2ad1729e7d4633677dab8c8995622971a9e3df4abd`; it is not a measurement.
+- Checkpoint status: no corrected-spec-3 step-zero audit, completed training checkpoint, non-zero-step continuation proof or held-out evaluation exists. The older audit artifact 15114513841 (SHA-256 `74b2ad26addbd974ed7eafd57dc8b68baeed19a8426c83051c5becde2d25dca9`) is only a 1,494-byte report for `onecore-v3-prototype-2`: global_step 0, optimizer_updates 0, optimizer_state_entries 0, checkpoint_file_retained false and quality_certified false. Its recorded checkpoint hash is not a retained checkpoint file and is not compatible evidence for corrected-spec-3.
+- Artifact integrity checked live: corpus artifact 14892594659 SHA-256 `302e6eb082ad82ee892b00153ac068f60505cdf5de5d14f3b82a919e576740a2` and conversion report 14893020087 SHA-256 `151677083079aee3cfe5a39cbe07fbd47908e9c74560312cef9c137c64fcd1ba` remain present/unexpired through 2026-12-24. Adopted tokenizer artifact 15258954403 SHA-256 `0fb1339bded0560673dc794b02e25e72b8c2014d940d02a63940147908e809b0` remains present/unexpired through 2027-02-26. The source package artifact is code-only and contains no weights or corpus.
+- Data rights: registry/schema review found 58 sources (48 enabled, 10 disabled, 10 access-restricted), no license/commercial-review fields and no tracked license evidence files. No source was reclassified or approved; commercial rights remain unverified pending documented human review. Conversion lineage still records 37 unmatched historical rows and 1,302 non-external rows excluded, with zero synthetic rows added; this does not prove license eligibility.
+- No CPU benchmark, corpus restore, checkpoint audit, held-out evaluation or optimizer training was run or requested in this session. The `&& false` training guard remains untouched. The next external prerequisite is an owner-initiated manual CPU benchmark for corrected-spec-3; after it passes, run the real-artifact step-zero audit and obtain explicit owner authorization before any optimizer update.
 
 ## Mandatory multi-client coordination protocol
 

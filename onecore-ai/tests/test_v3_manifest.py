@@ -3,7 +3,11 @@ import hashlib
 import pytest
 from PIL import Image
 
-from onecore.data import classify_record_data, external_record_is_trainable, has_immutable_external_provenance
+from onecore.data import (
+    classify_record_data,
+    external_record_is_trainable,
+    has_immutable_external_provenance,
+)
 
 from onecore.v3.manifest import assert_v3_external_coverage, validate_v3_manifest
 
@@ -28,7 +32,9 @@ def _external(source_id, row_id):
     ],
 )
 @pytest.mark.parametrize("explicit_class", ["external", "external_staged", "external_reviewed"])
-def test_local_source_uri_cannot_be_promoted_by_external_class(source_url, expected_class, explicit_class):
+def test_local_source_uri_cannot_be_promoted_by_external_class(
+    source_url, expected_class, explicit_class
+):
     record = {
         "source_url": source_url,
         "data_class": explicit_class,
