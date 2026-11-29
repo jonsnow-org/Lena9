@@ -1,15 +1,17 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT GPT-6",
-  "session_id": "onecore-corrected-spec3-resource-parameter-contract-20261130-01",
-  "client": "ChatGPT",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-11-29T21:13:00Z",
-  "lease_expires_at_utc": "2026-11-29T22:13:00Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f",
   "planned_scope": "Correct and regression-test the fail-closed corrected-spec-3 CPU resource-report validator, including its exact 86,152,897 parameter contract and config/corpus/tokenizer/run bindings. Update the durable handover with exact results. No CPU workflow dispatch, no optimizer training, no checkpoint writes, no PR merge, no main mutation, no parallel branch/model.",
-  "last_released_at_utc": null,
-  "last_session_summary": "The previous report-contract session lock expired without a final handover. Live branch is 6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f; PR #12 remains open and unmerged. CI Verify #860 and #859 passed; both skipped real CPU benchmark, corpus restore, step-zero checkpoint audit and held-out evaluation. Source package #65 succeeded. Review found runner._validate_resource_evidence still expects prototype parameter count 39,906,568 although corrected-spec-3 report is 86,152,897, which would reject any valid CPU benchmark report.",
-  "last_verified_branch_head": "6573ff4abfc3d08cfc3ae53a83cfd3dc07a1f17f",
-  "last_result": "New session acquired to repair the exact stale parameter-count contract and add regression tests. Training and workflow dispatch remain blocked."
+  "last_released_at_utc": "2026-11-29T21:22:10.197Z",
+  "last_session_summary": "Fixed the corrected-spec-3 resource validator's stale prototype parameter check and added regression coverage.",
+  "last_verified_branch_head": "e2ddb10ecb99924f9209f79ec5bb536a3f740351",
+  "last_result": "CI push #863 and PR #864 succeeded with 223 tests each; source package #67 succeeded (artifact 15329238784, 250422 bytes). CPU benchmark, step-zero checkpoint audit, corpus restore and held-out evaluation were skipped; no training or optimizer update occurred. PR #12 remains open and unmerged. Main unchanged.",
+  "released_at_utc": "2026-11-29T21:22:10.197Z",
+  "released_from_head_sha": "e2ddb10ecb99924f9209f79ec5bb536a3f740351"
 }
