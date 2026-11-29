@@ -692,6 +692,36 @@ def test_monitored_subprocess_samples_parent_and_worker_rss_and_emits_heartbeats
     assert heartbeats and heartbeats[-1][0] >= heartbeats[0][0]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RSS sampling uses Linux /proc")
+def test_monitored_subprocess_includes_grandchild_rss():
+    from onecore.v3.resource_benchmark import (
+        _load_current_rss_bytes,
+        _run_monitored_subprocess,
+    )
+
+    baseline_parent_rss = _load_current_rss_bytes()
+    grandchild_code = (
+        "import time; "
+        "payload = bytearray(32 * 1024 * 1024); "
+        "[(payload.__setitem__(index, 1)) for index in range(0, len(payload), 4096)]; "
+        "time.sleep(0.4)"
+    )
+    code = (
+        "import subprocess, sys, time; "
+        f"grandchild = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
+        "time.sleep(0.35); grandchild.wait()"
+    )
+    completed, observed_tree_peak = _run_monitored_subprocess(
+        [sys.executable, "-c", code],
+        timeout=10,
+        poll_interval=0.01,
+        heartbeat_interval=0.05,
+    )
+
+    assert completed.returncode == 0
+    assert observed_tree_peak >= baseline_parent_rss + 16 * 1024 * 1024
+
+
 def test_atomic_progress_snapshot_replaces_the_previous_state_without_partial_files(tmp_path):
     from onecore.v3.resource_benchmark import _write_json_atomic
 

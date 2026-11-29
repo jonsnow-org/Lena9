@@ -895,17 +895,54 @@ def _load_pid_rss_bytes(pid: int) -> int:
     return 0
 
 
+def _load_process_tree_rss_bytes(root_pid: int) -> int:
+    """Return the sampled RSS sum for a process and all visible descendants."""
+    if isinstance(root_pid, bool) or not isinstance(root_pid, int) or root_pid < 1:
+        raise ValueError("root_pid must be a positive process ID")
+
+    pending = [root_pid]
+    visited: set[int] = set()
+    total_rss = 0
+    while pending:
+        pid = pending.pop()
+        if pid in visited:
+            continue
+        visited.add(pid)
+        total_rss += _load_pid_rss_bytes(pid)
+
+        # A process may create children from any of its threads. Linux exposes
+        # each thread's child PIDs separately, so inspect every task directory.
+        task_root = Path(f"/proc/{pid}/task")
+        try:
+            tasks = tuple(task_root.iterdir())
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                child_values = (task / "children").read_text(encoding="utf-8").split()
+            except OSError:
+                continue
+            for child_value in child_values:
+                try:
+                    child_pid = int(child_value)
+                except ValueError:
+                    continue
+                if child_pid > 0 and child_pid not in visited:
+                    pending.append(child_pid)
+    return total_rss
+
+
 def _run_monitored_subprocess(
     command: list[str], *, timeout: int,
     poll_interval: float = RSS_SAMPLE_INTERVAL_SECONDS,
     heartbeat_interval: float = 30.0,
     heartbeat_callback: Callable[[float, int], None] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], int]:
-    """Run one worker and sample the combined parent+child resident set.
+    """Run one worker and sample RSS for this process and every descendant.
 
-    The child also reports its kernel ru_maxrss high-water mark. The sampled
-    process-tree value complements that exact per-process figure; a separate
-    sum of per-process high-water marks is reported as a conservative bound.
+    The /proc traversal follows children created by any process thread, not only
+    the direct worker PID. The worker also reports its kernel ru_maxrss high-water
+    mark; sampled process-tree RSS complements that per-process measurement.
     """
     if not sys.platform.startswith("linux"):
         raise RuntimeError("process-tree RSS sampling requires a Linux runner")
@@ -917,7 +954,7 @@ def _run_monitored_subprocess(
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    peak_tree_rss = _load_current_rss_bytes() + _load_pid_rss_bytes(process.pid)
+    peak_tree_rss = _load_process_tree_rss_bytes(os.getpid())
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
@@ -935,7 +972,7 @@ def _run_monitored_subprocess(
             break
         except subprocess.TimeoutExpired:
             current_tree_rss = (
-                _load_current_rss_bytes() + _load_pid_rss_bytes(process.pid)
+                _load_process_tree_rss_bytes(os.getpid())
             )
             peak_tree_rss = max(peak_tree_rss, current_tree_rss)
             now = time.monotonic()
@@ -943,7 +980,7 @@ def _run_monitored_subprocess(
                 heartbeat_callback(now - started, peak_tree_rss)
                 last_heartbeat = now
 
-    peak_tree_rss = max(peak_tree_rss, _load_current_rss_bytes())
+    peak_tree_rss = max(peak_tree_rss, _load_process_tree_rss_bytes(os.getpid()))
     if heartbeat_callback is not None:
         heartbeat_callback(time.monotonic() - started, peak_tree_rss)
     completed = subprocess.CompletedProcess(
