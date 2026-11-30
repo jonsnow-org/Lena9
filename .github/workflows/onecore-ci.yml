@@ -577,6 +577,7 @@ jobs:
       - name: Install OneCore and range-artifact dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e "onecore-ai[dev,corpus-restore]"
 
+      # Keep the benchmark at the production loader's four-frame window; 64 MPF admits one native 8K frame.
       - name: Benchmark validated real-corpus samples without downloading the full archive
         env:
           PYTHONPATH: onecore-ai/src
@@ -594,7 +595,6 @@ jobs:
             --threads 4 --iterations 5 \
             --max-image-megapixels 2 \
             --max-audio-seconds 5 \
-            # Match the production loader's four-frame window while allowing one native 8K frame.
             --max-video-megapixel-frames 64 \
             --max-video-frames 4 \
             --output "$RUNNER_TEMP/onecore-v3-resource-benchmark.json"
