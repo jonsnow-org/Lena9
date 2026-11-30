@@ -3,12 +3,13 @@ import hashlib
 import imageio.v2 as imageio
 import numpy as np
 import pytest
+import soundfile as sf
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from onecore.v3.config import V3Config
 from onecore.v3.core import BOS, IMAGE_START, TEXT_START, VIDEO_END
-from onecore.v3.inference import OneCoreV3Inference, _save_video_chunks, main
+from onecore.v3.inference import OneCoreV3Inference, _save_audio, _save_video_chunks, main
 from onecore.v3.training import OneCoreV3Objective
 from onecore.v3.vision import image_dimensions_for_patch_budget
 
@@ -69,6 +70,11 @@ def test_runtime_generates_text_conditioned_audio_and_transcribes_resampled_audi
     )
     assert waveform.shape == (1, 1, 129)
     assert torch.isfinite(waveform).all()
+    audio_path = tmp_path / "generated.wav"
+    _save_audio(audio_path, waveform, runtime.config.audio_sample_rate)
+    saved_audio, saved_rate = sf.read(audio_path, dtype="float32", always_2d=True)
+    assert saved_rate == runtime.config.audio_sample_rate
+    assert saved_audio.shape == (129, 1)
 
     recorded_audio = torch.zeros(1, 1, 1600)
     transcript = runtime.transcribe_audio(
@@ -164,3 +170,22 @@ def test_paired_image_objective_alternates_caption_to_image_and_image_to_caption
     assert seq[image_end_index + 1].item() == model.cfg.special_id(TEXT_START)
     assert seq[image_end_index + 2:image_end_index + 5].tolist() == [10, 11, 12]
     assert media_first["tldm_loss"].item() == 0.0
+
+
+def test_video_export_produces_a_decodable_mp4_file(tmp_path):
+    path = tmp_path / "generated.mp4"
+    chunks = [
+        torch.zeros(1, 2, 3, 16, 24),
+        torch.ones(1, 1, 3, 16, 24),
+    ]
+    _save_video_chunks(path, chunks, fps=12.0)
+    assert path.is_file() and path.stat().st_size > 100
+
+    reader = imageio.get_reader(str(path), format="FFMPEG")
+    try:
+        decoded = list(reader)
+    finally:
+        reader.close()
+    assert len(decoded) == 3
+    assert decoded[0].shape == (16, 24, 3)
+    assert decoded[-1].shape == (16, 24, 3)
