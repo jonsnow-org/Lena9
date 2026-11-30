@@ -177,7 +177,12 @@ def test_v3_joint_loader_emits_five_families_and_resumes_exact_source_cursors(tm
         assert all(set(item.batch) == {item.family} for item in first)
         assert first[0].batch["text"]["input_ids"].shape[1] <= 16
         assert first[1].batch["tool"]["input_ids"].shape[1] <= 16
-        assert first[2].batch["image"]["images"].shape == (1, 3, 64, 64)
+        assert first[2].batch["image"]["images"].shape == (1, 3, 8, 8)
+        assert first[2].metadata["source_width"] == 2
+        assert first[2].metadata["source_height"] == 2
+        assert first[2].metadata["width"] == 8
+        assert first[2].metadata["height"] == 8
+        assert first[2].metadata["patch_budget"] >= 1
         assert first[3].batch["audio"]["waveform"].shape[-1] == 24
         assert first[3].batch["audio"]["sample_rate"] == 24_000
         assert first[4].batch["video"]["frames"].shape == (1, 2, 3, 64, 64)
