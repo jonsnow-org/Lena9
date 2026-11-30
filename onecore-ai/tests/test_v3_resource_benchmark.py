@@ -281,6 +281,78 @@ def test_tokenizer_artifact_filename_is_taken_from_its_own_evidence():
     with pytest.raises(ValueError, match="plain tokenizer JSON filename"):
         _tokenizer_members(names, {"tokenizer_file": "../tokenizer.json"})
 
+def test_select_corrected_spec_sidecar_ignores_historical_prototype_sidecar():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    current_filename = "onecore-tokenizer-text32000-adopted-20261128.json"
+    old_filename = "onecore-tokenizer-text32000-prototype-2.json"
+    current_member = current_filename + ".evidence.json"
+    old_member = old_filename + ".evidence.json"
+    current = {
+        "architecture_family": "onecore-v3",
+        "architecture_version": config.architecture_version,
+        "config_sha256": config.fingerprint,
+        "vocab_size_actual": config.text_vocab_size,
+        "tokenizer_file": current_filename,
+    }
+    old = {
+        "architecture_family": "onecore-v3",
+        "architecture_version": "onecore-v3-prototype-2",
+        "config_sha256": "0" * 64,
+        "vocab_size_actual": 4096,
+        "tokenizer_file": old_filename,
+    }
+    names = [current_filename, current_member, old_filename, old_member]
+    selected_member, selected_evidence = _select_corrected_spec_tokenizer_evidence(
+        names,
+        {
+            current_member: json.dumps(current).encode("utf-8"),
+            old_member: json.dumps(old).encode("utf-8"),
+        },
+        config,
+    )
+    assert selected_member == current_member
+    assert selected_evidence == current
+
+
+def test_select_corrected_spec_sidecar_fails_closed_on_ambiguous_matches():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    names = []
+    payloads = {}
+    for index in range(2):
+        filename = f"tokenizer-{index}.json"
+        member = filename + ".evidence.json"
+        names.extend([filename, member])
+        payloads[member] = json.dumps({
+            "architecture_family": "onecore-v3",
+            "architecture_version": config.architecture_version,
+            "config_sha256": config.fingerprint,
+            "vocab_size_actual": config.text_vocab_size,
+            "tokenizer_file": filename,
+        }).encode("utf-8")
+    with pytest.raises(ValueError, match="exactly one tokenizer evidence sidecar"):
+        _select_corrected_spec_tokenizer_evidence(names, payloads, config)
+
+
+def test_select_corrected_spec_sidecar_rejects_missing_or_invalid_payload():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    names = ["tokenizer.json", "tokenizer.json.evidence.json"]
+    with pytest.raises(ValueError, match="exactly one tokenizer evidence sidecar"):
+        _select_corrected_spec_tokenizer_evidence(names, {}, config)
+    with pytest.raises(ValueError, match="invalid tokenizer evidence sidecar"):
+        _select_corrected_spec_tokenizer_evidence(
+            names, {"tokenizer.json.evidence.json": b"{not-json"}, config,
+        )
+
+
 def test_sequence_length_distributions_use_real_tokenizer_and_external_train_only(tmp_path):
     import hashlib
 
