@@ -1,11 +1,17 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-readiness-audit-20261130-automation-04",
-  "client": "ChatGPT scheduled supervisor",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-11-30T06:51:36Z",
-  "lease_expires_at_utc": "2026-11-30T07:21:36Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "b6d75c8fa0b5388bd99a00c43cbd25f931e072a5",
-  "planned_scope": "Record the 2026-11-30 live readiness audit inside onecore-ai/docs/EXECUTIVE_HANDOVER.md: latest Verify runs, unresolved manual CPU benchmark, checkpoint/evaluation state, source-registry snapshot drift and training-request/adopted-tokenizer mapping risk. No source-code, request, workflow, main, V2, corpus, tokenizer, benchmark, checkpoint or training changes."
+  "planned_scope": "Record the 2026-11-30 live readiness audit inside onecore-ai/docs/EXECUTIVE_HANDOVER.md: latest Verify runs, unresolved manual CPU benchmark, checkpoint/evaluation state, source-registry snapshot drift and training-request/adopted-tokenizer mapping risk. No source-code, request, workflow, main, V2, corpus, tokenizer, benchmark, checkpoint or training changes.",
+  "last_released_at_utc": "2026-11-30T07:05:47.907Z",
+  "last_session_summary": "Completed the 2026-11-30 live readiness/provenance audit. Latest code Verify #876/#877 and lease-only Verify #878/#879 passed 225 tests each; manual CPU run #867 failed before measurement and no rerun exists. Recorded StackV2 source-snapshot drift and unresolved training-request mapping to the adopted 32K tokenizer. No code, request, workflow, checkpoint or training changes.",
+  "last_verified_branch_head": "b6d75c8fa0b5388bd99a00c43cbd25f931e072a5",
+  "last_result": "Handover updated after lease acquisition commit 2a760317af71127b9cb6c24a14066d1ca6199f46. Push/PR Verify #876/#877 and lease-only #878/#879 all passed 225 tests each; CPU, corpus restore, current-config step-zero and held-out jobs were skipped. Manual #867 failed before measurement on historical tokenizer sidecar; code alias fix is CI-tested but not manually re-benchmarked. No completed training checkpoint, non-zero resume proof or held-out evaluation. Artifacts remain present/unexpired; rights unverified; StackV2 registry drift and training-request/adopted-tokenizer mapping require reconciliation. PR #12 remains open/unreviewed; main unchanged.",
+  "released_at_utc": "2026-11-30T07:05:47.907Z",
+  "released_from_head_sha": "b6d75c8fa0b5388bd99a00c43cbd25f931e072a5"
 }
