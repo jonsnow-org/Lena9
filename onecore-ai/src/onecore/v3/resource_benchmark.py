@@ -100,11 +100,11 @@ PINNED_V3_BENCHMARK_ARTIFACTS: dict[str, dict[str, Any]] = {
         "digest": "sha256:151677083079aee3cfe5a39cbe07fbd47908e9c74560312cef9c137c64fcd1ba",
     },
     "tokenizer": {
-        "artifact_id": 14894835517,
-        "workflow_run_id": 45336933362,
-        "name": "onecore-v3-tokenizer-45325008221",
-        "size_in_bytes": 394_036,
-        "digest": "sha256:47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6",
+        "artifact_id": 15258954403,
+        "workflow_run_id": 46135570153,
+        "name": "onecore-v3-tokenizer-32000-adopted-45336933362",
+        "size_in_bytes": 787_772,
+        "digest": "sha256:0fb1339bded0560673dc794b02e25e72b8c2014d940d02a63940147908e809b0",
     },
 }
 
@@ -2286,8 +2286,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-corpus-run-id", type=int, default=45325008221)
     parser.add_argument("--report-artifact-id", type=int, default=14893020087)
     parser.add_argument("--expected-report-run-id", type=int, default=45325008221)
-    parser.add_argument("--tokenizer-artifact-id", type=int, default=14894835517)
-    parser.add_argument("--expected-tokenizer-run-id", type=int, default=45336933362)
+    parser.add_argument("--tokenizer-artifact-id", type=int, default=15258954403)
+    parser.add_argument("--expected-tokenizer-run-id", type=int, default=46135570153)
     parser.add_argument("--output", default="onecore-v3-resource-benchmark.json")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--iterations", type=int, default=MIN_MEASURED_ITERATIONS)

@@ -789,17 +789,45 @@ def test_parent_benchmark_defaults_to_five_measured_iterations_and_rejects_short
     def fake_run_parent(args):
         captured["iterations"] = args.iterations
         captured["video_budget"] = args.max_video_megapixel_frames
+        captured["tokenizer_artifact_id"] = args.tokenizer_artifact_id
+        captured["tokenizer_run_id"] = args.expected_tokenizer_run_id
         return 0
 
     monkeypatch.setattr(benchmark, "_run_parent", fake_run_parent)
     assert benchmark.main(["--github-token", "test-token"]) == 0
     assert captured["iterations"] == 5
     assert captured["video_budget"] == 16.0
+    pinned_tokenizer = benchmark.PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    assert captured["tokenizer_artifact_id"] == pinned_tokenizer["artifact_id"] == 15258954403
+    assert captured["tokenizer_run_id"] == pinned_tokenizer["workflow_run_id"] == 46135570153
     assert benchmark.main(["--github-token", "test-token", "--max-video-megapixels", "1"]) == 0
     assert captured["video_budget"] == 16.0
     with pytest.raises(SystemExit) as error:
         benchmark.main(["--iterations", "4", "--worker-plan", "unused.json"])
     assert error.value.code == 2
+
+
+def test_resource_benchmark_rejects_the_historical_pre_adoption_tokenizer():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    with pytest.raises(RuntimeError, match="must use pinned artifact"):
+        benchmark._pinned_artifact_metadata(
+            "jonsnow-org/Lena9", "test-token", "tokenizer",
+            14894835517, 45336933362,
+        )
+
+
+def test_resource_benchmark_workflow_uses_the_adopted_tokenizer_artifact():
+    from pathlib import Path
+    from onecore.v3 import resource_benchmark as benchmark
+
+    workflow_path = Path(__file__).resolve().parents[2] / ".github/workflows/onecore-ci.yml"
+    workflow = workflow_path.read_text(encoding="utf-8")
+    pinned = benchmark.PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    assert workflow.count("--tokenizer-artifact-id") == 1
+    assert workflow.count("--expected-tokenizer-run-id") == 1
+    assert f"--tokenizer-artifact-id {pinned['artifact_id']}" in workflow
+    assert f"--expected-tokenizer-run-id {pinned['workflow_run_id']}" in workflow
 
 
 def test_video_budget_preserves_native_resolution_and_bounds_total_megapixel_frames():
