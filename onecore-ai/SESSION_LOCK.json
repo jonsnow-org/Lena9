@@ -5,11 +5,11 @@
   "session_id": "onecore-stepzero-checkpoint-audit-20261130-03",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-11-30T20:18:26.391Z",
-  "lease_expires_at_utc": "2026-11-30T21:13:26.391Z",
+  "lease_expires_at_utc": "2026-11-30T21:18:25.912Z",
   "base_head_sha": "d1de020afe8683008013fdd2d131f7b2cd020d11",
   "planned_scope": "Verify the completed corrected-spec-3 CPU resource report and trigger the real-artifact step-zero checkpoint save/restore audit through the existing tagged-push workflow path. Record exact benchmark/audit evidence and release the lease. No optimizer updates, no corpus/tokenizer changes, no training guard changes.",
   "last_released_at_utc": null,
   "last_session_summary": null,
-  "last_verified_branch_head": "d1de020afe8683008013fdd2d131f7b2cd020d11",
-  "last_result": "CPU benchmark run #948 measured successfully; step-zero checkpoint audit not yet run."
+  "last_verified_branch_head": "3285e61e7d2c85829b2477dc5f5abba44acb14f0",
+  "last_result": "CPU benchmark #948 passed and evidence validator fix #952/#953 passed with 247 tests; tagged step-zero checkpoint audit is being triggered."
 }
