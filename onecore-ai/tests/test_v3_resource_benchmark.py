@@ -917,14 +917,28 @@ def test_video_budget_preserves_native_resolution_and_bounds_total_megapixel_fra
         24, 3840 * 2160 / 1_000_000,
         max_video_megapixel_frames=16.0, max_video_frames=16,
     ) == 1
+    # A single native 8K frame exceeds the old 16 MPF cap, but fits the
+    # 64 MPF budget used with the production loader's four-frame window.
     assert _bounded_video_frame_count(
         1, 7680 * 4320 / 1_000_000,
         max_video_megapixel_frames=16.0, max_video_frames=16,
     ) == 0
+    assert _bounded_video_frame_count(
+        24, 7680 * 4320 / 1_000_000,
+        max_video_megapixel_frames=64.0, max_video_frames=4,
+    ) == 1
 
 
-def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkeypatch, tmp_path):
-    from pathlib import Path
+@pytest.mark.parametrize(
+    ("width", "height", "budget", "max_frames", "expected_frames"),
+    [
+        (1920, 1080, 16.0, 16, 7),
+        (7680, 4320, 64.0, 4, 1),
+    ],
+)
+def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(
+    monkeypatch, tmp_path, width, height, budget, max_frames, expected_frames,
+):
     from onecore.v3 import resource_benchmark as benchmark
 
     monkeypatch.setattr(benchmark, "TASK_GROUPS", {"video": {"video_caption"}})
@@ -949,8 +963,8 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
                     "video": {
                         "frames": [f"assets/video/{record_id}/frame-{frame:03d}.png" for frame in range(24)],
                         "timestamps": [frame / 24 for frame in range(24)],
-                        "width": 1920,
-                        "height": 1080,
+                        "width": width,
+                        "height": height,
                         "frame_count": 24,
                     }
                 },
@@ -965,8 +979,8 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
         manifests,
         max_image_megapixels=2.0,
         max_audio_seconds=5.0,
-        max_video_megapixel_frames=16.0,
-        max_video_frames=16,
+        max_video_megapixel_frames=budget,
+        max_video_frames=max_frames,
     )
 
     for split, quota in (("train", 100), ("validation", 10), ("test", 10)):
@@ -979,16 +993,17 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
         }
         for row in rows:
             video = row["assets"]["video"]
-            assert (video["width"], video["height"]) == (1920, 1080)
-            assert len(video["frames"]) == 7
-            assert video["frame_count"] == 7
-            assert len(video["timestamps"]) == 7
+            assert (video["width"], video["height"]) == (width, height)
+            assert len(video["frames"]) == expected_frames
+            assert video["frame_count"] == expected_frames
+            assert len(video["timestamps"]) == expected_frames
             view = row["benchmark_view"]
             assert view["transform"] == "prefix_frame_window_under_megapixel_frame_budget"
             assert view["source_frame_count"] == 24
-            assert view["selected_frame_count"] == 7
-            assert view["selected_megapixel_frames"] <= 16.0
-            assert view["selected_megapixel_frames"] == pytest.approx(14.5152)
+            assert view["selected_frame_count"] == expected_frames
+            expected_megapixel_frames = width * height / 1_000_000 * expected_frames
+            assert view["selected_megapixel_frames"] <= budget
+            assert view["selected_megapixel_frames"] == pytest.approx(expected_megapixel_frames)
 
     for split, path in manifests.items():
         assert path.read_text(encoding="utf-8") == originals[split]

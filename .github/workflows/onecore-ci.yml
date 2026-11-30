@@ -594,8 +594,9 @@ jobs:
             --threads 4 --iterations 5 \
             --max-image-megapixels 2 \
             --max-audio-seconds 5 \
-            --max-video-megapixels 1 \
-            --max-video-frames 16 \
+            # Match the production loader's four-frame window while allowing one native 8K frame.
+            --max-video-megapixel-frames 64 \
+            --max-video-frames 4 \
             --output "$RUNNER_TEMP/onecore-v3-resource-benchmark.json"
 
       - name: Upload measured resource evidence
