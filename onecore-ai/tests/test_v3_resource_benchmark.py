@@ -228,6 +228,69 @@ def test_family_worker_warms_backward_before_measuring_throughput(monkeypatch, t
     assert result["forward_backward_seconds_mean"] > 0
 
 
+@pytest.mark.parametrize(
+    ("family", "loaded_kind"),
+    [("image", "image"), ("audio", "audio"), ("video", "video")],
+)
+def test_modality_diagnostic_reconstruction_uses_decoder_native_target_shapes(family, loaded_kind):
+    from types import SimpleNamespace
+    from onecore.v3 import resource_benchmark as benchmark
+
+    config = SimpleNamespace(
+        image_size=64, audio_sample_rate=24_000,
+        video_generation_chunk_frames=4,
+    )
+
+    if loaded_kind == "image":
+        source = torch.rand(1, 3, 256, 384)
+
+        class FakeModel:
+            def forward_image(self, images):
+                target = torch.nn.functional.interpolate(
+                    images.float(), size=(64, 64), mode="bilinear", align_corners=False,
+                )
+                return target, SimpleNamespace(commitment_loss=torch.tensor(0.0))
+
+        loss = benchmark._diagnostic_reconstruction_loss(FakeModel(), family, source, config)
+        assert loss.item() == pytest.approx(0.0)
+        return
+
+    if loaded_kind == "audio":
+        source = torch.rand(1, 24_000)
+        expected_mel = torch.rand(1, 151, 80)
+
+        class FakeModel:
+            def _waveform_to_log_mel(self, waveform, sample_rate):
+                assert waveform is source and sample_rate == 24_000
+                return expected_mel
+
+            def forward_audio(self, waveform, sample_rate):
+                assert waveform is source and sample_rate == 24_000
+                return expected_mel.clone(), SimpleNamespace(commitment_loss=torch.tensor(0.25))
+
+        loss = benchmark._diagnostic_reconstruction_loss(FakeModel(), family, source, config)
+        assert loss.item() == pytest.approx(0.25)
+        return
+
+    source = torch.rand(1, 3, 3, 32, 48)
+    timestamps = torch.tensor([[0.0, 0.04, 0.08]])
+
+    class FakeModel:
+        def forward_video_chunks(self, frames, timestamps, frame_chunk_size):
+            assert timestamps is not None and frame_chunk_size == 4
+            normalized = torch.nn.functional.interpolate(
+                frames.flatten(0, 1).float(), size=(64, 64),
+                mode="bilinear", align_corners=False,
+            ).reshape(1, 3, 3, 64, 64)
+            yield normalized[:, :2]
+            yield normalized[:, 2:]
+
+    loss = benchmark._diagnostic_reconstruction_loss(
+        FakeModel(), family, (source, timestamps), config,
+    )
+    assert loss.item() == pytest.approx(0.0)
+
+
 def test_manifest_bundle_fingerprint_matches_serialized_identity(tmp_path):
     import hashlib
 
@@ -602,8 +665,6 @@ def test_joint_worker_uses_onecore_v3_objective_for_all_five_micro_batches(
                 audio_commitment=0.25, audio_adversarial=0.1, video_flow=1.0,
                 video_reconstruction=1.0, video_temporal=1.0, alignment=0.1,
             )
-            self.image_discriminator = None
-            self.audio_discriminator = None
 
         def __call__(self, batch):
             family, payload = next(iter(batch.items()))

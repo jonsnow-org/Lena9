@@ -1260,6 +1260,73 @@ def _objective_batch_for_family(
     raise ValueError(f"unsupported objective micro-batch family: {family}")
 
 
+def _diagnostic_reconstruction_loss(
+    model: Any, family: str, loaded: Any, config: V3Config,
+) -> torch.Tensor:
+    """Compute reconstruction diagnostics in each modality's native target space.
+
+    Image/video decoders emit the configured image size, while source assets may
+    be much larger. Audio decoding emits log-mel frames, not waveform samples.
+    Normalize only the temporary benchmark target; never mutate corpus assets.
+    """
+    if family == "image":
+        target = F.interpolate(
+            loaded.float(), size=(config.image_size, config.image_size),
+            mode="bilinear", align_corners=False,
+        )
+        reconstruction, _encoding = model.forward_image(loaded)
+        if reconstruction.shape != target.shape:
+            raise RuntimeError(
+                "image reconstruction shape mismatch: "
+                f"predicted={tuple(reconstruction.shape)}, target={tuple(target.shape)}"
+            )
+        return F.mse_loss(reconstruction, target)
+
+    if family == "audio":
+        target = model._waveform_to_log_mel(
+            loaded, sample_rate=config.audio_sample_rate,
+        )
+        reconstruction, encoding = model.forward_audio(
+            loaded, sample_rate=config.audio_sample_rate,
+        )
+        if reconstruction.shape != target.shape:
+            raise RuntimeError(
+                "audio log-mel reconstruction shape mismatch: "
+                f"predicted={tuple(reconstruction.shape)}, target={tuple(target.shape)}"
+            )
+        return F.mse_loss(reconstruction, target) + encoding.commitment_loss
+
+    if family == "video":
+        video, timestamps = loaded
+        batch, frames = video.shape[:2]
+        target = F.interpolate(
+            video.flatten(0, 1).float(),
+            size=(config.image_size, config.image_size),
+            mode="bilinear", align_corners=False,
+        ).reshape(batch, frames, 3, config.image_size, config.image_size)
+        offset = 0
+        losses: list[torch.Tensor] = []
+        for reconstruction in model.forward_video_chunks(
+            video, timestamps=timestamps,
+            frame_chunk_size=config.video_generation_chunk_frames,
+        ):
+            expected = target[:, offset:offset + reconstruction.shape[1]]
+            if reconstruction.shape != expected.shape:
+                raise RuntimeError(
+                    "video reconstruction shape mismatch: "
+                    f"predicted={tuple(reconstruction.shape)}, target={tuple(expected.shape)}"
+                )
+            losses.append(F.mse_loss(reconstruction, expected))
+            offset += reconstruction.shape[1]
+        if offset != frames:
+            raise RuntimeError("video benchmark did not process every selected frame")
+        if not losses:
+            raise RuntimeError("video benchmark produced no reconstruction chunks")
+        return torch.stack(losses).mean()
+
+    raise ValueError(f"unsupported reconstruction diagnostic family: {family}")
+
+
 def _worker(plan_path: Path, tokenizer_path: Path | None, threads: int,
             iterations: int) -> dict[str, Any]:
     started = time.perf_counter()
@@ -1298,36 +1365,13 @@ def _worker(plan_path: Path, tokenizer_path: Path | None, threads: int,
                 if backward:
                     loss.backward()
                 return float(loss.detach())
-            if family == "image":
-                reconstruction, _encoding = model.forward_image(tensor)
-                loss = F.mse_loss(reconstruction, tensor)
-                if backward:
-                    loss.backward()
-                return float(loss.detach())
-            if family == "audio":
-                reconstruction, encoding = model.forward_audio(
-                    tensor, sample_rate=config.audio_sample_rate,
+            if family in {"image", "audio", "video"}:
+                loss = _diagnostic_reconstruction_loss(
+                    model, family, loaded, config,
                 )
-                loss = F.mse_loss(reconstruction, tensor) + encoding.commitment_loss
                 if backward:
                     loss.backward()
                 return float(loss.detach())
-
-            offset = 0
-            losses: list[float] = []
-            for reconstruction in model.forward_video_chunks(
-                video, timestamps=timestamps,
-                frame_chunk_size=config.video_generation_chunk_frames,
-            ):
-                expected = video[:, offset:offset + reconstruction.shape[1]]
-                loss = F.mse_loss(reconstruction, expected)
-                if backward:
-                    loss.backward()
-                losses.append(float(loss.detach()))
-                offset += reconstruction.shape[1]
-            if offset != video.shape[1]:
-                raise RuntimeError("video benchmark did not process every selected frame")
-            return float(sum(losses) / max(1, len(losses)))
 
         warmup_forward_started = time.perf_counter()
         with torch.no_grad():
@@ -1551,8 +1595,8 @@ def _joint_worker(
                     "but do not form a contrastive batch for alignment loss"
                 ),
                 "optional_discriminators_included": (
-                    objective.image_discriminator is not None
-                    or objective.audio_discriminator is not None
+                    getattr(objective, "image_discriminator", None) is not None
+                    or getattr(objective, "audio_discriminator", None) is not None
                 ),
                 "gradient_accumulation": (
                     "one backward per family in text/tool/image/audio/video order; "
