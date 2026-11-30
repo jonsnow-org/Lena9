@@ -25,7 +25,7 @@ Corrected-spec-3 supersedes corrected-spec-2 (4,096 text tokens, 5,144 unified t
 
 ## Shared model path
 
-Text tokens, tool prompts/actions, image latents, waveform-audio latents and video-frame latents are projected into shared width and processed by the same recurrent semantic core. A modality embedding marks the token family. The text output projection is tied to the text embedding. Image, audio and video retain modality-specific codecs and flow heads, while all tasks use the common semantic core.
+Text tokens, tool prompts/actions, image codes, waveform-audio codes, video-frame codes and motion codes are processed by the same recurrent semantic core. A modality embedding marks the token family. The text output projection is tied to the text embedding. The canonical core contains its image/audio/motion projection encoders and decoders plus three modality codebooks; it does not register the standalone experimental codec classes in vision.py, audio.py or video.py. This keeps one parameter set, one checkpoint and the exact corrected-spec-3 count.
 
 A joint optimizer update accumulates one micro-batch from each family in the order text, tool, image, audio, video and performs one optimizer step after the five losses are accumulated.
 
@@ -60,6 +60,6 @@ These are analytic counts, not measured runtime. Theoretical parameter storage: 
 
 ## Known limitations and promotion rules
 
-The model is untrained. Image, audio and video generation quality is unmeasured; attention remains quadratic; the audio codec is not a production speech/music system; video uses bounded temporal windows. Do not claim production readiness or certified quality until a trained checkpoint passes independent real-data evaluation and human review.
+The model is untrained. Image, audio and video generation/perception quality is unmeasured; attention remains quadratic. Image generation is patch-token-budgeted (default 64×64; larger dimensions consume more of the 512-token context). Image perception currently returns a caption/description, not general visual question answering, object detection or segmentation. Audio generation decodes the predicted mel representation with a 24-iteration Griffin–Lim baseline, not a production neural vocoder; speech transcription is chunked into 10-second windows. Video training samples a deterministic contiguous window of at most four 64×64 frames per row/epoch, while inference autoregressively generates 1–1,200 frames in chunks and exports a silent H.264 MP4. Generated MP4 has no audio track. These are engineering paths, not quality guarantees. Do not claim production readiness or certified quality until a trained checkpoint passes independent real-data evaluation and human review.
 
 Training remains blocked until a real CPU benchmark and real-artifact step-zero checkpoint audit pass for the exact corrected-spec-3 config/tokenizer and the owner explicitly authorizes the first five-update segment. Preserve the fail-closed training guard.

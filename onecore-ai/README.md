@@ -14,7 +14,7 @@ The repository owner's current contract is `onecore-v3-corrected-spec-3`:
 - **86,152,897 trainable parameters**; the text embedding and output head are tied and counted once.
 - Width 1,024; four unique Transformer blocks reused over three cycles; eight attention heads; SwiGLU hidden width 2,730; context 512.
 - One shared text embedding and tied output projection.
-- Image, waveform-audio and video paths use their modality codecs and flow heads while sharing the semantic core.
+- Image, waveform-audio and video use the canonical core's modality projections, vector quantizers and decoders while sharing the same semantic core and checkpoint. Experimental codec classes in vision.py, audio.py and video.py are not registered in this model.
 - Native T-LDM uses 16 latent slots and the same Transformer and tied text head. It adds zero trainable parameters. Its configured objective weight is 0.15 for text and tool batches.
 
 Corrected-spec-3 supersedes the historical corrected-spec-2 contract (4,096 text tokens, 5,144 unified IDs and 57,579,201 parameters). This is an architecture and checkpoint-lineage change, not a tokenizer-only change. See `docs/ADR-corrected-spec-3.md`.
@@ -31,6 +31,12 @@ The active tokenizer is being adopted without refitting from the immutable histo
 - Validation/test rows used: 0; V2 tokenizer imported: false. The tokenizer JSON bytes must remain unchanged; only the evidence sidecar is re-attested with the corrected-spec-3 tokenizer-contract fingerprint.
 
 The 4K tokenizer artifact `15256164799` is retained as immutable historical evidence, not as the active tokenizer. The original corpus artifact `14892594659` remains the pinned data input; do not redownload or refit without proof that an artifact is missing, expired or corrupt. The conversion report records 37 unmatched historical source rows and 1,302 non-external rows excluded; no synthetic data was added.
+
+## Multimodal runtime
+
+The inference entry point exposes the canonical shared model through text-conditioned image/audio/video generation and image/audio-to-text perception. Video inference streams up to 1,200 frames in bounded chunks and can write a playable H.264 MP4; the four-frame cap remains the training sample window, not the inference duration. Image inputs preserve aspect ratio within the shared 512-token patch budget. Audio input is resampled to 24 kHz for transcription; generated audio uses the current Griffin-Lim waveform reconstruction baseline.
+
+The exact task matrix, CLI examples, context/resolution limits and quality caveats are in docs/MULTIMODAL_RUNTIME.md. These paths are implemented and CI-tested, but no modality quality is certified before training and held-out evaluation.
 
 ## Source layout and workflows
 
