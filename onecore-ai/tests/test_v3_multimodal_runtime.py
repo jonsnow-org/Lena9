@@ -71,7 +71,7 @@ def test_runtime_generates_conditioned_variable_resolution_images_and_describes_
     assert isinstance(description, str)
 
 
-def test_runtime_generates_text_conditioned_audio_and_transcribes_resampled_audio():
+def test_runtime_generates_text_conditioned_audio_and_transcribes_resampled_audio(tmp_path):
     runtime = _runtime()
     waveform = runtime.generate_audio(
         "piece_4", samples=129, temperature=0.5, top_k=3
@@ -191,9 +191,14 @@ def test_video_export_produces_a_decodable_mp4_file(tmp_path):
 
     reader = imageio.get_reader(str(path), format="FFMPEG")
     try:
-        decoded = list(reader)
+        # Read a fixed number of frames directly. Some ffmpeg builds report an
+        # unknown/infinite stream length to ImageIO's iterator and cause it to
+        # attempt an unbounded count before yielding the first frame.
+        decoded = [reader.get_data(index) for index in range(3)]
+        metadata = reader.get_meta_data()
     finally:
         reader.close()
     assert len(decoded) == 3
     assert decoded[0].shape == (16, 24, 3)
     assert decoded[-1].shape == (16, 24, 3)
+    assert metadata["fps"] == pytest.approx(12.0, rel=0.05)
