@@ -343,8 +343,11 @@ class OneCoreV3Inference:
     def describe_image(self, image: torch.Tensor | np.ndarray, *,
                        max_new_tokens: int = 64) -> str:
         """Perceive an image and generate a text description using the shared core."""
-        if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 256:
-            raise ValueError("max_new_tokens must be an integer from 1 to 256")
+        if (
+            isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int)
+            or not 1 <= max_new_tokens <= min(256, self.config.max_sequence_length - 5)
+        ):
+            raise ValueError("max_new_tokens must fit the shared context and be from 1 to 256")
         pixels = self._image_input_tensor(image)
         patch_budget = self.config.max_sequence_length - 4 - max_new_tokens
         pixels = fit_images_to_patch_budget(pixels, self.config.patch_size, patch_budget)

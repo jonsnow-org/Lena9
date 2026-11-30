@@ -499,15 +499,15 @@ class V3JointDataLoader:
             image_path = self._resolve_asset(relative, record_id)
             try:
                 image_patch_budget = self.config.max_sequence_length - (57 if condition_ids is not None else 4)
-            with Image.open(image_path) as image:
-                image = image.convert("RGB")
-                source_width, source_height = image.size
-                target_height, target_width = image_dimensions_for_patch_budget(
-                    source_height, source_width, self.config.patch_size, image_patch_budget
-                )
-                if (target_width, target_height) != image.size:
-                    image = image.resize((target_width, target_height), Image.Resampling.BICUBIC)
-                pixels = np.asarray(image, dtype=np.float32).copy() / 255.0
+                with Image.open(image_path) as image:
+                    image = image.convert("RGB")
+                    source_width, source_height = image.size
+                    target_height, target_width = image_dimensions_for_patch_budget(
+                        source_height, source_width, self.config.patch_size, image_patch_budget
+                    )
+                    if (target_width, target_height) != image.size:
+                        image = image.resize((target_width, target_height), Image.Resampling.BICUBIC)
+                    pixels = np.asarray(image, dtype=np.float32).copy() / 255.0
             finally:
                 self._release_asset(relative, image_path)
             tensor = torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0).contiguous()
