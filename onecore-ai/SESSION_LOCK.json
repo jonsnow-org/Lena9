@@ -2,14 +2,14 @@
   "schema_version": 1,
   "status": "active",
   "holder": "ChatGPT",
-  "session_id": "onecore-v3-donor-audit-20261201-02",
+  "session_id": "onecore-v3-runner-safety-cleanup-20261201-03",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-11-30T22:56:16.062Z",
-  "lease_expires_at_utc": "2026-11-30T23:51:16.062Z",
-  "base_head_sha": "371fdd6e51c8dd434d0c37eac2bded48c71718fb",
-  "planned_scope": "Fix floating-point bound in donor spectral-energy report; rerun V3 verification; then complete isolated real Qwen3 weight audit. Do not alter OneCore weights/checkpoints/tokenizer/corpus/training guard.",
+  "started_at_utc": "2026-11-30T23:54:07.630Z",
+  "lease_expires_at_utc": "2026-12-01T00:49:07.630Z",
+  "base_head_sha": "41e527db95507de03874fdd1655cbaef18278667",
+  "planned_scope": "Remove the unrequested donor-weight audit side system added after the handover and correct the V3 training runner's video window to the canonical four-frame configuration; add regression tests, run focused/full verification, and update the handover. Do not change model weights, tokenizer, corpus, checkpoint lineage, training guard, or run optimizer updates.",
   "last_released_at_utc": "2026-11-30T20:28:33.705Z",
-  "last_session_summary": "Added isolated donor-weight audit and tests; first CI run exposed floating-point cumulative-energy overshoot by 1.19e-7. 251 other tests passed.",
-  "last_verified_branch_head": "371fdd6e51c8dd434d0c37eac2bded48c71718fb",
-  "last_result": "Renewed lease for bounded numeric fix and repeat verification; no donor or OneCore checkpoint weights imported."
+  "last_session_summary": "Current head includes an unrequested Qwen3 donor-audit job/module; #964 executed a read-only 0.6B donor-weight audit. Review also found runner passes video_window_frames=16 although V3Config.max_video_frames=4, which would make training loader initialization fail.",
+  "last_verified_branch_head": "41e527db95507de03874fdd1655cbaef18278667",
+  "last_result": "Scoped lease acquired for bounded safety cleanup and runner configuration fix; no training authorized."
 }
