@@ -49,6 +49,14 @@ def test_image_preprocessing_obeys_patch_budget_and_preserves_aspect_ratio():
     assert (height // 8) * (width // 8) <= 455
     assert abs((width / height) - (7680 / 4320)) < 0.2
 
+    # Extreme portrait/landscape sources must never produce a zero-sized grid.
+    portrait = image_dimensions_for_patch_budget(10000, 8, 8, 455)
+    landscape = image_dimensions_for_patch_budget(8, 10000, 8, 455)
+    for out_h, out_w in (portrait, landscape):
+        assert out_h >= 8 and out_w >= 8
+        assert out_h % 8 == 0 and out_w % 8 == 0
+        assert (out_h // 8) * (out_w // 8) <= 455
+
 
 def test_runtime_generates_conditioned_variable_resolution_images_and_describes_images():
     runtime = _runtime()

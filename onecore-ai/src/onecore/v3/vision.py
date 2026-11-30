@@ -39,8 +39,19 @@ def image_dimensions_for_patch_budget(
         scale = math.sqrt(max_patches / float(grid_h * grid_w))
         grid_h = max(1, int(math.floor(grid_h * scale)))
         grid_w = max(1, int(math.floor(grid_w * scale)))
+        target_ratio = height / float(width)
         while grid_h * grid_w > max_patches:
-            if (grid_h * patch_size) / height >= (grid_w * patch_size) / width:
+            height_candidate_error = (
+                abs(math.log(((grid_h - 1) / grid_w) / target_ratio))
+                if grid_h > 1 else float("inf")
+            )
+            width_candidate_error = (
+                abs(math.log((grid_h / (grid_w - 1)) / target_ratio))
+                if grid_w > 1 else float("inf")
+            )
+            if height_candidate_error == float("inf") and width_candidate_error == float("inf"):
+                raise RuntimeError("unable to fit one image patch within a positive budget")
+            if height_candidate_error <= width_candidate_error:
                 grid_h -= 1
             else:
                 grid_w -= 1
