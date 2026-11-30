@@ -2,14 +2,14 @@
   "schema_version": 1,
   "status": "active",
   "holder": "ChatGPT",
-  "session_id": "onecore-v3-donor-audit-20261201-01",
+  "session_id": "onecore-v3-donor-audit-20261201-02",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-11-30T22:50:33.011Z",
-  "lease_expires_at_utc": "2026-11-30T23:45:33.011Z",
-  "base_head_sha": "cad64970c43fac0f311021e6d16deb77cd1f9650",
-  "planned_scope": "Continue V3-only engineering; inspect actual donor tensors and run isolated non-training feasibility tests; do not change OneCore model weights, checkpoint lineage, tokenizer, corpus or training workflow guard unless validated and covered by tests; maintain existing single-model scope.",
+  "started_at_utc": "2026-11-30T22:56:16.062Z",
+  "lease_expires_at_utc": "2026-11-30T23:51:16.062Z",
+  "base_head_sha": "371fdd6e51c8dd434d0c37eac2bded48c71718fb",
+  "planned_scope": "Fix floating-point bound in donor spectral-energy report; rerun V3 verification; then complete isolated real Qwen3 weight audit. Do not alter OneCore weights/checkpoints/tokenizer/corpus/training guard.",
   "last_released_at_utc": "2026-11-30T20:28:33.705Z",
-  "last_session_summary": "CPU benchmark #948 and corrected-spec-3 real-artifact step-zero checkpoint audit #954 passed; 247 CI tests passed; no optimizer updates.",
-  "last_verified_branch_head": "cad64970c43fac0f311021e6d16deb77cd1f9650",
-  "last_result": "Scoped session active for actual V3 donor feasibility research; no training authorization inferred."
+  "last_session_summary": "Added isolated donor-weight audit and tests; first CI run exposed floating-point cumulative-energy overshoot by 1.19e-7. 251 other tests passed.",
+  "last_verified_branch_head": "371fdd6e51c8dd434d0c37eac2bded48c71718fb",
+  "last_result": "Renewed lease for bounded numeric fix and repeat verification; no donor or OneCore checkpoint weights imported."
 }
