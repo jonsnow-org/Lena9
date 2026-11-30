@@ -26,6 +26,7 @@ def test_canonical_ci_runs_on_the_only_active_branch_and_restore_is_explicit():
     assert "restore_v3_corpus:" in workflow and "benchmark_v3_resources:" in workflow
     assert "inputs.restore_v3_corpus == true" in workflow
     assert "inputs.benchmark_v3_resources == true" in workflow
+    assert "contains(github.event.head_commit.message, '[run-v3-resource-benchmark]')" in workflow
     assert "--max-video-megapixel-frames 64" in workflow
     assert "--max-video-frames 4" in workflow
     assert "--max-video-megapixels 1" not in workflow
