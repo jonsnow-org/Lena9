@@ -355,6 +355,50 @@ def _tokenizer_members(names: list[str], evidence: dict[str, Any]) -> tuple[str,
     return tokenizer_member, evidence_member, filename
 
 
+def _select_corrected_spec_tokenizer_evidence(
+    names: list[str], evidence_payloads: dict[str, bytes], config: V3Config,
+) -> tuple[str, dict[str, Any]]:
+    """Select the unique sidecar attested for the exact active V3 configuration.
+
+    Adopted artifacts may retain historical sidecars. Ignore valid sidecars for
+    older architectures, but fail closed for malformed payloads, ambiguous
+    corrected-spec matches, or a missing tokenizer/member pair.
+    """
+    suffix = ".json.evidence.json"
+    candidates = [
+        name for name in names
+        if PurePosixPath(str(name).replace("\\", "/")).name.endswith(suffix)
+    ]
+    matches: list[tuple[str, dict[str, Any]]] = []
+    for member in candidates:
+        payload = evidence_payloads.get(member)
+        if not isinstance(payload, bytes) or len(payload) > 2 * 1024 * 1024:
+            raise ValueError(f"tokenizer evidence sidecar is missing or exceeds size limit: {member}")
+        try:
+            evidence = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid tokenizer evidence sidecar: {member}") from exc
+        if not isinstance(evidence, dict):
+            raise ValueError(f"tokenizer evidence sidecar must contain a JSON object: {member}")
+        if (
+            evidence.get("architecture_family") != "onecore-v3"
+            or evidence.get("architecture_version") != config.architecture_version
+            or evidence.get("config_sha256") != config.fingerprint
+            or evidence.get("vocab_size_actual") != config.text_vocab_size
+        ):
+            continue
+        _, evidence_member, _ = _tokenizer_members(names, evidence)
+        if evidence_member != member:
+            raise ValueError(f"tokenizer evidence member does not match its tokenizer filename: {member}")
+        matches.append((member, evidence))
+    if len(matches) != 1:
+        raise ValueError(
+            "expected exactly one tokenizer evidence sidecar matching the active corrected-spec config; "
+            f"found {len(matches)} among {len(candidates)} JSON evidence sidecars"
+        )
+    return matches[0]
+
+
 def _safe_relative(value: Any) -> str:
     raw = str(value or "").replace("\\", "/")
     path = PurePosixPath(raw)
@@ -2074,16 +2118,13 @@ def _run_parent(args: argparse.Namespace) -> int:
                 name for name in names
                 if PurePosixPath(str(name).replace("\\", "/")).name.endswith(".json.evidence.json")
             ]
-            if len(evidence_candidates) != 1:
-                raise ValueError(
-                    "tokenizer artifact must contain exactly one JSON evidence sidecar; "
-                    f"found {len(evidence_candidates)}"
-                )
-            with archive.open(evidence_candidates[0]) as stream:
-                evidence_payload = stream.read(2 * 1024 * 1024 + 1)
-            if len(evidence_payload) > 2 * 1024 * 1024:
-                raise ValueError("tokenizer evidence sidecar exceeds the bounded size limit")
-            evidence_metadata = json.loads(evidence_payload.decode("utf-8"))
+            evidence_payloads: dict[str, bytes] = {}
+            for candidate in evidence_candidates:
+                with archive.open(candidate) as stream:
+                    evidence_payloads[candidate] = stream.read(2 * 1024 * 1024 + 1)
+            evidence_member, evidence_metadata = _select_corrected_spec_tokenizer_evidence(
+                names, evidence_payloads, V3Config(),
+            )
             tokenizer_member, evidence_member, tokenizer_filename = _tokenizer_members(
                 names, evidence_metadata,
             )
