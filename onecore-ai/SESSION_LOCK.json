@@ -1,17 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": null,
-  "lease_expires_at_utc": null,
-  "base_head_sha": "bcbaaa5cfbc44f242419c9f10dd55d06a8a0c7b5",
-  "planned_scope": null,
+  "status": "active",
+  "holder": "OpenAI engineering session",
+  "session_id": "onecore-multimodal-integration-20261130-02",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-11-30T17:42:09.000Z",
+  "lease_expires_at_utc": "2026-11-30T18:42:09.000Z",
+  "base_head_sha": "ad8f1ee7856739f993d6b3674bb8fe8de5ab63eb",
+  "planned_scope": "Integrate conditioned image/audio/video perception and generation in the single corrected-spec-3 V3 model; add bounded variable-resolution image handling and true streaming MP4 export; repair inference CLI; add modality regression tests; update handover; keep model config, parameter count and training guard unchanged.",
   "last_released_at_utc": "2026-11-30T17:17:00.000Z",
-  "last_session_summary": "Final handover correction: added sixth manual workflow_dispatch attempt #699, which passed Verify but was cancelled while the old CPU benchmark command was running and published no report. Six manual attempts now explicitly documented; prior video-cap correction, tokenizer fixes and 229-test final CI remain verified.",
-  "last_verified_branch_head": "a9735df0a4812dd34633937cacc8c771aa76f6e3",
-  "last_result": "Six historical manual workflow_dispatch runs identified: #681 video quota failure (16/100 eligible), #699 cancelled during CPU step with no report, #700 long CPU failure with unretrievable terminal logs/no artifact, #736 Verify failed on missing hashlib import before CPU, #867 tokenizer architecture mismatch, #882 rejected two evidence sidecars. Current code/workflow fixes: 64 MPF and 4-frame cap, exact corrected-spec tokenizer sidecar selection, tests pin workflow args. Push #913 and PR #914 passed 229 tests each; package #90 succeeded. CPU benchmark/checkpoint/corpus restore/held-out jobs skipped in #913/#914. No optimizer updates or training. PR #12 remains open/unmerged; main unchanged.",
-  "released_at_utc": "2026-11-30T17:17:00.000Z",
-  "released_from_head_sha": "a9735df0a4812dd34633937cacc8c771aa76f6e3"
+  "last_session_summary": "Starting scoped multimodal engineering after live reconciliation of the six benchmark attempts and current Actions history.",
+  "last_verified_branch_head": "ad8f1ee7856739f993d6b3674bb8fe8de5ab63eb",
+  "last_result": "Lease acquired; no model weights, training or main-branch changes."
 }
