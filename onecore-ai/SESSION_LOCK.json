@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT GPT-6",
-  "session_id": "onecore-doc-consistency-and-benchmark-882-followup-20261130-01",
-  "client": "GitHub connector",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-11-30T10:01:54Z",
-  "lease_expires_at_utc": "2026-11-30T10:51:54Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "689fafd3d6f4ef08c74147e9048667beaaf46c96",
   "planned_scope": "Correct only the stale OneCore data README for corrected-spec-3; clarify in the executive handover that the training workflow re-attests the historical 32K tokenizer source into the adopted corrected-spec-3 form; record the precise StackV2 enabled flag difference, current manual CPU run #882 state and commercial license-evidence limitation. No model code, workflow, training request, corpus snapshot, active source registry, checkpoint, optimizer, main or PR merge changes.",
-  "last_released_at_utc": null,
-  "last_session_summary": null,
-  "last_verified_branch_head": "689fafd3d6f4ef08c74147e9048667beaaf46c96",
-  "last_result": null,
-  "released_at_utc": null,
-  "released_from_head_sha": null
+  "last_released_at_utc": "2026-11-30T10:04:55Z",
+  "last_session_summary": "Corrected the stale data README to the adopted corrected-spec-3 32K data/tokenizer contract; reconciled the precise StackV2 enabled-flag difference and verified that the training workflow intentionally re-attests the pinned tokenizer source to corrected-spec-3. Manual CPU Run #882 Verify passed 225 tests; real CPU measurement job was still in progress and published no artifact at release. No code/model/workflow/request/corpus/checkpoint/training changes.",
+  "last_verified_branch_head": "34ac2427de80c26c2bf3cb59e749d68d11c00e59",
+  "last_result": "Final handover/doc correction commit releases this session lease. Run #882 (46392429382) is still measuring real CPU resources at release; CPU result is unproven until its job and report complete. Verify job 141757950279 passed 225 tests; checkpoint/corpus/held-out jobs were skipped. No optimizer update. PR #12 open/unreviewed; main unchanged. Commercial source rights remain unverified.",
+  "released_at_utc": "2026-11-30T10:04:55Z",
+  "released_from_head_sha": "34ac2427de80c26c2bf3cb59e749d68d11c00e59"
 }
