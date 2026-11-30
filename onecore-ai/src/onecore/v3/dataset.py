@@ -23,6 +23,7 @@ from .checkpoint import V3_DATA_STATE_FORMAT_VERSION, fingerprint_validated_v3_m
 from .config import V3Config
 from .manifest import TASK_GROUPS, read_v3_manifest
 from .tokenizer import verify_v3_tokenizer
+from .vision import image_dimensions_for_patch_budget
 
 FAMILIES = tuple(TASK_GROUPS)
 TASK_TO_FAMILY = {task: family for family, tasks in TASK_GROUPS.items() for task in tasks}
@@ -87,6 +88,11 @@ def _window_start(row_hash: str, epoch: int, maximum: int, family: str) -> int:
         hashlib.sha256(f"{family}:{row_hash}:{epoch}".encode()).digest()[:8], "big"
     )
     return random.Random(seed).randrange(maximum + 1)
+
+
+def _condition_direction(row_hash: str, epoch: int, family: str) -> str:
+    marker = hashlib.sha256(f"{family}:{row_hash}:{epoch}:paired-direction".encode()).digest()[0]
+    return "text_to_media" if marker % 2 == 0 else "media_to_text"
 
 
 def _cursor_id(family: str, source_id: str, revision: str) -> str:
@@ -238,7 +244,7 @@ class V3JointDataLoader:
             "max_text_tokens": self.max_text_tokens,
             "audio_window_seconds": self.audio_window_seconds,
             "video_window_frames": self.video_window_frames,
-            "image_policy": "native_resolution_no_resize",
+            "image_policy": "native_resolution_with_aspect_preserving_patch_budget",
             "audio_policy": f"canonical_{self.config.audio_sample_rate}_hz_training_asset",
             "video_policy": "contiguous_deterministic_epoch_window_all_frames_preserved",
             "paired_condition_policy": "same_external_row_caption_or_transcript_for_caption_tasks_only",
@@ -492,21 +498,30 @@ class V3JointDataLoader:
             relative = _safe_relative(media["source_asset"])
             image_path = self._resolve_asset(relative, record_id)
             try:
-                with Image.open(image_path) as image:
-                    image = image.convert("RGB")
-                    original_size = image.size
-                    image = image.resize((self.config.image_size, self.config.image_size), Image.Resampling.BICUBIC)
-                    pixels = np.asarray(image, dtype=np.float32).copy() / 255.0
+                image_patch_budget = self.config.max_sequence_length - (57 if condition_ids is not None else 4)
+            with Image.open(image_path) as image:
+                image = image.convert("RGB")
+                source_width, source_height = image.size
+                target_height, target_width = image_dimensions_for_patch_budget(
+                    source_height, source_width, self.config.patch_size, image_patch_budget
+                )
+                if (target_width, target_height) != image.size:
+                    image = image.resize((target_width, target_height), Image.Resampling.BICUBIC)
+                pixels = np.asarray(image, dtype=np.float32).copy() / 255.0
             finally:
                 self._release_asset(relative, image_path)
             tensor = torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0).contiguous()
             metadata.update({
                 "width": int(tensor.shape[-1]), "height": int(tensor.shape[-2]),
-                "resized": original_size != (self.config.image_size, self.config.image_size), "asset_paths": [relative],
+                "source_width": source_width, "source_height": source_height,
+                "resized": (source_width, source_height) != (target_width, target_height),
+                "patch_budget": image_patch_budget, "asset_paths": [relative],
             })
             batch = {"images": tensor}
             if condition_ids is not None:
                 batch["condition_ids"] = condition_ids
+                batch["condition_direction"] = _condition_direction(row_hash, epoch, family)
+                metadata["condition_direction"] = batch["condition_direction"]
             return {"image": batch}, metadata
 
         if family == "audio":
@@ -545,6 +560,8 @@ class V3JointDataLoader:
             batch = {"waveform": waveform, "sample_rate": rate}
             if condition_ids is not None:
                 batch["condition_ids"] = condition_ids
+                batch["condition_direction"] = _condition_direction(row_hash, epoch, family)
+                metadata["condition_direction"] = batch["condition_direction"]
             return {"audio": batch}, metadata
 
         frame_paths = [_safe_relative(path) for path in media["frames"]]
@@ -586,6 +603,8 @@ class V3JointDataLoader:
         batch = {"frames": video, "timestamps": timestamps}
         if condition_ids is not None:
             batch["condition_ids"] = condition_ids
+            batch["condition_direction"] = _condition_direction(row_hash, epoch, family)
+            metadata["condition_direction"] = batch["condition_direction"]
         return {"video": batch}, metadata
 
     def iter_evaluation_micro_batches(

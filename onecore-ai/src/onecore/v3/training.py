@@ -8,6 +8,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from .vision import fit_images_to_patch_budget
+
 from .core import (AUDIO_END, AUDIO_START, BOS, EOS, IMAGE_END, IMAGE_START,
                    MASK, MOTION_START, TEXT_START, TOOL_END, TOOL_START,
                    VIDEO_END, VIDEO_FRAME, VIDEO_START, OneCoreV3)
@@ -22,16 +24,27 @@ class V3ObjectiveWeights:
     codec_commitment: float = 1.0
 
 
-def _append_condition(sequence: torch.Tensor, condition: torch.Tensor | None,
-                      *, limit: int, config: Any) -> torch.Tensor:
+def _append_condition(
+    sequence: torch.Tensor, condition: torch.Tensor | None, *,
+    limit: int, config: Any, direction: str = "media_to_text",
+) -> torch.Tensor:
+    """Attach paired caption/transcript in recognition or generation order."""
     if condition is None:
-        return torch.cat((sequence, sequence.new_full((sequence.shape[0], 1), config.special_id(EOS))), dim=1)
+        return torch.cat((
+            sequence, sequence.new_full((sequence.shape[0], 1), config.special_id(EOS))
+        ), dim=1)
+    if direction not in {"media_to_text", "text_to_media"}:
+        raise ValueError("condition_direction must be media_to_text or text_to_media")
     if limit < 0:
         raise ValueError("family sequence leaves no room for its text condition")
     condition = condition.to(device=sequence.device, dtype=torch.long)[:, :limit]
     marker = sequence.new_full((sequence.shape[0], 1), config.special_id(TEXT_START))
     end = sequence.new_full((sequence.shape[0], 1), config.special_id(EOS))
+    if direction == "text_to_media":
+        return torch.cat((sequence[:, :1], marker, condition, sequence[:, 1:], end), dim=1)
     return torch.cat((sequence, marker, condition, end), dim=1)
+
+
 
 
 def _sequence_loss(model: OneCoreV3, sequence: torch.Tensor) -> torch.Tensor:
@@ -97,15 +110,21 @@ class OneCoreV3Objective(nn.Module):
             images = sample.get("images")
             if not isinstance(images, torch.Tensor) or images.ndim != 4:
                 raise ValueError("image batch must contain [batch,3,height,width] pixels")
-            images = F.interpolate(images.float(), size=(cfg.image_size, cfg.image_size), mode="bicubic", align_corners=False)
+            image_patch_budget = cfg.max_sequence_length - (57 if condition is not None else 4)
+            images = fit_images_to_patch_budget(images.float(), cfg.patch_size, image_patch_budget)
             codes, latents, commitment = model.encode_image(images)
-            reconstruction = model.decode_image_latents(latents)
+            reconstruction = model.decode_image_latents(
+                latents, height=images.shape[-2], width=images.shape[-1]
+            )
             aux = self.weights.codec_reconstruction * F.mse_loss(reconstruction, images) + self.weights.codec_commitment * commitment
             sequence = torch.cat((codes.new_full((codes.shape[0], 1), cfg.special_id(BOS)),
                                   codes.new_full((codes.shape[0], 1), cfg.special_id(IMAGE_START)),
                                   codes.reshape(codes.shape[0], -1),
                                   codes.new_full((codes.shape[0], 1), cfg.special_id(IMAGE_END))), dim=1)
-            sequence = _append_condition(sequence, condition, limit=cfg.max_sequence_length - sequence.shape[1] - 2, config=cfg)
+            sequence = _append_condition(
+                sequence, condition, limit=cfg.max_sequence_length - sequence.shape[1] - 2,
+                config=cfg, direction=sample.get("condition_direction", "media_to_text"),
+            )
         elif family == "audio":
             waveform = sample.get("waveform")
             rate = sample.get("sample_rate")
@@ -120,7 +139,11 @@ class OneCoreV3Objective(nn.Module):
                                   codes.new_full((codes.shape[0], 1), cfg.special_id(AUDIO_START)),
                                   codes.reshape(codes.shape[0], -1),
                                   codes.new_full((codes.shape[0], 1), cfg.special_id(AUDIO_END))), dim=1)
-            sequence = _append_condition(sequence, condition, limit=min(52, cfg.max_sequence_length - sequence.shape[1] - 2), config=cfg)
+            sequence = _append_condition(
+                sequence, condition,
+                limit=min(52, cfg.max_sequence_length - sequence.shape[1] - 2),
+                config=cfg, direction=sample.get("condition_direction", "media_to_text"),
+            )
         else:
             frames = sample.get("frames")
             if not isinstance(frames, torch.Tensor) or frames.ndim != 5 or not 1 <= frames.shape[1] <= cfg.max_video_frames:
@@ -150,12 +173,13 @@ class OneCoreV3Objective(nn.Module):
             sequence = _append_condition(
                 sequence, condition,
                 limit=min(52, cfg.max_sequence_length - sequence.shape[1] - 2),
-                config=cfg,
+                config=cfg, direction=sample.get("condition_direction", "media_to_text"),
             )
 
         language = _sequence_loss(model, sequence)
-        tldm = _tldm_masked_span_loss(model, sequence) if self.weights.tldm_diffusion > 0 else language.new_zeros(())
-        total = language + aux + self.weights.tldm_diffusion * tldm
+        use_tldm = family in {"text", "tool"} and self.weights.tldm_diffusion > 0
+        tldm = _tldm_masked_span_loss(model, sequence) if use_tldm else language.new_zeros(())
+        total = language + aux + (self.weights.tldm_diffusion * tldm if use_tldm else 0.0)
         return {"language_loss": language, "aux_loss": aux, "tldm_loss": tldm, "total": total}
 
 

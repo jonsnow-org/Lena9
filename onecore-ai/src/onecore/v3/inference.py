@@ -16,6 +16,9 @@ from typing import Sequence
 import numpy as np
 import torch
 from PIL import Image
+from scipy.signal import resample_poly
+
+from .vision import fit_images_to_patch_budget
 from tokenizers import Tokenizer
 
 from .config import V3Config
@@ -277,18 +280,93 @@ class OneCoreV3Inference:
         decoded = [token for token in generated if token < self.config.text_vocab_size and token not in tokenizer_blocked]
         return self.tokenizer.decode(decoded, skip_special_tokens=True)
 
+    def _image_input_tensor(self, image: torch.Tensor | np.ndarray) -> torch.Tensor:
+        pixels = torch.as_tensor(image)
+        if pixels.ndim == 3:
+            if pixels.shape[0] in (3, 4):
+                pixels = pixels.unsqueeze(0)
+            elif pixels.shape[-1] in (3, 4):
+                pixels = pixels.permute(2, 0, 1).unsqueeze(0)
+        if pixels.ndim != 4 or pixels.shape[0] != 1:
+            raise ValueError("image input must describe one RGB image in CHW or HWC form")
+        if pixels.shape[1] == 4:
+            pixels = pixels[:, :3]
+        if pixels.shape[1] != 3 or min(pixels.shape[-2:]) < self.config.patch_size:
+            raise ValueError("image input must have three channels and be at least one patch wide/high")
+        pixels = pixels.to(device=self.device, dtype=torch.float32)
+        if not torch.isfinite(pixels).all():
+            raise ValueError("image input contains non-finite pixels")
+        if pixels.max().item() > 1.0:
+            if pixels.min().item() < 0.0 or pixels.max().item() > 255.0:
+                raise ValueError("image pixel values must be in [0,1] or [0,255]")
+            pixels = pixels / 255.0
+        if pixels.min().item() < 0.0:
+            raise ValueError("image pixel values cannot be negative")
+        return pixels.clamp(0.0, 1.0)
+
     @torch.inference_mode()
     def generate_image(self, prompt: str | None = None, *, height: int | None = None,
                        width: int | None = None, temperature: float = 0.8,
                        top_k: int = 40) -> torch.Tensor:
-        if prompt and prompt.strip():
-            raise ValueError("this corrected model image path is unconditional; text-to-image conditioning is not implemented")
+        """Generate a variable-resolution image, optionally conditioned on text."""
         height = self.config.image_size if height is None else height
         width = self.config.image_size if width is None else width
-        if (height, width) != (self.config.image_size, self.config.image_size):
-            raise ValueError(f"OneCore images are fixed at {self.config.image_size}x{self.config.image_size}")
-        _codes, image = self.model.generate_image(temperature=temperature, top_k=top_k)
-        return image
+        patch = self.config.patch_size
+        if (
+            isinstance(height, bool) or isinstance(width, bool)
+            or not isinstance(height, int) or not isinstance(width, int)
+            or height < patch or width < patch or height % patch or width % patch
+        ):
+            raise ValueError(f"image dimensions must be positive multiples of patch_size={patch}")
+        patch_count = (height // patch) * (width // patch)
+        if patch_count > self.config.max_sequence_length - 2:
+            raise ValueError("requested image exceeds the shared-context patch budget")
+        prefix = [self.config.special_id(BOS)]
+        if prompt and prompt.strip():
+            prompt_ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+            available = self.config.max_sequence_length - patch_count - 3
+            if available < 1:
+                raise ValueError("requested image leaves no context budget for its text prompt")
+            prefix.append(self.config.special_id(TEXT_START))
+            prefix.extend(prompt_ids[-available:])
+        prefix.append(self.config.special_id(IMAGE_START))
+        context = torch.tensor([prefix], dtype=torch.long, device=self.device)
+        generated = self.model.generate(
+            context, max_new_tokens=patch_count,
+            allowed_range=(self.config.vision_start, self.config.audio_start),
+            temperature=max(float(temperature), 0.01), top_k=top_k,
+        )
+        codes = generated[:, context.shape[1]:]
+        return self.model.decode_image_codes(codes, height=height, width=width)
+
+    @torch.inference_mode()
+    def describe_image(self, image: torch.Tensor | np.ndarray, *,
+                       max_new_tokens: int = 64) -> str:
+        """Perceive an image and generate a text description using the shared core."""
+        if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 256:
+            raise ValueError("max_new_tokens must be an integer from 1 to 256")
+        pixels = self._image_input_tensor(image)
+        patch_budget = self.config.max_sequence_length - 4 - max_new_tokens
+        pixels = fit_images_to_patch_budget(pixels, self.config.patch_size, patch_budget)
+        codes, _latents, _commitment = self.model.encode_image(pixels)
+        prefix = torch.cat((
+            torch.tensor([[self.config.special_id(BOS), self.config.special_id(IMAGE_START)]],
+                         dtype=torch.long, device=self.device),
+            codes.reshape(1, -1),
+            torch.tensor([[self.config.special_id(IMAGE_END), self.config.special_id(TEXT_START)]],
+                         dtype=torch.long, device=self.device),
+        ), dim=1)
+        generated = self.model.generate(
+            prefix, max_new_tokens=max_new_tokens,
+            allowed_token_ids=list(range(self.config.text_vocab_size)) + [self.config.special_id(EOS)],
+            stop_token_ids=[self.config.special_id(EOS)],
+            temperature=0.05, top_k=1,
+        )
+        text_ids = generated[0, prefix.shape[1]:].tolist()
+        return self.tokenizer.decode(
+            [token for token in text_ids if token < self.config.text_vocab_size],
+            skip_special_tokens=True,
+        )
 
     @staticmethod
     def _griffin_lim24(log_mel: torch.Tensor, samples: int, sample_rate: int = 24_000, mel_bins: int = 80) -> torch.Tensor:
@@ -334,48 +412,161 @@ class OneCoreV3Inference:
                                window=window, center=True, length=samples)
         return waveform.unsqueeze(1)
 
+    def _normalize_audio_input(self, waveform: torch.Tensor | np.ndarray, sample_rate: int) -> torch.Tensor:
+        if isinstance(sample_rate, bool) or not isinstance(sample_rate, int) or sample_rate < 1:
+            raise ValueError("sample_rate must be a positive integer")
+        samples = torch.as_tensor(waveform, dtype=torch.float32)
+        if samples.ndim == 1:
+            samples = samples.reshape(1, 1, -1)
+        elif samples.ndim == 2:
+            samples = samples.unsqueeze(1)  # [batch, samples], mono
+        elif samples.ndim != 3:
+            raise ValueError("audio must have shape [samples], [batch,samples], or [batch,channels,samples]")
+        if samples.shape[0] != 1 or samples.shape[1] not in (1, 2) or samples.shape[-1] < 1:
+            raise ValueError("inference accepts one non-empty mono or stereo recording")
+        if not torch.isfinite(samples).all():
+            raise ValueError("audio input contains non-finite samples")
+        samples = samples.clamp(-1.0, 1.0)
+        if sample_rate != self.config.audio_sample_rate:
+            ratio_gcd = math.gcd(sample_rate, self.config.audio_sample_rate)
+            up = self.config.audio_sample_rate // ratio_gcd
+            down = sample_rate // ratio_gcd
+            array = resample_poly(samples.detach().cpu().numpy(), up, down, axis=-1)
+            samples = torch.from_numpy(np.asarray(array, dtype=np.float32))
+        return samples.to(device=self.device, dtype=torch.float32)
+
+    def _conditioned_text(self, prefix: torch.Tensor, *, max_new_tokens: int,
+                          temperature: float = 0.0, top_k: int = 50) -> str:
+        if prefix.shape[1] + max_new_tokens > self.config.max_sequence_length:
+            max_new_tokens = self.config.max_sequence_length - prefix.shape[1]
+        if max_new_tokens < 1:
+            raise ValueError("conditioned input leaves no room for text decoding")
+        generated = self.model.generate(
+            prefix, max_new_tokens=max_new_tokens,
+            allowed_token_ids=list(range(self.config.text_vocab_size)) + [self.config.special_id(EOS)],
+            stop_token_ids=[self.config.special_id(EOS)],
+            temperature=max(float(temperature), 0.01), top_k=top_k,
+        )
+        text_ids = generated[0, prefix.shape[1]:].tolist()
+        return self.tokenizer.decode(
+            [token for token in text_ids if token < self.config.text_vocab_size],
+            skip_special_tokens=True,
+        )
+
+    @torch.inference_mode()
+    def transcribe_audio(self, waveform: torch.Tensor | np.ndarray, *, sample_rate: int,
+                         max_new_tokens: int = 128) -> str:
+        """Hear mono/stereo audio and decode speech text in bounded 10-second windows."""
+        if isinstance(max_new_tokens, bool) or not isinstance(max_new_tokens, int) or not 1 <= max_new_tokens <= 192:
+            raise ValueError("max_new_tokens must be an integer from 1 to 192")
+        audio = self._normalize_audio_input(waveform, sample_rate)
+        chunk_samples = 10 * self.config.audio_sample_rate
+        transcripts = []
+        for start in range(0, audio.shape[-1], chunk_samples):
+            chunk = audio[..., start:start + chunk_samples]
+            mel = self.model._waveform_to_log_mel(chunk, self.config.audio_sample_rate)
+            codes, _latents, _commitment = self.model.encode_audio(mel)
+            prefix = torch.cat((
+                torch.tensor([[self.config.special_id(BOS), self.config.special_id(AUDIO_START)]],
+                             dtype=torch.long, device=self.device),
+                codes.reshape(1, -1),
+                torch.tensor([[self.config.special_id(AUDIO_END), self.config.special_id(TEXT_START)]],
+                             dtype=torch.long, device=self.device),
+            ), dim=1)
+            text = self._conditioned_text(prefix, max_new_tokens=max_new_tokens)
+            if text.strip():
+                transcripts.append(text.strip())
+        return " ".join(transcripts)
+
     @torch.inference_mode()
     def generate_audio(self, prompt: str | None = None, *, samples: int,
                        temperature: float = 0.8, top_k: int = 40) -> torch.Tensor:
-        if prompt and prompt.strip():
-            raise ValueError("this corrected model audio path is unconditional; text-to-audio conditioning is not implemented")
-        if samples < 1:
-            raise ValueError("audio sample count must be positive")
+        """Generate waveform audio, optionally conditioned on a text prompt."""
+        if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
+            raise ValueError("samples must be a positive integer")
         mel_frames = samples // 160 + 1
         code_count = (mel_frames + self.config.audio_group_frames - 1) // self.config.audio_group_frames
-        _codes, log_mel = self.model.generate_audio(code_count, temperature=temperature, top_k=top_k)
-        return self._griffin_lim24(log_mel, samples, self.config.audio_sample_rate, self.config.audio_bins)
+        if code_count > self.config.max_sequence_length - 2:
+            raise ValueError("requested audio duration exceeds the shared-context token budget")
+        prefix = [self.config.special_id(BOS)]
+        if prompt and prompt.strip():
+            prompt_ids = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+            available = self.config.max_sequence_length - code_count - 3
+            if available < 1:
+                raise ValueError("requested audio duration leaves no context budget for text conditioning")
+            prefix.append(self.config.special_id(TEXT_START))
+            prefix.extend(prompt_ids[-available:])
+        prefix.append(self.config.special_id(AUDIO_START))
+        context = torch.tensor([prefix], dtype=torch.long, device=self.device)
+        generated = self.model.generate(
+            context, max_new_tokens=code_count,
+            allowed_range=(self.config.audio_start, self.config.motion_start),
+            temperature=max(float(temperature), 0.01), top_k=top_k,
+        )
+        codes = generated[:, context.shape[1]:]
+        log_mel = self.model.decode_audio_codes(codes).reshape(
+            codes.shape[0], -1, self.config.audio_bins
+        )
+        return self._griffin_lim24(
+            log_mel, samples, self.config.audio_sample_rate, self.config.audio_bins
+        )
 
     @torch.inference_mode()
     def generate_video_chunks(self, prompt: str | None = None, *, frames: int = 4,
                               height: int | None = None, width: int | None = None,
                               temperature: float = 0.8, top_k: int = 40,
                               chunk_frames: int | None = None):
-        if prompt and prompt.strip():
-            raise ValueError("this corrected model video path is unconditional; text-to-video conditioning is not implemented")
+        """Generate arbitrary-length video incrementally in small frame batches."""
+        if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= 1200:
+            raise ValueError("frames must be an integer from 1 to 1200")
         height = self.config.image_size if height is None else height
         width = self.config.image_size if width is None else width
-        if not 1 <= frames <= self.config.max_video_frames:
-            raise ValueError(f"video frame count must be from 1 to {self.config.max_video_frames}")
-        if (height, width) != (self.config.image_size, self.config.image_size):
-            raise ValueError(f"OneCore video frames are fixed at {self.config.image_size}x{self.config.image_size}")
-        frames_out, _stream = self.model.generate_video(frame_count=frames, temperature=temperature, top_k=top_k)
-        full = frames_out.unsqueeze(0)
-        chunk = chunk_frames or frames
-        if chunk < 1:
-            raise ValueError("chunk_frames must be positive")
-        for start in range(0, frames, chunk):
-            yield full[:, start:start + chunk]
+        patch = self.config.patch_size
+        if (
+            isinstance(height, bool) or isinstance(width, bool)
+            or not isinstance(height, int) or not isinstance(width, int)
+            or height < patch or width < patch or height % patch or width % patch
+        ):
+            raise ValueError(f"video dimensions must be positive multiples of patch_size={patch}")
+        chunk = self.config.video_generation_chunk_frames if chunk_frames is None else chunk_frames
+        if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 1:
+            raise ValueError("chunk_frames must be a positive integer")
+        prompt_ids = [self.config.special_id(BOS)]
+        if prompt and prompt.strip():
+            code_count = (height // patch) * (width // patch)
+            prompt_ids.append(self.config.special_id(TEXT_START))
+            encoded = self.tokenizer.encode(prompt, add_special_tokens=False).ids
+            available = self.config.max_sequence_length - code_count - 4
+            if available < 1:
+                raise ValueError("frame resolution leaves no context budget for video text conditioning")
+            prompt_ids.extend(encoded[-available:])
+        prompt_ids.extend((self.config.special_id(VIDEO_START), self.config.special_id(VIDEO_FRAME)))
+        context = torch.tensor([prompt_ids], dtype=torch.long, device=self.device)
+        pending = []
+        for frame in self.model.iter_generate_video(
+            frames, temperature=max(float(temperature), 0.01), top_k=top_k,
+            prompt_ids=context, height=height, width=width,
+        ):
+            pending.append(frame)
+            if len(pending) >= chunk:
+                yield torch.stack(pending, dim=1)
+                pending.clear()
+        if pending:
+            yield torch.stack(pending, dim=1)
 
     @torch.inference_mode()
     def generate_video(self, prompt: str | None = None, *, frames: int = 4,
                        height: int | None = None, width: int | None = None,
                        temperature: float = 0.8, top_k: int = 40,
                        chunk_frames: int | None = None) -> torch.Tensor:
-        return torch.cat(list(self.generate_video_chunks(
+        chunks = list(self.generate_video_chunks(
             prompt, frames=frames, height=height, width=width,
             temperature=temperature, top_k=top_k, chunk_frames=chunk_frames,
-        )), dim=1)
+        ))
+        if not chunks:
+            raise RuntimeError("video generation returned no frames")
+        return torch.cat(chunks, dim=1)
+
 
 def _save_image(path: Path, tensor: torch.Tensor) -> None:
     image = tensor[0].detach().float().cpu().clamp(0, 1)
@@ -394,6 +585,38 @@ def _save_audio(path: Path, tensor: torch.Tensor, sample_rate: int) -> None:
     sf.write(str(path), audio, sample_rate, subtype="PCM_16")
 
 
+def _save_video_chunks(path: Path, chunks, fps: float) -> None:
+    """Mux generated frame chunks into a playable H.264 MP4 without holding the clip in RAM."""
+    if path.suffix.lower() != ".mp4":
+        raise ValueError("video output must use the .mp4 extension")
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("fps must be finite and positive")
+    try:
+        import imageio.v2 as imageio
+    except ImportError as exc:
+        raise RuntimeError("MP4 output requires imageio and imageio-ffmpeg") from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = imageio.get_writer(
+        str(path), fps=fps, codec="libx264", quality=8, macro_block_size=1,
+    )
+    written = 0
+    try:
+        for chunk in chunks:
+            if not isinstance(chunk, torch.Tensor) or chunk.ndim != 5 or chunk.shape[0] != 1:
+                raise ValueError("video chunks must have shape [1, frames, 3, height, width]")
+            video = chunk[0].detach().float().cpu().clamp(0, 1)
+            if video.shape[1] != 3:
+                raise ValueError("video chunks must contain RGB frames")
+            for frame in video:
+                array = (frame.permute(1, 2, 0).numpy() * 255.0).round().astype(np.uint8)
+                writer.append_data(array)
+                written += 1
+    finally:
+        writer.close()
+    if written < 1:
+        raise ValueError("cannot export an empty video")
+
+
 def _save_video(path: Path, tensor: torch.Tensor, fps: float) -> None:
     try:
         import imageio.v3 as iio
@@ -410,15 +633,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--checkpoint-sha256", required=True)
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
-    parser.add_argument("--task", required=True, choices=("text", "image", "audio", "video"))
+    parser.add_argument("--task", required=True, choices=("text", "image", "vision", "audio", "transcribe", "video"))
     parser.add_argument("--prompt", default="")
+    parser.add_argument("--input", help="image/audio source path for vision or transcribe")
     parser.add_argument("--output")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--max-new-tokens", type=int, default=128)
-    parser.add_argument("--temperature", type=float, default=0.0)
-    parser.add_argument("--top-k", type=int, default=50)
     parser.add_argument("--height", type=int, default=64)
     parser.add_argument("--width", type=int, default=64)
     parser.add_argument("--duration-seconds", type=float, default=1.0)
@@ -432,40 +654,53 @@ def main(argv: Sequence[str] | None = None) -> int:
         device=args.device,
     )
     if args.task == "text":
-        result = runtime.generate_text(
-            args.prompt,
-            max_new_tokens=args.max_new_tokens,
-            temperature=args.temperature,
-            top_k=args.top_k,
-            seed=args.seed,
-        )
-        print(result)
+        print(runtime.generate_text(
+            args.prompt, max_new_tokens=args.max_new_tokens,
+            temperature=args.temperature, top_k=args.top_k, seed=args.seed,
+        ))
         return 0
-
+    if args.task == "vision":
+        if not args.input:
+            parser.error("--input is required for the vision task")
+        with Image.open(args.input) as image:
+            pixels = np.asarray(image.convert("RGB"), dtype=np.uint8).copy()
+        print(runtime.describe_image(pixels, max_new_tokens=min(args.max_new_tokens, 256)))
+        return 0
+    if args.task == "transcribe":
+        if not args.input:
+            parser.error("--input is required for the transcribe task")
+        import soundfile as sf
+        samples, rate = sf.read(args.input, dtype="float32", always_2d=True)
+        waveform = torch.from_numpy(samples.T.copy()).unsqueeze(0)
+        print(runtime.transcribe_audio(
+            waveform, sample_rate=int(rate), max_new_tokens=min(args.max_new_tokens, 192),
+        ))
+        return 0
     if not args.output:
         parser.error("--output is required for image, audio and video tasks")
     output = Path(args.output)
     if args.task == "image":
         _save_image(output, runtime.generate_image(
-            args.prompt or None, height=args.height, width=args.width, temperature=args.temperature, top_k=args.top_k
+            args.prompt or None, height=args.height, width=args.width,
+            temperature=args.temperature, top_k=args.top_k,
         ))
     elif args.task == "audio":
         if not math.isfinite(args.duration_seconds) or args.duration_seconds <= 0:
             parser.error("--duration-seconds must be finite and positive")
         samples = round(args.duration_seconds * runtime.config.audio_sample_rate)
         _save_audio(output, runtime.generate_audio(
-            args.prompt or None, samples=samples, temperature=args.temperature, top_k=args.top_k
+            args.prompt or None, samples=samples,
+            temperature=args.temperature, top_k=args.top_k,
         ), runtime.config.audio_sample_rate)
     else:
         if not math.isfinite(args.fps) or args.fps <= 0:
             parser.error("--fps must be finite and positive")
-        _save_video(output, runtime.generate_video(
-            args.prompt or None,
-            frames=args.frames,
-            height=args.height,
-            width=args.width,
+        chunks = runtime.generate_video_chunks(
+            args.prompt or None, frames=args.frames,
+            height=args.height, width=args.width,
             temperature=args.temperature, top_k=args.top_k,
-        ), args.fps)
+        )
+        _save_video_chunks(output, chunks, args.fps)
     print(json.dumps({
         "task": args.task,
         "output": str(output.resolve()),
@@ -474,6 +709,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "quality_certified": False,
     }, ensure_ascii=False))
     return 0
+
+
 
 
 if __name__ == "__main__":

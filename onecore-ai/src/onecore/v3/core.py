@@ -640,40 +640,99 @@ class OneCoreV3(nn.Module):
         return codes, mel
 
     @torch.no_grad()
-    def generate_video(self, frame_count: int = 4, temperature: float = 0.8,
-                       top_k: int = 40) -> tuple[torch.Tensor, torch.Tensor]:
-        """Autoregressively generate a frame/motion token stream through the shared core."""
-        if not 1 <= frame_count <= self.cfg.max_video_frames:
-            raise ValueError(f"frame_count must be between 1 and {self.cfg.max_video_frames}")
-        prompt = torch.tensor([[
-            self.cfg.special_id(BOS), self.cfg.special_id(VIDEO_START),
-            self.cfg.special_id(VIDEO_FRAME),
-        ]])
-        frame_codes = self.generate(
-            prompt, max_new_tokens=self.cfg.image_tokens_per_frame,
-            allowed_range=(self.cfg.vision_start, self.cfg.audio_start),
-            temperature=temperature, top_k=top_k,
-        )[:, prompt.shape[1]:]
-        stream = torch.cat([prompt, frame_codes], dim=1)
-        frames = [self.decode_image_codes(frame_codes)]
-        for _ in range(frame_count - 1):
-            motion_prefix = torch.tensor([[self.cfg.special_id(MOTION_START)]])
-            stream = torch.cat([stream, motion_prefix], dim=1)
-            motion_codes_full = self.generate(
-                stream, max_new_tokens=self.cfg.image_tokens_per_frame,
-                allowed_range=(self.cfg.motion_start, self.cfg.special_start),
-                temperature=temperature, top_k=top_k,
-            )
-            motion_codes = motion_codes_full[:, stream.shape[1]:]
-            stream = torch.cat([motion_codes_full, torch.tensor([[self.cfg.special_id(VIDEO_FRAME)]])], dim=1)
-            frame_codes_full = self.generate(
-                stream, max_new_tokens=self.cfg.image_tokens_per_frame,
+    def iter_generate_video(
+        self, frame_count: int, temperature: float = 0.8, top_k: int = 40,
+        *, prompt_ids: torch.Tensor | None = None,
+        height: int | None = None, width: int | None = None,
+    ):
+        """Yield autoregressive frames using rolling shared-token temporal context.
+
+        Four frames is the training sample window, not an inference duration limit.
+        This method uses the same shared image/motion codebooks and Transformer as
+        the joint trainer; no auxiliary video model or parameters are introduced.
+        """
+        if isinstance(frame_count, bool) or not isinstance(frame_count, int) or not 1 <= frame_count <= 1200:
+            raise ValueError("frame_count must be an integer from 1 to 1200")
+        height = self.cfg.image_size if height is None else height
+        width = self.cfg.image_size if width is None else width
+        patch = self.cfg.patch_size
+        if (
+            isinstance(height, bool) or isinstance(width, bool)
+            or not isinstance(height, int) or not isinstance(width, int)
+            or height < patch or width < patch or height % patch or width % patch
+        ):
+            raise ValueError(f"video dimensions must be positive multiples of patch_size={patch}")
+        patch_count = (height // patch) * (width // patch)
+        if patch_count > self.cfg.max_sequence_length - 2:
+            raise ValueError("each generated video frame exceeds the shared-context patch budget")
+
+        if prompt_ids is None:
+            stream = torch.tensor([[
+                self.cfg.special_id(BOS), self.cfg.special_id(VIDEO_START),
+                self.cfg.special_id(VIDEO_FRAME),
+            ]], dtype=torch.long, device=self.token_embedding.weight.device)
+        else:
+            if (
+                not isinstance(prompt_ids, torch.Tensor) or prompt_ids.ndim != 2
+                or prompt_ids.shape[0] < 1 or prompt_ids.shape[1] < 1
+                or prompt_ids.dtype not in (torch.int32, torch.int64)
+            ):
+                raise ValueError("prompt_ids must be a non-empty integer [batch, sequence] tensor")
+            if prompt_ids.min().item() < 0 or prompt_ids.max().item() >= self.cfg.vocab_size:
+                raise ValueError("video prompt contains a token outside the shared vocabulary")
+            stream = prompt_ids.to(device=self.token_embedding.weight.device, dtype=torch.long)
+            if stream[0, -1].item() != self.cfg.special_id(VIDEO_FRAME):
+                raise ValueError("conditioned video prompt must end with VIDEO_FRAME")
+
+        for frame_index in range(frame_count):
+            if frame_index > 0:
+                motion_prefix = stream.new_full((stream.shape[0], 1), self.cfg.special_id(MOTION_START))
+                motion_context = torch.cat((stream, motion_prefix), dim=1)
+                motion_full = self.generate(
+                    motion_context, max_new_tokens=patch_count,
+                    allowed_range=(self.cfg.motion_start, self.cfg.special_start),
+                    temperature=temperature, top_k=top_k,
+                )
+                stream = torch.cat((
+                    motion_full[:, -self.cfg.max_sequence_length:],
+                    motion_full.new_full((motion_full.shape[0], 1), self.cfg.special_id(VIDEO_FRAME)),
+                ), dim=1)
+
+            frame_full = self.generate(
+                stream, max_new_tokens=patch_count,
                 allowed_range=(self.cfg.vision_start, self.cfg.audio_start),
                 temperature=temperature, top_k=top_k,
             )
-            frame_codes = frame_codes_full[:, stream.shape[1]:]
-            stream = frame_codes_full
-            frames.append(self.decode_image_codes(frame_codes))
+            frame_codes = frame_full[:, stream.shape[1]:]
+            if frame_codes.shape[1] != patch_count:
+                raise RuntimeError("video frame generation returned an incomplete patch sequence")
+            stream = frame_full[:, -self.cfg.max_sequence_length:]
+            yield self.decode_image_codes(frame_codes, height=height, width=width)
+
+        stream = torch.cat((
+            stream,
+            stream.new_full((stream.shape[0], 1), self.cfg.special_id(VIDEO_END)),
+        ), dim=1)
+        return stream
+
+    @torch.no_grad()
+    def generate_video(
+        self, frame_count: int = 4, temperature: float = 0.8, top_k: int = 40,
+        *, prompt_ids: torch.Tensor | None = None,
+        height: int | None = None, width: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Materialize a generated clip; use iter_generate_video for bounded-memory export."""
+        iterator = self.iter_generate_video(
+            frame_count, temperature, top_k, prompt_ids=prompt_ids,
+            height=height, width=width,
+        )
+        frames = []
+        while True:
+            try:
+                frames.append(next(iterator))
+            except StopIteration as finished:
+                stream = finished.value
+                break
         return torch.cat(frames, dim=0), stream
 
     def adaptive_thought_steps(self, ids: torch.Tensor) -> torch.Tensor:
