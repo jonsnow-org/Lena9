@@ -105,13 +105,14 @@ def spectral_energy_summary(matrix: torch.Tensor) -> dict[str, Any]:
     r90 = int(torch.searchsorted(cumulative, torch.tensor(0.90, dtype=cumulative.dtype)).item()) + 1
     r95 = int(torch.searchsorted(cumulative, torch.tensor(0.95, dtype=cumulative.dtype)).item()) + 1
     r99 = int(torch.searchsorted(cumulative, torch.tensor(0.99, dtype=cumulative.dtype)).item()) + 1
+    top_16_fraction = cumulative[min(15, cumulative.numel() - 1)].clamp(min=0.0, max=1.0)
     return {
         "shape": list(matrix.shape),
         "singular_values": int(singular.numel()),
         "rank_for_90pct_energy": r90,
         "rank_for_95pct_energy": r95,
         "rank_for_99pct_energy": r99,
-        "top_16_energy_fraction": float(cumulative[min(15, cumulative.numel() - 1)]),
+        "top_16_energy_fraction": float(top_16_fraction),
         "smallest_singular_value": float(singular[-1]),
         "largest_singular_value": float(singular[0]),
     }
@@ -121,9 +122,10 @@ def _unique_decoded_tokens(tokenizer: Any) -> tuple[dict[str, int], int]:
     vocab = tokenizer.get_vocab()
     special_content = set()
     try:
+        serialized = json.loads(tokenizer.to_str())
         special_content = {
             str(item.get("content", ""))
-            for item in tokenizer.to_str().__class__ and json.loads(tokenizer.to_str()).get("added_tokens", [])
+            for item in serialized.get("added_tokens", [])
             if item.get("special", False)
         }
     except Exception:
