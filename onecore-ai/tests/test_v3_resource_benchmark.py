@@ -815,10 +815,12 @@ def test_resource_benchmark_resolves_the_exact_historical_source_pair_to_the_ado
     assert selection == {
         "requested_artifact_id": 14894835517,
         "requested_workflow_run_id": 45336933362,
-        "resolved_artifact_id": pinned["artifact_id"] == 15258954403,
-        "resolved_workflow_run_id": pinned["workflow_run_id"] == 46135570153,
+        "resolved_artifact_id": 15258954403,
+        "resolved_workflow_run_id": 46135570153,
         "resolution": "exact_historical_source_pair_alias",
     }
+    assert selection["resolved_artifact_id"] == pinned["artifact_id"]
+    assert selection["resolved_workflow_run_id"] == pinned["workflow_run_id"]
 
 
 def test_resource_benchmark_rejects_unrecognized_tokenizer_artifact_pair():
