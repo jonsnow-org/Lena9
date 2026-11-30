@@ -1,4 +1,4 @@
-"""Fail-closed provenance check for a manual OneCore V3 CPU benchmark artifact."""
+"""Fail-closed provenance check for a manual or explicitly tagged OneCore V3 CPU benchmark artifact."""
 from __future__ import annotations
 
 import argparse
@@ -13,7 +13,8 @@ API_ROOT = "https://api.github.com/repos"
 EXPECTED_WORKFLOW_ID = 419034892
 EXPECTED_WORKFLOW_PATH = ".github/workflows/onecore-ci.yml"
 EXPECTED_BRANCH = "research/onecore-v3-implementation"
-VERIFY_JOB_NAME = "Verify OneCore isolation, architecture, and tests"
+VERIFY_JOB_NAME = "Verify the only OneCore model, architecture and tests"
+RESOURCE_BENCHMARK_PUSH_TAG = "[run-v3-resource-benchmark]"
 BENCHMARK_JOB_NAME = "Measure V3 CPU memory and throughput from existing artifacts"
 ARTIFACT_PREFIX = "onecore-v3-resource-benchmark-"
 
@@ -68,7 +69,6 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     expected_run_fields = {
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "path": EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
         "head_branch": EXPECTED_BRANCH,
         "status": "completed",
         "conclusion": "success",
@@ -76,6 +76,19 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     for field, expected in expected_run_fields.items():
         if run.get(field) != expected:
             raise ValueError(f"resource benchmark run has an invalid {field}: {run.get(field)!r}")
+
+    event = run.get("event")
+    trigger_tag = None
+    if event == "push":
+        head_commit = run.get("head_commit")
+        if not isinstance(head_commit, dict) or head_commit.get("id") != run.get("head_sha"):
+            raise ValueError("tagged-push resource benchmark is missing its exact head commit")
+        message = head_commit.get("message")
+        if not isinstance(message, str) or RESOURCE_BENCHMARK_PUSH_TAG not in message:
+            raise ValueError("push resource benchmark commit is missing the explicit resource tag")
+        trigger_tag = RESOURCE_BENCHMARK_PUSH_TAG
+    elif event != "workflow_dispatch":
+        raise ValueError(f"resource benchmark run has an unsupported event: {event!r}")
 
     head_sha = run.get("head_sha")
     if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
@@ -120,7 +133,8 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
         "run_id": numeric_run_id,
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
+        "event": event,
+        "trigger_tag": trigger_tag,
         "run_status": "completed",
         "run_conclusion": "success",
         "head_branch": EXPECTED_BRANCH,
@@ -138,7 +152,7 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
 def verify_resource_benchmark_report_binding(
     report: dict[str, Any], metadata: dict[str, Any],
 ) -> None:
-    """Bind report bytes to the exact successful manual Actions run and artifact."""
+    """Bind report bytes to the exact successful explicitly triggered Actions run and artifact."""
     if not isinstance(report, dict):
         raise ValueError("V3 resource benchmark report must be a JSON object")
     if not isinstance(metadata, dict):
@@ -148,7 +162,6 @@ def verify_resource_benchmark_report_binding(
         "repository": "jonsnow-org/Lena9",
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
         "head_branch": EXPECTED_BRANCH,
         "run_status": "completed",
         "run_conclusion": "success",
@@ -157,6 +170,15 @@ def verify_resource_benchmark_report_binding(
     for field, expected in expected_metadata.items():
         if metadata.get(field) != expected:
             raise ValueError(f"verified resource artifact metadata has an invalid {field}")
+    event = metadata.get("event")
+    if event == "push":
+        if metadata.get("trigger_tag") != RESOURCE_BENCHMARK_PUSH_TAG:
+            raise ValueError("verified resource artifact metadata is missing the explicit push trigger tag")
+    elif event == "workflow_dispatch":
+        if metadata.get("trigger_tag") is not None:
+            raise ValueError("manual resource benchmark metadata must not contain a push trigger tag")
+    else:
+        raise ValueError("verified resource artifact metadata has an unsupported event")
 
     run_id = metadata.get("run_id")
     if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
@@ -194,7 +216,7 @@ def verify_resource_benchmark_report_binding(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify a manual OneCore V3 CPU benchmark artifact")
+    parser = argparse.ArgumentParser(description="Verify an explicitly triggered OneCore V3 CPU benchmark artifact")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output", required=True)

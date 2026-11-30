@@ -5,16 +5,18 @@ import pytest
 from onecore.v3 import resource_evidence
 
 
-def _fixture():
+def _fixture(event="workflow_dispatch"):
+    head_commit = {"id": "a" * 40, "message": "ci(onecore): run [run-v3-resource-benchmark]"}
     run = {
         "id": 123456,
         "workflow_id": resource_evidence.EXPECTED_WORKFLOW_ID,
         "path": resource_evidence.EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
+        "event": event,
         "head_branch": resource_evidence.EXPECTED_BRANCH,
         "head_sha": "a" * 40,
         "status": "completed",
         "conclusion": "success",
+        **({"head_commit": head_commit} if event == "push" else {}),
     }
     jobs = [
         {"id": 1, "name": resource_evidence.VERIFY_JOB_NAME, "status": "completed", "conclusion": "success"},
@@ -48,7 +50,54 @@ def _install_api(monkeypatch, payload):
     monkeypatch.setattr(resource_evidence, "_get_json", fake_get)
 
 
-def test_resource_evidence_accepts_only_a_successful_manual_v3_benchmark(monkeypatch):
+@pytest.mark.parametrize("event", ["workflow_dispatch", "push"])
+def test_resource_evidence_accepts_successful_manual_or_explicitly_tagged_v3_benchmark(monkeypatch, event):
+    payload = _fixture(event=event)
+    _install_api(monkeypatch, payload)
+    result = resource_evidence.verify_resource_benchmark_artifact(
+        "jonsnow-org/Lena9", "123456", "read-token"
+    )
+    assert result["run_id"] == 123456
+    assert result["head_sha"] == "a" * 40
+    assert result["artifact_id"] == 987
+    assert result["artifact_name"] == "onecore-v3-resource-benchmark-123456"
+    assert result["artifact_digest"] == "sha256:" + "b" * 64
+    assert result["verify_job_id"] == 1
+    assert result["benchmark_job_id"] == 2
+    assert result["event"] == event
+    assert result["trigger_tag"] == (resource_evidence.RESOURCE_BENCHMARK_PUSH_TAG if event == "push" else None)
+
+
+def test_resource_evidence_rejects_an_untagged_push(monkeypatch):
+    payload = _fixture(event="push")
+    payload["run"]["head_commit"]["message"] = "ordinary documentation update"
+    _install_api(monkeypatch, payload)
+    with pytest.raises(ValueError, match="explicit resource tag"):
+        resource_evidence.verify_resource_benchmark_artifact(
+            "jonsnow-org/Lena9", "123456", "read-token"
+        )
+
+
+def test_resource_evidence_rejects_a_push_with_a_different_head_commit(monkeypatch):
+    payload = _fixture(event="push")
+    payload["run"]["head_commit"]["id"] = "f" * 40
+    _install_api(monkeypatch, payload)
+    with pytest.raises(ValueError, match="exact head commit"):
+        resource_evidence.verify_resource_benchmark_artifact(
+            "jonsnow-org/Lena9", "123456", "read-token"
+        )
+
+
+def test_resource_evidence_rejects_an_unsupported_trigger_event(monkeypatch):
+    payload = _fixture(event="schedule")
+    _install_api(monkeypatch, payload)
+    with pytest.raises(ValueError, match="unsupported event"):
+        resource_evidence.verify_resource_benchmark_artifact(
+            "jonsnow-org/Lena9", "123456", "read-token"
+        )
+
+
+def test_resource_evidence_accepts_only_a_successful_manual_v3_benchmark_legacy_body(monkeypatch):
     payload = _fixture()
     _install_api(monkeypatch, payload)
     result = resource_evidence.verify_resource_benchmark_artifact(
@@ -68,7 +117,7 @@ def test_resource_evidence_accepts_only_a_successful_manual_v3_benchmark(monkeyp
     [
         ("workflow_id", 999, "workflow_id"),
         ("path", ".github/workflows/other.yml", "path"),
-        ("event", "push", "event"),
+        ("event", "schedule", "unsupported event"),
         ("head_branch", "main", "head_branch"),
         ("status", "in_progress", "status"),
         ("conclusion", "failure", "conclusion"),
@@ -156,6 +205,7 @@ def _verified_metadata():
         "workflow_id": resource_evidence.EXPECTED_WORKFLOW_ID,
         "workflow_path": resource_evidence.EXPECTED_WORKFLOW_PATH,
         "event": "workflow_dispatch",
+        "trigger_tag": None,
         "run_status": "completed",
         "run_conclusion": "success",
         "head_branch": resource_evidence.EXPECTED_BRANCH,
@@ -170,10 +220,30 @@ def _verified_metadata():
     }
 
 
-def test_resource_evidence_binds_report_to_exact_verified_run_and_artifact():
+@pytest.mark.parametrize(
+    ("event", "trigger_tag"),
+    [
+        ("workflow_dispatch", None),
+        ("push", resource_evidence.RESOURCE_BENCHMARK_PUSH_TAG),
+    ],
+)
+def test_resource_evidence_binds_report_to_exact_verified_run_and_artifact(event, trigger_tag):
+    metadata = _verified_metadata()
+    metadata["event"] = event
+    metadata["trigger_tag"] = trigger_tag
     resource_evidence.verify_resource_benchmark_report_binding(
-        _report_identity(), _verified_metadata()
+        _report_identity(), metadata
     )
+
+
+def test_resource_evidence_rejects_push_metadata_without_the_required_tag():
+    metadata = _verified_metadata()
+    metadata["event"] = "push"
+    metadata["trigger_tag"] = None
+    with pytest.raises(ValueError, match="explicit push trigger tag"):
+        resource_evidence.verify_resource_benchmark_report_binding(
+            _report_identity(), metadata
+        )
 
 
 @pytest.mark.parametrize(
