@@ -345,7 +345,7 @@ def test_select_corrected_spec_sidecar_rejects_missing_or_invalid_payload():
 
     config = V3Config()
     names = ["tokenizer.json", "tokenizer.json.evidence.json"]
-    with pytest.raises(ValueError, match="exactly one tokenizer evidence sidecar"):
+    with pytest.raises(ValueError, match="missing or exceeds size limit"):
         _select_corrected_spec_tokenizer_evidence(names, {}, config)
     with pytest.raises(ValueError, match="invalid tokenizer evidence sidecar"):
         _select_corrected_spec_tokenizer_evidence(
