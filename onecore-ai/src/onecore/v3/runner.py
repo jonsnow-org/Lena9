@@ -56,6 +56,16 @@ def _set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
+def _training_loader_options(config: V3Config) -> dict[str, Any]:
+    """Keep training media windows identical to the measured canonical V3 limits."""
+    return {
+        "config": config,
+        "max_text_tokens": 512,
+        "audio_window_seconds": 5.0,
+        "video_window_frames": config.max_video_frames,
+    }
+
+
 def _validate_resource_evidence(
     path: str | Path | None,
     *,
@@ -391,10 +401,7 @@ def run_v3_training(
         manifest_paths,
         assets_root,
         tokenizer,
-        config=config,
-        max_text_tokens=512,
-        audio_window_seconds=5.0,
-        video_window_frames=16,
+        **_training_loader_options(config),
         trusted_asset_hashes=trusted_asset_hashes,
         asset_provider=asset_provider,
     ) as loader:

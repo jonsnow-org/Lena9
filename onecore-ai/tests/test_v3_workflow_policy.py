@@ -166,3 +166,10 @@ def test_corpus_restore_uses_the_pinned_source_snapshot_not_a_historical_model_r
     pinned = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
     active = yaml.safe_load((PROJECT / "data/sources.yaml").read_text(encoding="utf-8"))
     assert len(pinned.get("sources") or []) >= len(active.get("sources") or [])
+
+
+def test_unrequested_donor_weight_audit_side_system_is_absent():
+    workflow = (WORKFLOWS / "onecore-ci.yml").read_text(encoding="utf-8")
+    assert "v3-donor-weight-audit" not in workflow
+    assert not (PROJECT / "src/onecore/v3/donor_weight_audit.py").exists()
+    assert not (PROJECT / "tests/test_v3_donor_weight_audit.py").exists()

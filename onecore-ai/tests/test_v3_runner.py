@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from onecore.v3.runner import _learning_rate_multiplier, _validate_resource_evidence
+from onecore.v3.config import V3Config
+from onecore.v3.runner import _learning_rate_multiplier, _training_loader_options, _validate_resource_evidence
 
 
 def _resource_report():
@@ -317,3 +318,11 @@ def test_v3_resource_evidence_requires_verified_artifact_metadata_sidecar(tmp_pa
             tokenizer_sha256="d" * 64,
             threads=4,
         )
+
+
+def test_v3_training_loader_uses_the_canonical_four_frame_video_window():
+    config = V3Config()
+    options = _training_loader_options(config)
+    assert options["video_window_frames"] == config.max_video_frames == 4
+    assert options["max_text_tokens"] == 512
+    assert options["audio_window_seconds"] == pytest.approx(5.0)
