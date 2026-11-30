@@ -107,6 +107,18 @@ def test_runtime_streams_more_than_four_conditioned_video_frames():
     assert frames.shape == (5, 3, 32, 32)
     assert stream[0, -1].item() == runtime.config.special_id(VIDEO_END)
 
+    batched_prompts = torch.tensor([
+        [runtime.config.special_id(BOS), runtime.config.special_id(VIDEO_START),
+         runtime.config.special_id(runtime.config.special_id(VIDEO_FRAME))],
+        [runtime.config.special_id(BOS), runtime.config.special_id(VIDEO_START),
+         runtime.config.special_id(runtime.config.special_id(VIDEO_FRAME))],
+    ], dtype=torch.long)
+    batched_frames, batched_stream = runtime.model.generate_video(
+        frame_count=2, prompt_ids=batched_prompts, top_k=3,
+    )
+    assert batched_frames.shape == (2, 2, 3, 32, 32)
+    assert batched_stream.shape[0] == 2
+
 
 def test_video_export_writes_chunks_incrementally_to_mp4(tmp_path, monkeypatch):
     state = {"frames": 0, "closed": False, "kwargs": None}

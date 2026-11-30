@@ -733,7 +733,12 @@ class OneCoreV3(nn.Module):
             except StopIteration as finished:
                 stream = finished.value
                 break
-        return torch.cat(frames, dim=0), stream
+        frame_batch = torch.stack(frames, dim=1)
+        # Preserve the historical [T,3,H,W] shape for one clip while keeping
+        # batch and time dimensions distinct when multiple prompts are supplied.
+        if frame_batch.shape[0] == 1:
+            frame_batch = frame_batch.squeeze(0)
+        return frame_batch, stream
 
     def adaptive_thought_steps(self, ids: torch.Tensor) -> torch.Tensor:
         """Predict a scalar continuation score per token; used by research evaluation only."""
