@@ -2,14 +2,14 @@
   "schema_version": 1,
   "status": "active",
   "holder": "ChatGPT",
-  "session_id": "onecore-resource-benchmark-fix-20261130-01",
+  "session_id": "onecore-stepzero-checkpoint-audit-20261130-03",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-11-30T18:41:58.791Z",
-  "lease_expires_at_utc": "2026-11-30T19:36:58.791Z",
-  "base_head_sha": "58fb45729816198621a902080e306609425cbc29",
-  "planned_scope": "Fix the real-artifact CPU benchmark's image/audio/video reconstruction target shapes and remove stale discriminator-field access; add focused regression tests; verify canonical branch; update handover and release lease. Preserve corrected-spec-3 architecture, tokenizer, corpus, checkpoint and fail-closed training guard.",
+  "started_at_utc": "2026-11-30T20:18:26.391Z",
+  "lease_expires_at_utc": "2026-11-30T21:13:26.391Z",
+  "base_head_sha": "d1de020afe8683008013fdd2d131f7b2cd020d11",
+  "planned_scope": "Verify the completed corrected-spec-3 CPU resource report and trigger the real-artifact step-zero checkpoint save/restore audit through the existing tagged-push workflow path. Record exact benchmark/audit evidence and release the lease. No optimizer updates, no corpus/tokenizer changes, no training guard changes.",
   "last_released_at_utc": null,
   "last_session_summary": null,
-  "last_verified_branch_head": "58fb45729816198621a902080e306609425cbc29",
-  "last_result": "Lease acquired; no model weights or optimizer updates."
+  "last_verified_branch_head": "d1de020afe8683008013fdd2d131f7b2cd020d11",
+  "last_result": "CPU benchmark run #948 measured successfully; step-zero checkpoint audit not yet run."
 }
