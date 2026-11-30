@@ -8,7 +8,7 @@ import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from onecore.v3.config import V3Config
-from onecore.v3.core import BOS, IMAGE_START, TEXT_START, VIDEO_END
+from onecore.v3.core import BOS, IMAGE_START, TEXT_START, VIDEO_END, VIDEO_FRAME, VIDEO_START
 from onecore.v3.inference import OneCoreV3Inference, _save_audio, _save_video_chunks, main
 from onecore.v3.training import OneCoreV3Objective
 from onecore.v3.vision import image_dimensions_for_patch_budget
@@ -109,9 +109,9 @@ def test_runtime_streams_more_than_four_conditioned_video_frames():
 
     batched_prompts = torch.tensor([
         [runtime.config.special_id(BOS), runtime.config.special_id(VIDEO_START),
-         runtime.config.special_id(runtime.config.special_id(VIDEO_FRAME))],
+         runtime.config.special_id(VIDEO_FRAME)],
         [runtime.config.special_id(BOS), runtime.config.special_id(VIDEO_START),
-         runtime.config.special_id(runtime.config.special_id(VIDEO_FRAME))],
+         runtime.config.special_id(VIDEO_FRAME)],
     ], dtype=torch.long)
     batched_frames, batched_stream = runtime.model.generate_video(
         frame_count=2, prompt_ids=batched_prompts, top_k=3,
