@@ -1,6 +1,6 @@
 # OneCore executive handover
 
-Updated: 2026-11-30 (corrected-spec-3 resource-report contract fixed and CI verified; no training started)
+Updated: 2026-11-30 (resource benchmark now resolves the legacy workflow tokenizer pair to the adopted corrected-spec-3 artifact; 225-test Verify passed; no training started)
 
 ## Canonical product state
 
@@ -31,7 +31,7 @@ These are analytic counts only, not CPU benchmarks.
 
 ## Tokenizer provenance and adoption — verified
 
-The active corrected-spec-3 tokenizer is the immutable original 32K byte-level BPE artifact:
+The active corrected-spec-3 tokenizer is the byte-identical 32K byte-level BPE distributed through the adopted artifact; the original artifact remains provenance input only:
 - Source workflow run **45336933362** (head `065daaa646a9b8ba1a3908476202bb4acddecd5c`).
 - Artifact **14894835517**, name `onecore-v3-tokenizer-45325008221`, size **394,036 bytes**, archive SHA-256 `47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6`.
 - Source file `onecore-v3-tokenizer-run605-vocab32000.json`; JSON SHA-256 `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`.
@@ -69,21 +69,15 @@ The current implementation includes:
 - descendant-aware Linux process-tree RSS sampling in resource_benchmark.py: the sampler walks every /proc/<pid>/task/<tid>/children list recursively and sums RSS for the parent, worker and visible descendants.
 - fail-closed source classification in onecore/data.py: known local bootstrap, synthetic-curriculum and owner-created URIs override conflicting explicit external labels; unknown local URIs cannot be promoted by external/staged/reviewed labels.
 
-Current validated code head: **e2ddb10ecb99924f9209f79ec5bb536a3f740351**.
+Current validated code head: **b02ef865866f773358cfe8a168b5d2715d5de75e**.
 
 Verification on the current corrected-spec-3 code head:
-- CI push run **46233345742**: success; **210 tests passed in 12.52s**. Compile, exact architecture/parameter/FLOPs/T-LDM checks, the single-model/fail-closed policy and FineWeb-2 exact cursor-resume smoke test all passed.
-- CI pull_request run **46233350938**: success; **210 tests passed in 9.25s**. The same complete Verify job passed.
-- Regression test **test_monitored_subprocess_includes_grandchild_rss** exercises a worker that spawns a 32 MiB grandchild; the test passed as part of both 210-test suites.
-- Source package run **46233345827**: success; source-only artifact **15299290625**, size **245,857 bytes**, SHA-256 `1547461c040756928ef02343a3aea22ba65d1cbed515d9a573586866939c91fb`.
-- The writer-lease-only commit **627a766292e8aabe9d15dfe47985bc1d8a46585f** also produced successful Verify push/PR runs **46233266137** and **46233270355** (209 tests each); source-package run **46233266157** succeeded with artifact **15298188496**. Those runs predate the RSS code change and are not used as its test evidence.
-
-In the two Verify runs for code head 5eddc1e, these optional jobs were **skipped**, not passed:
-- Push run 46233345742: held-out evaluation job 141254328322; step-zero checkpoint audit 141254328545; corpus restore 141254328612; CPU resource measurement 141254328729.
-- PR run 46233350938: held-out evaluation job 141254217250; corpus restore 141254217278; CPU resource measurement 141254217619; step-zero checkpoint audit 141254217640.
-No Verify artifact was produced. The source-only package artifact is not a benchmark or checkpoint.
-
-The corrected-spec-3 implementation is verified, but the model remains untrained. The RSS code fix improves the measurement harness; it does **not** constitute a real CPU benchmark or prove that the model fits the runner's memory envelope.
+- Push Verify run **#874**, ID **46366680311**, job **141674340220**: **success**, **225 tests passed in 28.31s**. Compile, exact parameter/config/FLOPs/T-LDM checks, single-model/fail-closed policy and FineWeb-2 exact cursor-resume all passed.
+- PR Verify run **#875**, ID **46366686417**, job **141674413342**: **success**, **225 tests passed in 9.19s**; the complete Verify job passed.
+- New regression coverage proves the exact historical tokenizer source/run pair resolves to the adopted artifact, mismatched pairs fail closed, and CLI defaults pin the adopted artifact.
+- Source package run **#72**, ID **46366680387**: success; source-only artifact **15352368250**, **252,284 bytes**, SHA-256 `5ddc204d2e4f454fa61fa0b59a5d0b98e95dbed10f19705594fc3b4fb58f322a`. It contains source only, not model weights, corpus or a checkpoint.
+- In both Verify runs #874 and #875, CPU resource measurement, current-config step-zero checkpoint audit, corpus restore and held-out evaluation were **skipped**, not passed. These runs provide no RSS, throughput, checkpoint or quality evidence.
+- The final tree comparison from entry head `d3dc7369e9b2b044d18dc7b597bc1ae0a207fe0f` to this implementation head changes only `onecore-ai/SESSION_LOCK.json`, `onecore-ai/src/onecore/v3/resource_benchmark.py` and `onecore-ai/tests/test_v3_resource_benchmark.py`. `.github/workflows/onecore-ci.yml` is restored byte-for-byte to its entry blob; no out-of-scope workflow change remains.
 
 ## Training and promotion gates
 
@@ -101,10 +95,10 @@ After the first update, run a separate non-zero-step checkpoint continuation aud
 
 - Repository: jonsnow-org/Lena9.
 - Active branch: research/onecore-v3-implementation.
-- PR **#12**: https://github.com/jonsnow-org/Lena9/pull/12 — open, unmerged, target main; its head is the verified code commit e2ddb10ecb99924f9209f79ec5bb536a3f740351.
-- main remains unchanged. Do not merge PR #12 while its target is main; this session's scope explicitly forbids changes to main. The RSS fix is already committed and verified on the active branch, with no uncommitted change left behind.
+- PR **#12**: https://github.com/jonsnow-org/Lena9/pull/12 — open, unmerged, target main; it contains the verified implementation commit `b02ef865866f773358cfe8a168b5d2715d5de75e` and this handover update.
+- `main` remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`. Do not merge PR #12 while its target is main; the owner explicitly forbids changes to main. The adopted-tokenizer benchmark fix is committed and verified on the active branch.
 - PR #7 and issue #6 were reviewed and are unrelated to OneCore. No additional OneCore PR or issue was open.
-- Session lease onecore-rss-tree-audit-20261129-0921 was acquired by commit 627a766292e8aabe9d15dfe47985bc1d8a46585f and is released in the final handover commit. At release, SESSION_LOCK.json is set to released and holder/session/expiry are cleared. The verified code head recorded at release is 5eddc1e9ffbf5f9843197c1ea087a785ed828abb.
+- Session lease `onecore-benchmark-adopted-tokenizer-20261130-01` was acquired with compare-and-swap commit `9e366d1b2aec135e7b5b50e707af203516117fc3` and is released atomically with this handover commit. At release, `SESSION_LOCK.json` is set to released and holder/session/expiry are cleared. Verified implementation head: `b02ef865866f773358cfe8a168b5d2715d5de75e`.
 - The lease is coordination only; it is not evidence that any model readiness gate passed.
 
 ## Latest maintenance session — 2026-11-29 (descendant-aware RSS measurement)
@@ -148,6 +142,18 @@ After the first update, run a separate non-zero-step checkpoint continuation aud
 - Current branch head at code verification: `e2ddb10ecb99924f9209f79ec5bb536a3f740351`. PR **#12** remains open and unmerged; no human review submission or PR comment is recorded. `main` remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`. Do not merge before required review.
 - Continuation point: the next actual readiness task is an owner-initiated `workflow_dispatch` CPU resource benchmark for corrected-spec-3 and the adopted 32K tokenizer; only after it passes should the current-config real-artifact step-zero checkpoint audit run. The available GitHub connection exposes no workflow-dispatch operation, so this session did not simulate or bypass that manual gate. Explicit owner authorization remains mandatory before the first five-update training segment.
 - Do not repeat successful tokenizer adoption, corpus acquisition, or source-package generation on unchanged inputs.
+
+## Latest maintenance session — 2026-11-30 (CPU benchmark adopted-tokenizer binding)
+
+- Session window: 2026-11-30 06:20Z–06:33Z (09:20–09:33 Europe/Istanbul). Initial live branch head: `d3dc7369e9b2b044d18dc7b597bc1ae0a207fe0f`. The full handover, `SESSION_PROTOCOL.md`, `AGENTS.md`, active README/architecture, V3 requests, resource-benchmark source/tests and existing CI workflow were reviewed before editing.
+- Coordination: no other valid writer lease or active OneCore Actions run existed at entry. The shared lease was acquired by CAS commit `9e366d1b2aec135e7b5b50e707af203516117fc3`. The latest 20 OneCore runs were reconciled; all were terminal at close. The automation inventory showed one enabled daily OneCore task; the separate one-time hourly task is disabled. No duplicate task, branch, PR or workflow was created.
+- Root cause from manual CPU benchmark Run **#867**, ID `46312824484`, on the entry head: Verify job `141502883624` succeeded, but benchmark job `141503315633` failed before any measurements. `resource_benchmark.py::_run_parent` opened source tokenizer artifact `14894835517` and passed its historical sidecar directly to `verify_v3_tokenizer`, which raised `ValueError: V3 tokenizer architecture version mismatch`. The failed report explicitly records `optimizer_updates=0` and `checkpoint_writes=0`; it contains no RSS or throughput measurements. Failure artifact `15330604382` is only **1,083 bytes**, SHA-256 `302a4e70b296f359afb7eb6023da3e3596d334dbaf63f7a8209c7f5960518306`; it is failure evidence, not a benchmark result. Corpus restore, checkpoint audit and held-out evaluation jobs were skipped.
+- Adopted artifact rechecked: tokenizer adoption Run `46135570153` completed successfully, preserving the original tokenizer JSON bytes and performing no refit. It published adopted artifact `15258954403`, name `onecore-v3-tokenizer-32000-adopted-45336933362`, size **787,772 bytes**, archive SHA-256 `0fb1339bded0560673dc794b02e25e72b8c2014d940d02a63940147908e809b0`; tokenizer JSON SHA-256 remains `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, vocabulary **32,000**, and `refit_performed=false`. This immutable artifact is the one the benchmark must verify and download.
+- Engineering change: `onecore-ai/src/onecore/v3/resource_benchmark.py` now pins the adopted artifact and adds `_resolve_tokenizer_artifact_selection`. The existing manual-only workflow still passes its historical source artifact/run pair; the code accepts only that exact pair as an explicit alias, resolves it to adopted artifact `15258954403` / run `46135570153`, verifies the adopted artifact's exact metadata, downloads that artifact, and records requested/resolved IDs in progress and final report. Any other mismatched pair fails closed. CLI defaults also point directly to the adopted artifact. No tokenizer fitting, adoption rerun, corpus restore or checkpoint operation was performed.
+- Scope correction and intermediate failures: an initial commit `672b0a52aaddd114f7c2cb50e9f123b1986499db` briefly changed `.github/workflows/onecore-ci.yml`, which was outside the owner's `onecore-ai/` scope. Commit `50b62332179ebd7059e49fbac6f61c0fcc4ad66c` restored that workflow file to its original entry blob and moved the compatibility resolution entirely into `onecore-ai/`. Its new regression test initially used boolean comparison results instead of numeric IDs; push/PR Verify runs #872/#873 each reported **1 failed, 224 passed**. Commit `b02ef865866f773358cfe8a168b5d2715d5de75e` corrected the assertion. The final branch diff from the entry head contains no file outside `onecore-ai/`.
+- Final verification: push Verify #874 (`46366680311`) and PR Verify #875 (`46366686417`) both passed with **225 tests**. Source package #72 (`46366680387`) succeeded with artifact `15352368250` (252,284 bytes; SHA-256 `5ddc204d2e4f454fa61fa0b59a5d0b98e95dbed10f19705594fc3b4fb58f322a`). The lease-only Verify runs #868/#869 and intermediate code runs #870/#871 also completed; they are not substitutes for final #874/#875. The 20-run inventory at close contained 17 successes and three failures: #867 (real benchmark failed before measurement), #872 and #873 (intermediate test assertion, fixed in #b02ef865).
+- Current governance: PR #12 remains open/unmerged, target `main`; `main` remains `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`. Issue #6 is unrelated; no other OneCore PR/issue was open. No model training, optimizer update, checkpoint write/audit, corpus restore, held-out evaluation or manual CPU benchmark occurred. The training workflow's `&& false` guard remains untouched.
+- Exact continuation point: the only remaining prerequisite before the current-config checkpoint audit is a **new** owner-triggered run of the existing manual-only `.github/workflows/onecore-ci.yml` on the current branch, with `benchmark_v3_resources=true` and `restore_v3_corpus=false`. The connected GitHub actions do not expose workflow dispatch, so this run was not launched here; do not repeat #867 unchanged. After a successful real CPU report, continue at `onecore-ai/src/onecore/v3/checkpoint_audit.py::audit_real_artifacts` through the existing step-zero audit job. Keep optimizer training closed until that audit passes and the owner explicitly authorizes the first five updates.
 
 ## Mandatory multi-client coordination protocol
 

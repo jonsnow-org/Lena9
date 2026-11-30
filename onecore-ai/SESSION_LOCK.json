@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT GPT-6",
-  "session_id": "onecore-benchmark-adopted-tokenizer-20261130-01",
-  "client": "ChatGPT",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-11-30T06:20:00Z",
-  "lease_expires_at_utc": "2026-11-30T07:20:00Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "d3dc7369e9b2b044d18dc7b597bc1ae0a207fe0f",
   "planned_scope": "Fix the corrected-spec-3 CPU resource benchmark's tokenizer provenance mismatch by consuming the already-adopted immutable 32K tokenizer artifact, add focused regression coverage, verify the change, update the executive handover and release the lease. No corpus restore, tokenizer fitting/adoption rerun, checkpoint audit, workflow dispatch, optimizer training, PR merge, main mutation or new workflow/branch.",
-  "last_released_at_utc": "2026-11-29T21:22:10.197Z",
-  "last_session_summary": "Fixed corrected-spec-3 resource report validator; current benchmark run exposed that the benchmark still consumes the pre-adoption prototype-sidecar artifact.",
-  "last_verified_branch_head": "e2ddb10ecb99924f9209f79ec5bb536a3f740351",
-  "last_result": "Latest live branch head d3dc7369e9b2b044d18dc7b597bc1ae0a207fe0f. CPU benchmark run 46312824484 failed before measurement with V3 tokenizer architecture version mismatch; source artifact 14894835517 contains historical prototype-2 evidence. Reuse adopted tokenizer artifact 15258954403 from successful run 46135570153.",
-  "released_at_utc": "2026-11-29T21:22:10.197Z",
-  "released_from_head_sha": "e2ddb10ecb99924f9209f79ec5bb536a3f740351"
+  "last_released_at_utc": "2026-11-30T06:33:00Z",
+  "last_session_summary": "Fixed the CPU resource benchmark's tokenizer provenance mismatch by resolving the exact historical workflow source pair to the immutable adopted corrected-spec-3 tokenizer; final Verify passed 225 tests.",
+  "last_verified_branch_head": "b02ef865866f773358cfe8a168b5d2715d5de75e",
+  "last_result": "Final implementation commit b02ef865866f773358cfe8a168b5d2715d5de75e passed push Verify #874 (46366680311) and PR Verify #875 (46366686417), 225 tests each. Source package #72 published artifact 15352368250. Run #867 remains a failed pre-measurement benchmark; no CPU evidence, checkpoint audit, corpus restore, held-out evaluation or optimizer update exists. PR #12 remains open/unmerged and main unchanged.",
+  "released_at_utc": "2026-11-30T06:33:00Z",
+  "released_from_head_sha": "b02ef865866f773358cfe8a168b5d2715d5de75e"
 }
