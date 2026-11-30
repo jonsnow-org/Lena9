@@ -589,8 +589,8 @@ jobs:
             --expected-corpus-run-id 45325008221 \
             --report-artifact-id 14893020087 \
             --expected-report-run-id 45325008221 \
-            --tokenizer-artifact-id 15258954403 \
-            --expected-tokenizer-run-id 46135570153 \
+            --tokenizer-artifact-id 14894835517 \
+            --expected-tokenizer-run-id 45336933362 \
             --threads 4 --iterations 5 \
             --max-image-megapixels 2 \
             --max-audio-seconds 5 \

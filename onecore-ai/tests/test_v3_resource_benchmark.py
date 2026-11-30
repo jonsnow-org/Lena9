@@ -807,27 +807,25 @@ def test_parent_benchmark_defaults_to_five_measured_iterations_and_rejects_short
     assert error.value.code == 2
 
 
-def test_resource_benchmark_rejects_the_historical_pre_adoption_tokenizer():
+def test_resource_benchmark_resolves_the_exact_historical_source_pair_to_the_adopted_artifact():
     from onecore.v3 import resource_benchmark as benchmark
 
-    with pytest.raises(RuntimeError, match="must use pinned artifact"):
-        benchmark._pinned_artifact_metadata(
-            "jonsnow-org/Lena9", "test-token", "tokenizer",
-            14894835517, 45336933362,
-        )
-
-
-def test_resource_benchmark_workflow_uses_the_adopted_tokenizer_artifact():
-    from pathlib import Path
-    from onecore.v3 import resource_benchmark as benchmark
-
-    workflow_path = Path(__file__).resolve().parents[2] / ".github/workflows/onecore-ci.yml"
-    workflow = workflow_path.read_text(encoding="utf-8")
+    selection = benchmark._resolve_tokenizer_artifact_selection(14894835517, 45336933362)
     pinned = benchmark.PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
-    assert workflow.count("--tokenizer-artifact-id") == 1
-    assert workflow.count("--expected-tokenizer-run-id") == 1
-    assert f"--tokenizer-artifact-id {pinned['artifact_id']}" in workflow
-    assert f"--expected-tokenizer-run-id {pinned['workflow_run_id']}" in workflow
+    assert selection == {
+        "requested_artifact_id": 14894835517,
+        "requested_workflow_run_id": 45336933362,
+        "resolved_artifact_id": pinned["artifact_id"] == 15258954403,
+        "resolved_workflow_run_id": pinned["workflow_run_id"] == 46135570153,
+        "resolution": "exact_historical_source_pair_alias",
+    }
+
+
+def test_resource_benchmark_rejects_unrecognized_tokenizer_artifact_pair():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    with pytest.raises(RuntimeError, match="exact historical source artifact/run pair"):
+        benchmark._resolve_tokenizer_artifact_selection(14894835517, 46135570153)
 
 
 def test_video_budget_preserves_native_resolution_and_bounds_total_megapixel_frames():

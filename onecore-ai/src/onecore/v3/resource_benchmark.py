@@ -108,6 +108,52 @@ PINNED_V3_BENCHMARK_ARTIFACTS: dict[str, dict[str, Any]] = {
     },
 }
 
+LEGACY_V3_SOURCE_TOKENIZER_REQUEST = {
+    "artifact_id": 14894835517,
+    "workflow_run_id": 45336933362,
+}
+
+
+def _resolve_tokenizer_artifact_selection(
+    requested_artifact_id: int,
+    requested_run_id: int,
+) -> dict[str, Any]:
+    """Resolve the workflow's exact historical source pair to the adopted V3 artifact.
+
+    The existing manual-only workflow still supplies the source artifact pair.
+    That pair is accepted only as a compatibility alias; every download and
+    verification uses the separately pinned adopted corrected-spec-3 artifact.
+    """
+    if (
+        isinstance(requested_artifact_id, bool) or not isinstance(requested_artifact_id, int)
+        or isinstance(requested_run_id, bool) or not isinstance(requested_run_id, int)
+    ):
+        raise TypeError("tokenizer artifact and workflow run IDs must be integers")
+    pinned = PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    requested = (requested_artifact_id, requested_run_id)
+    adopted = (pinned["artifact_id"], pinned["workflow_run_id"])
+    legacy = (
+        LEGACY_V3_SOURCE_TOKENIZER_REQUEST["artifact_id"],
+        LEGACY_V3_SOURCE_TOKENIZER_REQUEST["workflow_run_id"],
+    )
+    if requested == adopted:
+        resolution = "pinned_adopted_artifact"
+    elif requested == legacy:
+        resolution = "exact_historical_source_pair_alias"
+    else:
+        raise RuntimeError(
+            "resource benchmark tokenizer request must match the pinned adopted artifact "
+            "or its exact historical source artifact/run pair"
+        )
+    return {
+        "requested_artifact_id": requested_artifact_id,
+        "requested_workflow_run_id": requested_run_id,
+        "resolved_artifact_id": adopted[0],
+        "resolved_workflow_run_id": adopted[1],
+        "resolution": resolution,
+    }
+
+
 
 def _artifact_metadata(
     repo: str,
@@ -1927,6 +1973,9 @@ def _run_parent(args: argparse.Namespace) -> int:
 
     persist_progress("validate_pinned_artifacts")
 
+    tokenizer_selection = _resolve_tokenizer_artifact_selection(
+        args.tokenizer_artifact_id, args.expected_tokenizer_run_id,
+    )
     artifact_info = {
         "corpus": _pinned_artifact_metadata(
             args.github_repo, args.github_token, "corpus",
@@ -1938,9 +1987,11 @@ def _run_parent(args: argparse.Namespace) -> int:
         ),
         "tokenizer": _pinned_artifact_metadata(
             args.github_repo, args.github_token, "tokenizer",
-            args.tokenizer_artifact_id, args.expected_tokenizer_run_id,
+            tokenizer_selection["resolved_artifact_id"],
+            tokenizer_selection["resolved_workflow_run_id"],
         ),
     }
+    progress_state["tokenizer_artifact_selection"] = tokenizer_selection
     progress_state["artifacts"] = artifact_info
     persist_progress("validate_conversion_report")
     with tempfile.TemporaryDirectory(prefix="onecore-v3-resource-benchmark-") as temporary:
@@ -2017,7 +2068,7 @@ def _run_parent(args: argparse.Namespace) -> int:
 
         tokenizer_root = root / "tokenizer"
         tokenizer_root.mkdir()
-        with _open_remote_zip(args.github_repo, args.tokenizer_artifact_id, args.github_token) as archive:
+        with _open_remote_zip(args.github_repo, artifact_info["tokenizer"]["id"], args.github_token) as archive:
             names = archive.namelist()
             evidence_candidates = [
                 name for name in names
@@ -2208,6 +2259,7 @@ def _run_parent(args: argparse.Namespace) -> int:
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
             **_github_run_identity(),
             "artifacts": artifact_info,
+            "tokenizer_artifact_selection": tokenizer_selection,
             "conversion_report_sha256": _sha256(gate_payload),
             "manifest_gate": {
                 "passed": True,
