@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-checkpoint-json-type-integrity-20261201-07",
-  "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T20:54:08.271Z",
-  "lease_expires_at_utc": "2026-12-01T21:49:08.271Z",
-  "base_head_sha": "c6766635f4132ee1afd8b699aa5e249020dd6034",
-  "planned_scope": "Continue the existing checkpoint-evidence gate work only: harden JSON type checks for counters and boolean evidence in checkpoint_evidence.py; add regression tests for bool/int coercion; keep training workflow && false, model/config/data/checkpoints/tokenizer and requests unchanged. Do not touch main, Telegram, Nova or Sham.",
-  "last_released_at_utc": "2026-12-01T19:06:24.623Z",
-  "last_session_summary": "Prior scoped checkpoint-gate session added exact run/artifact verification and resource/checkpoint provenance cross-binding; latest Verify #1098/#1099 on c676 passed, 360 tests; optional resource/checkpoint/evaluation jobs skipped. Training remains fail-closed.",
-  "last_verified_branch_head": "c6766635f4132ee1afd8b699aa5e249020dd6034",
-  "last_result": "Latest verified HEAD c6766635f4132ee1afd8b699aa5e249020dd6034; current work is a narrow follow-on hardening change to reject JSON bool/int type coercion in zero counters and boolean safety assertions."
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
+  "started_at_utc": null,
+  "lease_expires_at_utc": null,
+  "base_head_sha": "2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb",
+  "planned_scope": "Completed: exact-type validation for checkpoint audit JSON counters, booleans and parent lineage; regression tests passed on the existing OneCore V3 path.",
+  "last_released_at_utc": "2026-12-01T21:03:25.804Z",
+  "last_session_summary": "Checkpoint evidence hardening completed on the existing V3 branch. Strict JSON types for reports, metadata, counters, cursors, tokenizer evidence and lineage; 385 tests passed on push and PR Verify. Existing random-init step-zero audit #1050 and CPU benchmark #1088 artifacts inspected and cross-bound (18/18 evidence comparisons passed). Training remains fail-closed; no optimizer updates, no main merge, no Telegram integration.",
+  "last_verified_branch_head": "2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb",
+  "last_result": "Released lease after final verified code head 2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb. Push Verify #1102 and PR Verify #1103 passed (385 tests each); source package #184 passed. Optional resource/checkpoint/decomposition/held-out jobs on these latest runs were skipped; prior successful artifacts #1050/#1088 were independently inspected. Training workflow && false remains."
 }
