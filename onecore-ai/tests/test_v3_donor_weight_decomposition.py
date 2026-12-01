@@ -615,3 +615,110 @@ def test_candidate_serialization_failure_removes_partial_file_and_preserves_repo
     assert result["candidate_exported"] is False
     assert "simulated lineage write failure" in result["candidate_export_error"]
     assert not output.exists()
+
+
+def test_probe_documents_uses_the_pinned_fineweb_revision(monkeypatch):
+    from types import SimpleNamespace
+    import datasets
+    import huggingface_hub
+    from onecore.v3 import donor_weight_decomposition as module
+
+    calls = {}
+
+    class FakeHfApi:
+        def dataset_info(self, repo_id, *, revision=None):
+            calls["dataset_info"] = (repo_id, revision)
+            return SimpleNamespace(sha=revision)
+
+    rows = [
+        {"text": "نص عربي أول للاختبار " * 20},
+        {"text": "نص عربي ثان مختلف للاختبار " * 20},
+    ]
+
+    def fake_load_dataset(repo_id, **kwargs):
+        calls["load_dataset"] = (repo_id, kwargs)
+        return iter(rows)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeHfApi)
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
+
+    documents, digest, revision = module._probe_documents(2)
+
+    assert len(documents) == 2
+    assert digest == module._probe_manifest_sha256(documents)
+    assert revision == module.PROBE_REVISION == "af9c13333eb981300149d5ca60a8e9d659b276b9"
+    assert calls["dataset_info"] == (module.PROBE_REPO, module.PROBE_REVISION)
+    loaded_repo, loaded_kwargs = calls["load_dataset"]
+    assert loaded_repo == module.PROBE_REPO
+    assert loaded_kwargs["name"] == "arb_Arab"
+    assert loaded_kwargs["split"] == "train"
+    assert loaded_kwargs["streaming"] is True
+    assert loaded_kwargs["revision"] == module.PROBE_REVISION
+
+
+def test_pruned_down_projection_defaults_use_expanded_fit_and_selection_rows():
+    from onecore.v3.donor_weight_decomposition import fit_pruned_down_projection
+
+    gen = torch.Generator().manual_seed(131)
+    width, hidden, target_hidden = 8, 20, 12
+    gate = torch.randn(hidden, width, generator=gen) * 0.2
+    up = torch.randn(hidden, width, generator=gen) * 0.2
+    down = torch.randn(width, hidden, generator=gen) * 0.2
+    fit_inputs = torch.randn(800, width, generator=gen)
+    selection_inputs = torch.randn(400, width, generator=gen)
+    heldout_inputs = torch.randn(240, width, generator=gen)
+
+    report, weights = fit_pruned_down_projection(
+        gate, up, down, fit_inputs, selection_inputs, heldout_inputs,
+        target_hidden=target_hidden,
+        ridge_ratios=(1e-4, 1e-2, 1e-1),
+        max_iterations=120,
+    )
+
+    assert report["fit_tokens_available"] == 800
+    assert report["fit_tokens_used"] == 800
+    assert report["selection_tokens_available"] == 400
+    assert report["selection_tokens_used"] == 400
+    assert report["final_heldout_tokens"] == 240
+    assert report["heldout_used_for_fit_or_ridge_selection"] is False
+    assert report["heldout_used_for_parameter_selection_or_fallback"] is False
+    assert all(torch.isfinite(value).all() for value in weights)
+
+
+def test_final_heldout_inputs_cannot_change_reconstructed_down_projection_or_ridge_choice():
+    from onecore.v3.donor_weight_decomposition import fit_pruned_down_projection
+
+    gen = torch.Generator().manual_seed(137)
+    width, hidden, target_hidden = 16, 32, 22
+    gate = torch.randn(hidden, width, generator=gen) * 0.3
+    up = torch.randn(hidden, width, generator=gen) * 0.3
+    down = torch.randn(width, hidden, generator=gen) * 0.2
+    fit_inputs = torch.randn(240, width, generator=gen)
+    selection_inputs = torch.randn(160, width, generator=gen)
+    heldout_a = torch.randn(180, width, generator=gen)
+    heldout_b = torch.randn(180, width, generator=gen) * 3.0 + 1.5
+    kwargs = {
+        "target_hidden": target_hidden,
+        "ridge_ratios": (1e-4, 1e-3, 1e-2, 1e-1),
+        "max_fit_tokens": 192,
+        "max_selection_tokens": 128,
+        "max_iterations": 160,
+    }
+
+    report_a, weights_a = fit_pruned_down_projection(
+        gate, up, down, fit_inputs, selection_inputs, heldout_a, **kwargs
+    )
+    report_b, weights_b = fit_pruned_down_projection(
+        gate, up, down, fit_inputs, selection_inputs, heldout_b, **kwargs
+    )
+
+    assert report_a["selected_ridge_ratio"] == report_b["selected_ridge_ratio"]
+    assert report_a["selected_neuron_indices_sha256"] == report_b["selected_neuron_indices_sha256"]
+    assert report_a["selected_selection_metrics"] == report_b["selected_selection_metrics"]
+    assert all(torch.equal(a, b) for a, b in zip(weights_a, weights_b))
+    assert (
+        report_a["baseline_final_heldout_metrics"]["relative_output_error"]
+        != report_b["baseline_final_heldout_metrics"]["relative_output_error"]
+    )
+    assert report_a["heldout_used_for_parameter_selection_or_fallback"] is False
+    assert report_b["heldout_used_for_parameter_selection_or_fallback"] is False

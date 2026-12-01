@@ -13,6 +13,7 @@ DONOR_SHA256 = "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba
 LAYERS = (3, 10, 17, 24)
 TARGET_HIDDEN = 2730
 PROBE_REPO, PROBE_CONFIG, PROBE_SPLIT = "HuggingFaceFW/fineweb-2", "arb_Arab", "train"
+PROBE_REVISION = "af9c13333eb981300149d5ca60a8e9d659b276b9"
 DOCS, MAX_TOKENS, BATCH = 96, 128, 4
 SVD_RANKS = (512, 640, 768, 896, 1024)
 
@@ -86,10 +87,13 @@ def _probe_documents(count: int) -> tuple[list[str], str, str]:
 
     if isinstance(count, bool) or not isinstance(count, int) or count < 1:
         raise ValueError("probe document count must be a positive integer")
-    revision = str(HfApi().dataset_info(PROBE_REPO).sha)
+    revision_info = HfApi().dataset_info(PROBE_REPO, revision=PROBE_REVISION)
+    revision = str(revision_info.sha)
+    if revision != PROBE_REVISION:
+        raise RuntimeError("FineWeb-2 probe revision does not match the pinned immutable revision")
     stream = load_dataset(
         PROBE_REPO, name=PROBE_CONFIG, split=PROBE_SPLIT,
-        streaming=True, revision=revision,
+        streaming=True, revision=PROBE_REVISION,
     )
     docs, seen = [], set()
     for row in stream:
@@ -1265,7 +1269,7 @@ def _solve_regularized_neuron_scales(
             break
         next_preconditioned = residual / diagonal
         next_inner = torch.dot(residual, next_preconditioned)
-        if not torch.isfinite(next_inner) or float(residual_inner) <= 0:
+        if not torch.isfinite(next_inner) or float(next_inner) <= 0:
             break
         direction = next_preconditioned + (next_inner / residual_inner) * direction
         residual_inner = next_inner
@@ -1283,9 +1287,9 @@ def fit_pruned_down_projection(
     heldout_inputs: torch.Tensor,
     *,
     target_hidden: int = TARGET_HIDDEN,
-    ridge_ratios: tuple[float, ...] = (1e-4, 1e-3, 1e-2),
-    max_fit_tokens: int = 512,
-    max_selection_tokens: int = 256,
+    ridge_ratios: tuple[float, ...] = (1e-4, 1e-3, 1e-2, 1e-1, 1.0),
+    max_fit_tokens: int = 4096,
+    max_selection_tokens: int = 1024,
     max_iterations: int = 120,
     tolerance: float = 1e-6,
     max_abs_scale: float = 4.0,
@@ -1308,7 +1312,12 @@ def fit_pruned_down_projection(
         raise ValueError("donor weights and reconstruction inputs must be finite")
     if not ridge_ratios or any(not math.isfinite(float(value)) or float(value) <= 0 for value in ridge_ratios):
         raise ValueError("ridge ratios must be a non-empty sequence of finite positive values")
-    if max_iterations < 1 or not math.isfinite(tolerance) or tolerance <= 0:
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or value < 1
+        for value in (max_fit_tokens, max_selection_tokens, max_iterations)
+    ):
+        raise ValueError("fit, selection and conjugate-gradient token/iteration budgets must be positive integers")
+    if not math.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("conjugate-gradient iteration and tolerance settings are invalid")
     if not math.isfinite(max_abs_scale) or max_abs_scale <= 0:
         raise ValueError("maximum absolute neuron scale must be finite and positive")
