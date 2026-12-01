@@ -827,6 +827,71 @@ def _evaluate_candidate_mlp_tokenwise(
     }
 
 
+def _study_layer(layer: int, gate: torch.Tensor, up: torch.Tensor, down: torch.Tensor,
+                 calibration: torch.Tensor, heldout: torch.Tensor) -> dict[str, Any]:
+    gate, up, down = gate.float(), up.float(), down.float()
+    calibration, heldout = calibration.float(), heldout.float()
+    reference = swiglu(heldout, gate, up, down)
+    ws = weight_scores(gate, up, down)
+    acts = activation_scores(gate, up, down, calibration)
+    keep_w, keep_a = select_neurons(ws, TARGET_HIDDEN), select_neurons(acts, TARGET_HIDDEN)
+    gen = torch.Generator().manual_seed(20261201 + layer)
+    keep_r = torch.randperm(gate.shape[0], generator=gen)[:TARGET_HIDDEN].sort().values
+
+    def prune(keep):
+        output = swiglu(heldout, gate[keep], up[keep], down[:, keep])
+        return metrics(reference, output) | {
+            "retained_weight_score_mass": float(ws[keep].sum()/ws.sum().clamp_min(1e-20)),
+            "retained_activation_score_mass": float(acts[keep].sum()/acts.sum().clamp_min(1e-20)),
+        }
+
+    stacked = torch.cat((gate, up), dim=0)
+    left, singular, right = torch.linalg.svd(stacked, full_matrices=False)
+    energy = singular.square()
+    cumulative = torch.cumsum(energy, 0)/energy.sum().clamp_min(1e-20)
+    def rank_for(p):
+        return int(torch.searchsorted(cumulative, torch.tensor(p, dtype=cumulative.dtype)).item()) + 1
+    spectrum = {
+        "matrix_shape": list(stacked.shape), "singular_values": int(singular.numel()),
+        "rank_for_90pct_energy": rank_for(.90), "rank_for_95pct_energy": rank_for(.95),
+        "rank_for_99pct_energy": rank_for(.99),
+        "top_16_energy_fraction": float(cumulative[min(15,cumulative.numel()-1)].clamp(0,1)),
+    }
+    svd_rows, split = [], gate.shape[0]
+    base_norm = stacked.norm().clamp_min(1e-12)
+    for rank in SVD_RANKS:
+        approx = (left[:,:rank]*singular[:rank].unsqueeze(0)) @ right[:rank]
+        g, u = approx[:split], approx[split:]
+        candidate = swiglu(heldout, g, u, down)
+        item = {
+            "rank": rank,
+            "retained_spectral_energy": float((energy[:rank].sum()/energy.sum().clamp_min(1e-20)).clamp(0,1)),
+            "relative_stacked_weight_error": float((stacked-approx).norm()/base_norm),
+        } | metrics(reference,candidate)
+        h = F.silu(F.linear(calibration,g))*F.linear(calibration,u)
+        score = h.square().mean(0).sqrt()*down.norm(dim=0)
+        keep = select_neurons(score,TARGET_HIDDEN)
+        item["combined_with_2730_neuron_pruning"] = metrics(reference,swiglu(heldout,g[keep],u[keep],down[:,keep]))
+        svd_rows.append(item)
+
+    return {
+        "donor_layer": layer, "mapped_unique_block_index": LAYERS.index(layer),
+        "calibration_tokens": int(calibration.shape[0]), "heldout_tokens": int(heldout.shape[0]),
+        "donor_hidden_width": int(gate.shape[0]), "target_hidden_width": TARGET_HIDDEN,
+        "target_shapes": {"gate":[TARGET_HIDDEN,int(gate.shape[1])],
+                          "up":[TARGET_HIDDEN,int(up.shape[1])],
+                          "down":[int(down.shape[0]),TARGET_HIDDEN]},
+        "weight_only_pruning": prune(keep_w),
+        "activation_aware_pruning": prune(keep_a),
+        "random_pruning_baseline": prune(keep_r),
+        "joint_gate_up_svd": {"spectrum":spectrum,"ranks":svd_rows},
+        "donor_tensor_sha256": {
+            "gate":hashlib.sha256(gate.contiguous().numpy().tobytes()).hexdigest(),
+            "up":hashlib.sha256(up.contiguous().numpy().tobytes()).hexdigest(),
+            "down":hashlib.sha256(down.contiguous().numpy().tobytes()).hexdigest(),
+        },
+    }
+
 def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
     from safetensors import safe_open

@@ -221,3 +221,18 @@ def test_probe_manifest_hash_is_deterministic_and_content_bound():
     assert digest!=_probe_manifest_sha256(["عينة عربية أولى","نص مختلف"])
     with pytest.raises(ValueError):
         _probe_manifest_sha256([])
+
+
+def test_all_runtime_pipeline_helpers_are_importable():
+    from onecore.v3 import donor_weight_decomposition as module
+    required = (
+        "_probe_manifest_sha256",
+        "_probe_documents",
+        "_study_layer",
+        "_capture_donor_word_inputs",
+        "_capture_onecore_word_inputs",
+        "_fit_shared_linear_weight_maps",
+        "_evaluate_candidate_mlp_tokenwise",
+        "run_decomposition",
+    )
+    assert all(callable(getattr(module, name, None)) for name in required)
