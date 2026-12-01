@@ -638,7 +638,7 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/onecore-v3-tokenizer
-      - name: Run donor decomposition and in-memory direct MLP graft evaluation
+      - name: Run donor decomposition with held-out MLP output-scale calibration
         env:
           PYTHONPATH: onecore-ai/src
           HF_HUB_DISABLE_TELEMETRY: "1"

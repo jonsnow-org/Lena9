@@ -1331,6 +1331,224 @@ def apply_donor_mlp_weights_in_memory(
     }
 
 
+
+def _scale_swiglu_down_projection(
+    weights: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    scale: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Scale only SwiGLU's output projection; this scales its output exactly."""
+    scale = float(scale)
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("SwiGLU output scale must be finite and positive")
+    gate, up, down = weights
+    if gate.ndim != 2 or up.shape != gate.shape or down.shape != (gate.shape[1], gate.shape[0]):
+        raise ValueError("incompatible SwiGLU weights for output scaling")
+    if not all(torch.isfinite(value).all() for value in (gate, up, down)):
+        raise ValueError("SwiGLU weights must be finite before output scaling")
+    return gate, up, down * scale
+
+
+def _run_onecore_text_diagnostic(
+    documents: list[str],
+    tokenizer_path: str | Path,
+    seed: int,
+    candidate_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None,
+    *,
+    include_nll: bool,
+) -> dict[str, Any]:
+    """Measure OneCore MLP RMS and, optionally, next-token NLL without updates."""
+    from tokenizers import Tokenizer
+    from .config import V3Config
+
+    cfg = V3Config()
+    if not cfg.is_canonical or len(documents) < 1:
+        raise ValueError("diagnostic requires canonical OneCore and non-empty documents")
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    encoded = [tokenizer.encode(text, add_special_tokens=False) for text in documents]
+    ids = [item.ids[:MAX_TOKENS] for item in encoded]
+    lengths_all = [len(row) for row in ids]
+    if any(length < 2 for length in lengths_all):
+        raise ValueError("diagnostic documents require at least two OneCore tokens")
+
+    torch.manual_seed(seed)
+    model = cfg.build_model().cpu().eval()
+    transplant = None
+    if candidate_weights is not None:
+        transplant = apply_donor_mlp_weights_in_memory(model, candidate_weights)
+
+    stats = {
+        index: {"calls": 0, "sum_sq": 0.0, "elements": 0, "finite": True}
+        for index in range(cfg.unique_blocks)
+    }
+    handles = []
+
+    def hook_for(index: int):
+        def hook(_module: Any, _args: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+            state = stats[index]
+            values = output.detach().float()
+            state["calls"] += 1
+            state["finite"] = bool(state["finite"] and torch.isfinite(values).all())
+            state["sum_sq"] += float(values.square().sum())
+            state["elements"] += int(values.numel())
+        return hook
+
+    for index, block in enumerate(model.blocks):
+        handles.append(block.mlp.register_forward_hook(hook_for(index)))
+
+    total_nll, total_tokens = 0.0, 0
+    finite_logits = True
+    batch_count = 0
+    try:
+        with torch.inference_mode():
+            for start in range(0, len(ids), BATCH):
+                local = list(range(start, min(start + BATCH, len(ids))))
+                lengths = [lengths_all[index] for index in local]
+                batch = torch.zeros((len(local), max(lengths)), dtype=torch.long)
+                for row, local_index in enumerate(local):
+                    batch[row, :lengths[row]] = torch.tensor(ids[local_index], dtype=torch.long)
+                inputs, targets = batch[:, :-1], batch[:, 1:]
+                valid = torch.arange(targets.shape[1]).unsqueeze(0) < (
+                    torch.tensor(lengths, dtype=torch.long).unsqueeze(1) - 1
+                )
+                hidden = model.forward_hidden(inputs, causal=True)
+                if include_nll:
+                    logits = model.lm_head(hidden).float()
+                    finite_logits = bool(finite_logits and torch.isfinite(logits).all())
+                    per_token = F.cross_entropy(
+                        logits.reshape(-1, cfg.vocab_size), targets.reshape(-1), reduction="none"
+                    ).view_as(targets)
+                    total_nll += float((per_token * valid).sum())
+                    total_tokens += int(valid.sum())
+                batch_count += 1
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    rms = {
+        str(index): math.sqrt(state["sum_sq"] / max(1, state["elements"]))
+        for index, state in stats.items()
+    }
+    result = {
+        "documents": len(documents),
+        "mlp_output_rms_by_block": rms,
+        "mlp_outputs_finite": all(bool(state["finite"]) for state in stats.values()),
+        "mlp_hook_calls_by_block": {str(index): int(state["calls"]) for index, state in stats.items()},
+        "expected_hook_calls_per_block": batch_count * cfg.recurrent_cycles,
+        "graft_metadata": transplant,
+        "optimizer_updates": 0,
+        "checkpoint_written": False,
+    }
+    if include_nll:
+        if total_tokens < 1:
+            raise RuntimeError("text diagnostic produced no next-token prediction targets")
+        mean_nll = total_nll / total_tokens
+        result.update({
+            "mean_next_token_nll": mean_nll,
+            "perplexity": math.exp(min(mean_nll, 80.0)),
+            "heldout_prediction_tokens": total_tokens,
+            "finite_logits": finite_logits,
+        })
+    return result
+
+
+def _evaluate_calibrated_activation_graft(
+    documents: list[str],
+    tokenizer_path: str | Path,
+    seed: int,
+    activation_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+    *,
+    first_document: int,
+) -> dict[str, Any]:
+    """Calibrate donor MLP output magnitude on TRAIN calibration docs; test on held-out TRAIN docs."""
+    if first_document < 1 or first_document >= len(documents):
+        raise ValueError("calibration/held-out document split is invalid")
+    calibration_documents = documents[:first_document]
+    heldout_documents = documents[first_document:]
+
+    baseline_calibration = _run_onecore_text_diagnostic(
+        calibration_documents, tokenizer_path, seed, None, include_nll=False
+    )
+    raw_calibration = _run_onecore_text_diagnostic(
+        calibration_documents, tokenizer_path, seed, activation_weights, include_nll=False
+    )
+
+    scales: dict[int, float] = {}
+    calibration_rows = {}
+    scaled_weights = {}
+    for block in range(4):
+        baseline_rms = baseline_calibration["mlp_output_rms_by_block"][str(block)]
+        donor_rms = raw_calibration["mlp_output_rms_by_block"][str(block)]
+        scale = baseline_rms / max(donor_rms, 1e-12)
+        if not math.isfinite(scale) or not 0.01 <= scale <= 10.0:
+            raise ValueError(f"calibration scale for block {block} is outside safe bounds: {scale}")
+        scales[block] = scale
+        calibration_rows[str(block)] = {
+            "scratch_mlp_output_rms": baseline_rms,
+            "raw_donor_mlp_output_rms": donor_rms,
+            "down_projection_scale": scale,
+        }
+        scaled_weights[block] = _scale_swiglu_down_projection(activation_weights[block], scale)
+
+    heldout_scratch = _run_onecore_text_diagnostic(
+        heldout_documents, tokenizer_path, seed, None, include_nll=True
+    )
+    heldout_calibrated = _run_onecore_text_diagnostic(
+        heldout_documents, tokenizer_path, seed, scaled_weights, include_nll=True
+    )
+    ratios = {
+        str(block): heldout_calibrated["mlp_output_rms_by_block"][str(block)]
+        / max(heldout_scratch["mlp_output_rms_by_block"][str(block)], 1e-12)
+        for block in range(4)
+    }
+    nll_ratio = (
+        heldout_calibrated["mean_next_token_nll"]
+        / max(heldout_scratch["mean_next_token_nll"], 1e-12)
+    )
+    finite_and_bounded = (
+        heldout_calibrated["finite_logits"]
+        and heldout_calibrated["mlp_outputs_finite"]
+        and all(
+            calls == heldout_calibrated["expected_hook_calls_per_block"]
+            for calls in heldout_calibrated["mlp_hook_calls_by_block"].values()
+        )
+        and all(0.5 <= value <= 2.0 for value in ratios.values())
+    )
+    return {
+        "method": "activation_pruned_donor_swiglu_with_per_block_down_projection_rms_calibration",
+        "calibration": {
+            "source": PROBE_REPO,
+            "config": PROBE_CONFIG,
+            "split": PROBE_SPLIT,
+            "documents": len(calibration_documents),
+            "heldout_documents_used_for_scale_fit": False,
+            "per_block": calibration_rows,
+            "scratch_outputs_finite": baseline_calibration["mlp_outputs_finite"],
+            "raw_donor_outputs_finite": raw_calibration["mlp_outputs_finite"],
+        },
+        "heldout": {
+            "source": PROBE_REPO,
+            "config": PROBE_CONFIG,
+            "split": PROBE_SPLIT,
+            "documents": len(heldout_documents),
+            "heldout_prediction_tokens": heldout_calibrated["heldout_prediction_tokens"],
+            "raw_text_persisted": False,
+            "used_for_scale_fit": False,
+        },
+        "scratch_heldout": heldout_scratch,
+        "calibrated_graft_heldout": heldout_calibrated,
+        "heldout_mlp_rms_ratio_vs_scratch_by_block": ratios,
+        "relative_nll_change_vs_scratch": nll_ratio - 1.0,
+        "finite_and_bounded_activation_screen_passed": bool(finite_and_bounded),
+        "five_percent_nll_non_degradation_screen_passed": bool(nll_ratio <= 1.05),
+        "preliminary_graft_screen_passed": bool(finite_and_bounded and nll_ratio <= 1.05),
+        "whole_model_quality_gate_passed": False,
+        "approved_for_checkpoint_promotion": False,
+        "canonical_onecore_weights_modified": False,
+        "checkpoint_written": False,
+        "optimizer_updates": 0,
+        "distillation": False,
+    }
+
 def _evaluate_direct_mlp_grafts(
     documents: list[str],
     tokenizer_path: str | Path,
@@ -1632,12 +1850,15 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
     direct_graft_report=_evaluate_direct_mlp_grafts(
         docs,tokenizer_path,scratch_seed,graft_variants,first_document=48,
     )
+    calibrated_graft_report=_evaluate_calibrated_activation_graft(
+        docs,tokenizer_path,scratch_seed,graft_variants["activation_aware"],first_document=48,
+    )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
     del conjugate_weights_by_ratio, inverse_maps_by_ratio, graft_variants
     gc.collect()
     return {
-        "format_version":5,"status":"completed_real_weight_decomposition",
+        "format_version":6,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
@@ -1655,6 +1876,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         "conjugate_coordinate_map":conjugate_map_report,
         "conjugate_weight_transfer_evaluation":conjugate_transfer_report,
         "direct_mlp_graft_evaluation":direct_graft_report,
+        "calibrated_direct_mlp_graft_evaluation":calibrated_graft_report,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,

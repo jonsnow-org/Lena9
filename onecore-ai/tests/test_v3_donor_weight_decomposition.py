@@ -405,3 +405,27 @@ def test_apply_donor_mlp_weights_in_memory_rejects_incomplete_or_nonfinite_candi
     bad[2] = (torch.full((cfg.hidden_size, cfg.width), float("nan")), valid[2][1], valid[2][2])
     with pytest.raises(ValueError, match="invalid shape or values"):
         apply_donor_mlp_weights_in_memory(model, bad)
+
+
+def test_swiglu_down_projection_scalar_scales_output_exactly():
+    from onecore.v3.donor_weight_decomposition import _scale_swiglu_down_projection, swiglu
+    gen = torch.Generator().manual_seed(83)
+    width, hidden = 9, 15
+    weights = (
+        torch.randn(hidden, width, generator=gen),
+        torch.randn(hidden, width, generator=gen),
+        torch.randn(width, hidden, generator=gen),
+    )
+    x = torch.randn(12, width, generator=gen)
+    scale = 0.125
+    scaled = _scale_swiglu_down_projection(weights, scale)
+    assert torch.allclose(swiglu(x, *scaled), swiglu(x, *weights) * scale, atol=2e-6, rtol=2e-6)
+    assert torch.equal(scaled[0], weights[0]) and torch.equal(scaled[1], weights[1])
+
+
+@pytest.mark.parametrize("scale", [0, -1, float("inf"), float("nan")])
+def test_swiglu_down_projection_rejects_invalid_scales(scale):
+    from onecore.v3.donor_weight_decomposition import _scale_swiglu_down_projection
+    weights = (torch.ones(3, 2), torch.ones(3, 2), torch.ones(2, 3))
+    with pytest.raises(ValueError, match="scale"):
+        _scale_swiglu_down_projection(weights, scale)
