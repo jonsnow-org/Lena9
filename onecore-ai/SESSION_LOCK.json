@@ -5,11 +5,11 @@
   "session_id": "onecore-qwen-conjugate-transfer-20261201-04",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T15:15:05.928Z",
-  "lease_expires_at_utc": "2026-12-01T16:10:05.928Z",
-  "base_head_sha": "fd323f3a8431f223219e6253da8926cb80862946",
-  "planned_scope": "Owner explicitly requests the pipeline donor weights -> decomposition -> OneCore metrics -> integrate only on passing gates. Test a mathematically consistent shared residual-coordinate conjugacy: fit OneCore-to-donor input map C across the three tied cycles; use C inverse as output map; activation-prune donor SwiGLU 3072->2730; compose candidate MLP tensors in memory and compare against donor-pruned MLP output transformed into the OneCore basis on disjoint Arabic TRAIN documents. No candidate weight persistence or OneCore checkpoint/model mutation unless all transfer gates pass and a separately audited promotion step is approved. No donor logits/generated text/distillation; attention remains excluded for RoPE/QK/head mismatch.",
+  "lease_expires_at_utc": "2026-12-01T16:55:05.928Z",
+  "base_head_sha": "a56c223d563ecffc44c8a7ba6b343efab3c31b27",
+  "planned_scope": "Owner-authorized donor MLP transfer study. Pinned Qwen3 MLP tensors are decomposed and activation-pruned 3072->2730; evaluate direct in-memory replacement of the four unique OneCore SwiGLU modules against scratch/weight-only/random baselines on disjoint Arabic TRAIN documents. No canonical checkpoint persistence, no optimizer updates, no attention/embedding transfer, no donor logits/generated text/distillation. Record evidence and release lease after Actions results and handover.",
   "last_released_at_utc": "2026-12-01T12:28:58.308Z",
-  "last_session_summary": "Ridge output-map route was tested in real Qwen3 run #1028 and failed direct-transfer gate (mean final-heldout error 0.75409, cosine 0.66274). No graft or OneCore state change.",
-  "last_verified_branch_head": "fd323f3a8431f223219e6253da8926cb80862946",
-  "last_result": "Run #1036 showed every tested conjugate ridge ratio is ill-conditioned in at least one block; previous regression expected one high-alpha ratio to pass but synthetic mapping was rank deficient. Pipeline now emits a metrics-only no-valid-candidate report instead of aborting; regression verifies all invalid ratios are recorded."
+  "last_session_summary": "Direct MLP transplant evaluation added on current head a56c223; push/PR verification and real-weight in-memory held-out evaluation are running. Canonical weights/checkpoint unchanged.",
+  "last_verified_branch_head": "a56c223d563ecffc44c8a7ba6b343efab3c31b27",
+  "last_result": "Lease renewed by the same ChatGPT holder after confirming no other active GitHub runs; continue direct-graft evaluation and release in final handover."
 }
