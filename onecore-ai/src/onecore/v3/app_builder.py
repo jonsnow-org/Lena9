@@ -10,7 +10,7 @@ from .inference import OneCoreV3Inference
 APP_TEMPLATES = frozenset({"store", "booking", "menu", "portfolio", "links", "quiz"})
 MAX_DESCRIPTION_CHARS = 1500
 MAX_ITEMS = 30
-MAX_APP_OUTPUT_TOKENS = 256
+MAX_APP_OUTPUT_TOKENS = 192
 
 
 class AppBuilderOutputError(ValueError):
@@ -118,14 +118,11 @@ def build_app_config(runtime: OneCoreV3Inference, value: Any) -> dict[str, Any]:
         raise RuntimeError("refusing app generation from an untrained OneCore checkpoint")
     template = request["template"]
     system = (
-        "You are the native OneCore app-configuration generator. Return exactly one JSON object and nothing else. "
-        "Do not write HTML, JavaScript, code, markdown, or explanations. "
-        "Use only facts, products, prices, services, names and links explicitly stated by the user; never invent prices, phone numbers, addresses or URLs. "
-        "Return keys title, tagline (optional), items. Each item has title and optional desc/price/url. "
-        "For links template, every item must include only a user-supplied HTTPS URL. "
-        "For quiz template, every item must include options (2-4 strings) and answer (zero-based integer). "
-        "No extra keys. Keep Arabic text natural, concise and suitable for a Telegram Mini App. "
-        f"Selected template: {template}."
+        "Build a Telegram Mini App config. Return one JSON object only with title, optional tagline, and items. "
+        "Use only facts the user supplied; never invent prices, phone numbers, addresses, or links. "
+        "Each item has title and optional desc/price. Links use only supplied HTTPS URLs. "
+        "Quiz items require 2-4 options and a zero-based answer index. No extra keys. Use concise Arabic. "
+        f"Template: {template}."
     )
     prefix = f"{system}\n\nUser app description:\n"
     suffix = "\n\nJSON:"

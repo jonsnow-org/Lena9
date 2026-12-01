@@ -79,7 +79,7 @@ def test_creator_app_builder_generates_valid_store_config_with_model_provenance(
     assert result["config"]["items"][0]["price"] == "30$"
     assert result["quality_certified"] is False
     assert result["description_truncated"] is False
-    assert runtime.calls[0][1]["max_new_tokens"] == 256
+    assert runtime.calls[0][1]["max_new_tokens"] == 192
 
 
 def test_creator_app_builder_refuses_untrained_runtime():
