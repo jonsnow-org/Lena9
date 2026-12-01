@@ -9,7 +9,7 @@
   "base_head_sha": "5e22cf93b746a9dec58652bdf5996bab23df38c6",
   "planned_scope": "Continue the strict OneCore corrected-spec-3 donor SwiGLU reconstruction from completed real-weight run #1124. Increase fit/selection token coverage, pin the exact FineWeb-2 revision, strengthen held-out leakage regression tests, rerun real-weight decomposition and inspect the report. Do not change canonical V3 tensors/checkpoint, tokenizer, corpus, optimizer/training request, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T22:09:08.602Z",
-  "last_session_summary": "Lease acquired to continue from the retained strict run #1124 report. That run blocked export only because donor layer 24 did not improve on selection; the complete JSON report was preserved and no candidate tensor was exported.",
-  "last_verified_branch_head": "5e22cf93b746a9dec58652bdf5996bab23df38c6",
-  "last_result": "Read-only reconciliation complete; no conflicting writer or active Actions run. Code changes and real-weight rerun are pending."
+  "last_session_summary": "Expanded strict V3 donor reconstruction completed on real Qwen3 MLP tensors. All four blocks now pass their disjoint fit/selection/final-heldout gates after increasing token coverage; NLL improved 0.232%; candidate tensor exported and SHA-256 verified. Separate candidate step-zero save/restore audit triggered from the final branch head; no canonical weights or optimizer updates.",
+  "last_verified_branch_head": "f0d9e6bd0e735f12ab24e248fd8c9531790db2cf",
+  "last_result": "Run #1132 / Actions 46760558735 succeeded; donor job 143049395410 exported artifact 15547703444 (ZIP sha256:e9f2ba574b27209305276f723e5622557df90dd646ba8ea3dbaed49ad073ebe2). Candidate tensor SHA-256 10b12af932d54168000deb7e45e49989068db86aefc5f6c49778084ce10f9da7. Four reconstruction gates and preliminary graft screen passed; final candidate checkpoint audit is being triggered. No optimizer steps or canonical V3 asset changes."
 }
