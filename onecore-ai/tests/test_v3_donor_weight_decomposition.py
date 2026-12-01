@@ -50,3 +50,32 @@ def test_invalid_svd_rank_is_rejected(rank):
 def test_activation_score_checks_input_width():
     g=torch.randn(12,8); u=torch.randn(12,8); d=torch.randn(8,12)
     with pytest.raises(ValueError,match="calibration inputs"): activation_scores(g,u,d,torch.randn(4,7))
+
+
+def test_orthogonal_procrustes_recovers_a_heldout_rotation():
+    from onecore.v3.donor_weight_decomposition import orthogonal_procrustes
+    gen=torch.Generator().manual_seed(31)
+    source=torch.randn(1800,32,generator=gen)
+    raw=torch.randn(32,32,generator=gen)
+    rotation,_=torch.linalg.qr(raw)
+    target=source@rotation
+    fitted=orthogonal_procrustes(source[:1200],target[:1200])
+    cosine=torch.nn.functional.cosine_similarity(source[1200:]@fitted,target[1200:],dim=1)
+    assert float(cosine.mean())>0.99999
+
+def test_orthogonal_procrustes_rejects_bad_or_underdetermined_inputs():
+    from onecore.v3.donor_weight_decomposition import orthogonal_procrustes
+    with pytest.raises(ValueError):
+        orthogonal_procrustes(torch.randn(8,12),torch.randn(8,12))
+    with pytest.raises(ValueError):
+        orthogonal_procrustes(torch.randn(40,12),torch.randn(40,11))
+
+def test_word_pooling_matches_exact_character_spans():
+    from onecore.v3.donor_weight_decomposition import _pool_word_vectors
+    text="مرحبا بالعالم"
+    hidden=torch.tensor([[1.,0.],[3.,0.],[0.,2.],[0.,4.]])
+    offsets=[(0,3),(3,5),(6,9),(9,13)]
+    pooled=_pool_word_vectors(text,hidden,offsets)
+    assert set(pooled)=={(0,5),(6,13)}
+    assert torch.allclose(pooled[(0,5)],torch.tensor([2.,0.]))
+    assert torch.allclose(pooled[(6,13)],torch.tensor([0.,3.]))
