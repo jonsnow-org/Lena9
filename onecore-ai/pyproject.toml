@@ -37,6 +37,7 @@ onecore-train = "onecore.v3.runner:main"
 onecore-resource-benchmark = "onecore.v3.resource_benchmark:main"
 onecore-checkpoint-audit = "onecore.v3.checkpoint_audit:main"
 onecore-evaluate = "onecore.v3.evaluation_cli:main"
+onecore-serve = "onecore.v3.serve:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
