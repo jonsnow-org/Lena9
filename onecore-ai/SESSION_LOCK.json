@@ -1,15 +1,11 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-doc-correction-20261201-02",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T06:50:22Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "c535b25ff418fac517c428974af685ebc949a6df",
-  "planned_scope": "Implement an opt-in allowlisted inference-only safe tool runtime with strict JSON/schema validation and bounded deterministic local tools; add regression tests and update runtime/handover docs. No training, CPU benchmark, corpus/tokenizer/weight/request/workflow/main or V2 changes.",
-  "last_released_at_utc": "2026-12-01T07:10:20Z",
-  "last_session_summary": "Implemented disabled-by-default local calculator/unit-conversion tools, strict JSON validation, inference payload framing and explicit CLI opt-in. Full push/PR CI passed 264 tests. Reviewed CPU #948, manual failure #943, step-zero audit #970, corpus conversion and tokenizer re-attestation. No training, optimizer update, CPU benchmark, corpus rebuild or tokenizer refit was performed. Rights and StackV2 per-source lineage remain unresolved.",
-  "last_verified_branch_head": "c535b25ff418fac517c428974af685ebc949a6df",
-  "last_result": "success"
+  "started_at_utc": "2026-12-01T07:11:00Z",
+  "lease_expires_at_utc": "2026-12-01T08:11:00Z",
+  "base_head_sha": "82af1776fd93d132c66cc13659043c80fa16a402",
+  "planned_scope": "Correct stale safe-tool status wording in onecore-ai/docs/training-operations.md and release this documentation-only lease. No code, training, CPU benchmark, corpus, tokenizer, weights, workflow, main or V2 changes."
 }
