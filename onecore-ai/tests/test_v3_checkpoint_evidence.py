@@ -183,6 +183,82 @@ def test_checkpoint_audit_report_rejects_unpinned_corpus_hashes(field, value, me
         checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("global_step", False),
+    ("optimizer_updates", False),
+    ("optimizer_state_entries", False),
+    ("media_assets_downloaded", False),
+    ("global_step", 0.0),
+    ("optimizer_updates", 0.0),
+    ("optimizer_state_entries", 0.0),
+    ("media_assets_downloaded", 0.0),
+])
+def test_checkpoint_audit_report_rejects_bool_or_float_for_zero_counters(field, value):
+    report = _report()
+    report[field] = value
+    with pytest.raises(ValueError, match=field):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("checkpoint_file_retained", 0),
+    ("quality_certified", 0),
+    ("loader_cursor_round_trip", 1),
+    ("model_optimizer_scheduler_restored", 1),
+    ("python_numpy_torch_rng_restored", 1),
+])
+def test_checkpoint_audit_report_rejects_integer_substitutes_for_boolean_evidence(field, value):
+    report = _report()
+    report[field] = value
+    with pytest.raises(ValueError, match=field):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+def test_checkpoint_audit_report_rejects_integer_substitute_in_nested_tokenizer_evidence():
+    report = _report()
+    report["tokenizer_evidence"]["v2_tokenizer_imported"] = 0
+    with pytest.raises(ValueError, match="tokenizer provenance"):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+@pytest.mark.parametrize("value", [False, 0.0])
+def test_checkpoint_audit_report_rejects_non_integer_family_cursor_counts(value):
+    report = _report()
+    report["family_cursors"]["video"]["rows_consumed"] = value
+    with pytest.raises(ValueError, match="family cursor advanced"):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+@pytest.mark.parametrize("value", [False, 0.0])
+def test_checkpoint_audit_report_rejects_non_integer_source_cursor_count(value):
+    report = _report()
+    report["source_cursor_count"] = value
+    with pytest.raises(ValueError, match="source cursor count"):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+@pytest.mark.parametrize("value", [False, 607625.0])
+def test_checkpoint_audit_report_rejects_non_integer_manifest_record_count(value):
+    report = _report()
+    report["manifest_files"]["train"]["records"] = value
+    with pytest.raises(ValueError, match="train manifest coverage"):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+def test_checkpoint_audit_report_rejects_integer_substitute_for_artifact_expiry_boolean():
+    metadata = _metadata()
+    metadata["artifact_expired"] = 0
+    with pytest.raises(ValueError, match="artifact_expired"):
+        checkpoint_evidence.verify_checkpoint_audit_report(_report(), metadata)
+
+
+def test_checkpoint_audit_report_rejects_boolean_substitute_for_metadata_version():
+    metadata = _metadata()
+    metadata["format_version"] = True
+    with pytest.raises(ValueError, match="format_version"):
+        checkpoint_evidence.verify_checkpoint_audit_report(_report(), metadata)
+
+
 def test_checkpoint_audit_report_rejects_unpinned_split_manifest_hash():
     report = _report()
     report["manifest_files"]["validation"]["sha256"] = "0" * 64
@@ -275,6 +351,13 @@ def test_training_gate_alignment_rejects_tokenizer_architecture_or_optimizer_mis
         checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
     resource["model_report"]["architecture_version"] = checkpoint["architecture_version"]
     resource["optimizer_updates"] = 1
+    with pytest.raises(ValueError, match="zero-optimizer"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+    resource["optimizer_updates"] = False
+    with pytest.raises(ValueError, match="zero-optimizer"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+    resource["optimizer_updates"] = 0
+    resource["data_loader_benchmark"]["optimizer_updates"] = False
     with pytest.raises(ValueError, match="zero-optimizer"):
         checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
 

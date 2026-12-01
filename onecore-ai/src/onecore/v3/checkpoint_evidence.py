@@ -35,6 +35,29 @@ EXPECTED_SPLIT_SHA256 = {
 EXPECTED_SOURCE_CURSOR_COUNT = 22
 
 
+def _strict_json_value_matches(actual: Any, expected: Any) -> bool:
+    """Compare JSON values without Python's bool/int equality coercion."""
+    if isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and set(actual) == set(expected)
+            and all(
+                _strict_json_value_matches(actual[key], value)
+                for key, value in expected.items()
+            )
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(
+                _strict_json_value_matches(left, right)
+                for left, right in zip(actual, expected)
+            )
+        )
+    return type(actual) is type(expected) and actual == expected
+
+
 def _get_json(url: str, token: str) -> dict[str, Any]:
     request = Request(
         url,
@@ -159,6 +182,7 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
     if not isinstance(report, dict) or not isinstance(metadata, dict):
         raise ValueError("checkpoint audit report and verified metadata must be JSON objects")
     expected_metadata = {
+        "format_version": 1,
         "repository": EXPECTED_REPOSITORY,
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
@@ -170,7 +194,7 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         "artifact_expired": False,
     }
     for field, expected in expected_metadata.items():
-        if metadata.get(field) != expected:
+        if not _strict_json_value_matches(metadata.get(field), expected):
             raise ValueError(f"verified checkpoint audit metadata has an invalid {field}")
     run_id = metadata.get("run_id")
     if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
@@ -205,7 +229,7 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         "python_numpy_torch_rng_restored": True,
     }
     for field, expected in expected_report.items():
-        if report.get(field) != expected:
+        if not _strict_json_value_matches(report.get(field), expected):
             raise ValueError(f"checkpoint audit report has an invalid {field}: {report.get(field)!r}")
 
     if report.get("config_sha256") != V3Config().fingerprint:
@@ -222,12 +246,13 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         raise ValueError("checkpoint audit report tokenizer_sha256 does not match the pinned corrected-spec tokenizer")
     if report.get("tokenizer_artifact_sha256") != EXPECTED_TOKENIZER_SHA256:
         raise ValueError("checkpoint audit tokenizer artifact digest does not match the pinned tokenizer")
-    if report.get("tokenizer_evidence") != {
+    expected_tokenizer_evidence = {
         "vocab_size": 32000,
         "external_train_text_records": 591525,
         "validation_or_test_rows_used": 0,
         "v2_tokenizer_imported": False,
-    }:
+    }
+    if not _strict_json_value_matches(report.get("tokenizer_evidence"), expected_tokenizer_evidence):
         raise ValueError("checkpoint audit tokenizer provenance is incomplete or changed")
 
     families = {"text", "tool", "image", "audio", "video"}
@@ -235,7 +260,8 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
     if not isinstance(cursors, dict) or set(cursors) != families:
         raise ValueError("checkpoint audit must preserve all five initial family cursors")
     for family, cursor in cursors.items():
-        if not isinstance(cursor, dict) or cursor.get("rows_consumed") != 0:
+        rows_consumed = cursor.get("rows_consumed") if isinstance(cursor, dict) else None
+        if type(rows_consumed) is not int or rows_consumed != 0:
             raise ValueError(f"checkpoint audit family cursor advanced before training: {family}")
 
     manifest_files = report.get("manifest_files")
@@ -243,7 +269,11 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         raise ValueError("checkpoint audit is missing one or more immutable dataset splits")
     for split, count in EXPECTED_COVERAGE.items():
         item = manifest_files[split]
-        if not isinstance(item, dict) or item.get("records") != count:
+        if (
+            not isinstance(item, dict)
+            or type(item.get("records")) is not int
+            or item.get("records") != count
+        ):
             raise ValueError(f"checkpoint audit {split} manifest coverage changed")
         if isinstance(item.get("bytes"), bool) or not isinstance(item.get("bytes"), int) or item["bytes"] <= 0:
             raise ValueError(f"checkpoint audit {split} manifest byte size is invalid")
@@ -262,9 +292,9 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         raise ValueError("checkpoint audit parent lineage is not bound to the selected step-zero run")
     source_cursor_count = report.get("source_cursor_count")
     checkpoint_bytes = report.get("checkpoint_bytes")
-    if isinstance(source_cursor_count, bool) or source_cursor_count != EXPECTED_SOURCE_CURSOR_COUNT:
+    if type(source_cursor_count) is not int or source_cursor_count != EXPECTED_SOURCE_CURSOR_COUNT:
         raise ValueError("checkpoint audit source cursor count does not match the pinned corpus")
-    if isinstance(checkpoint_bytes, bool) or not isinstance(checkpoint_bytes, int) or checkpoint_bytes <= 0:
+    if type(checkpoint_bytes) is not int or checkpoint_bytes <= 0:
         raise ValueError("checkpoint audit checkpoint byte count is invalid")
 
 
@@ -290,7 +320,14 @@ def verify_training_gate_alignment(
     for label, (resource_value, checkpoint_value) in comparisons.items():
         if not resource_value or resource_value != checkpoint_value:
             raise ValueError(f"resource and checkpoint gate evidence disagree on {label}")
-    if resource_report.get("optimizer_updates") != 0 or loader.get("optimizer_updates") != 0:
+    resource_updates = resource_report.get("optimizer_updates")
+    loader_updates = loader.get("optimizer_updates")
+    if (
+        type(resource_updates) is not int
+        or resource_updates != 0
+        or type(loader_updates) is not int
+        or loader_updates != 0
+    ):
         raise ValueError("resource gate must remain a zero-optimizer-update benchmark")
 
 
