@@ -6,10 +6,10 @@
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-11-30T23:54:07.630Z",
   "lease_expires_at_utc": "2026-12-01T00:49:07.630Z",
-  "base_head_sha": "771fb3a50b7ad1a3c7efcd0dfe9fcc00383e226a",
-  "planned_scope": "Align the real-artifact step-zero checkpoint audit with the exact LambdaLR warmup/cosine scheduler and optimizer settings used by the canonical runner; bind the audit to the pinned v3-training-request.json, add regression coverage, run Verify and one corrected real-artifact audit. Preserve the four-frame runner fix and donor-audit cleanup. Do not change model weights, tokenizer, corpus, checkpoint lineage, training guard, or perform optimizer updates.",
+  "base_head_sha": "2c5cf22b6258124035bff1e3cb3c7ad45b864c96",
+  "planned_scope": "Correct the held-out evaluation loader's 16-frame mismatch with the canonical V3 four-frame config, fix checkpoint audit restored optimizer LR to use the pinned request value, and add regression coverage. Continue verifying the exact-scheduler real-artifact step-zero audit already running on the prior commit. Do not run training or alter corpus/tokenizer/model weights.",
   "last_released_at_utc": "2026-11-30T20:28:33.705Z",
-  "last_session_summary": "Commit 771fb3a fixed the fatal V3 runner mismatch: it passed 16 video frames although corrected-spec-3 permits four; Verify #968/#969 passed 249 tests. CPU benchmark #948 and real-artifact step-zero audit #954 were inspected. The #954 audit used StepLR while the actual runner uses LambdaLR warmup/cosine, so #954 is not exact-scheduler evidence and needs one corrected audit after code change.",
-  "last_verified_branch_head": "771fb3a50b7ad1a3c7efcd0dfe9fcc00383e226a",
-  "last_result": "Scheduler alignment is being implemented; no optimizer updates or training have started."
+  "last_session_summary": "Commit 771fb3a fixed the training loader 16-vs-4 frame bug; Verify #968/#969 passed 249 tests. Commit 2c5cf22 centralized LambdaLR warmup/cosine and made checkpoint audit read pinned v3-training-request.json; Verify tests passed 250 in #970/#971. The corrected real-artifact step-zero audit #970 is still running. Review found the held-out evaluation CLI also hardcodes 16 video frames and must be aligned before any trained checkpoint can be evaluated.",
+  "last_verified_branch_head": "2c5cf22b6258124035bff1e3cb3c7ad45b864c96",
+  "last_result": "Evaluation loader correction and exact-scheduler audit are in progress; no optimizer updates."
 }

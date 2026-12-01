@@ -184,3 +184,9 @@ def test_checkpoint_audit_uses_the_exact_training_scheduler_and_request():
     assert "build_v3_scheduler" in runner and "build_v3_scheduler" in training
     assert request["warmup_steps"] == 200 and request["total_steps"] == 20000
     assert "StepLR" not in audit
+
+
+def test_heldout_evaluation_uses_the_canonical_video_frame_limit():
+    evaluation_cli = (PROJECT / "src/onecore/v3/evaluation_cli.py").read_text(encoding="utf-8")
+    assert "_evaluation_loader_options(runtime.config)" in evaluation_cli
+    assert "video_window_frames=16" not in evaluation_cli

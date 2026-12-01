@@ -161,7 +161,7 @@ def audit_checkpoint_round_trip(
     restored_model = config.build_model().cpu()
     restored_optimizer = torch.optim.AdamW(
         restored_model.parameters(),
-        lr=3e-4,
+        lr=learning_rate,
         betas=(0.9, 0.95),
         eps=1e-8,
         weight_decay=weight_decay,
