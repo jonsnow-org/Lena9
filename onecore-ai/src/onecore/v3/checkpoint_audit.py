@@ -19,6 +19,7 @@ from .dataset import V3JointDataLoader
 from .remote_assets import GitHubArtifactAssetProvider, extract_v3_manifest_bundle
 from .tokenizer import sha256_file, verify_v3_tokenizer
 from .core import OneCoreV3
+from .scheduler import build_v3_scheduler
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -103,7 +104,7 @@ def audit_checkpoint_round_trip(
         eps=1e-8,
         weight_decay=0.1,
     )
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.95)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=200, total_steps=20000)
 
     python_rng_before = random.getstate()
     numpy_rng_before = np.random.get_state()
@@ -136,9 +137,7 @@ def audit_checkpoint_round_trip(
         eps=1e-8,
         weight_decay=0.1,
     )
-    restored_scheduler = torch.optim.lr_scheduler.StepLR(
-        restored_optimizer, step_size=1, gamma=0.95
-    )
+    restored_scheduler = build_v3_scheduler(restored_optimizer, warmup_steps=200, total_steps=20000)
 
     # Deliberately perturb all RNGs; restore must put them back at the saved point.
     random.seed(9981)

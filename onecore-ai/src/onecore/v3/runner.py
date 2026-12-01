@@ -25,6 +25,7 @@ from .core import OneCoreV3
 from .dataset import V3JointDataLoader
 from .training import OneCoreV3Objective, V3ObjectiveWeights, train_v3_joint_step
 from .resource_evidence import verify_resource_benchmark_report_binding
+from .scheduler import build_v3_scheduler, learning_rate_multiplier
 
 
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
@@ -43,11 +44,8 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 
 def _learning_rate_multiplier(step: int, *, warmup_steps: int, total_steps: int) -> float:
-    if warmup_steps and step < warmup_steps:
-        return max(1, step + 1) / warmup_steps
-    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
-    progress = min(1.0, max(0.0, progress))
-    return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+    """Compatibility alias; the canonical implementation lives in scheduler.py."""
+    return learning_rate_multiplier(step, warmup_steps=warmup_steps, total_steps=total_steps)
 
 
 def _set_seed(seed: int) -> None:
@@ -416,12 +414,7 @@ def run_v3_training(
             eps=1e-8,
             weight_decay=weight_decay,
         )
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lr_lambda=lambda step: _learning_rate_multiplier(
-                step, warmup_steps=warmup_steps, total_steps=total_steps
-            ),
-        )
+        scheduler = build_v3_scheduler(optimizer, warmup_steps=warmup_steps, total_steps=total_steps)
         global_step = 0
         session = 1
         parent_sha = None

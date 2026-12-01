@@ -99,3 +99,20 @@ def test_v3_checkpoint_audit_requires_real_tokenizer_bytes(tmp_path):
             output_directory=tmp_path,
             run_id="bad-tokenizer-test",
         )
+
+
+def test_step_zero_checkpoint_uses_the_trainers_shared_lambda_scheduler(tmp_path):
+    import torch
+    from torch.optim.lr_scheduler import LambdaLR
+    from onecore.v3.runner import _learning_rate_multiplier
+    from onecore.v3.scheduler import build_v3_scheduler
+
+    parameter = torch.nn.Parameter(torch.ones(()))
+    optimizer = torch.optim.AdamW([parameter], lr=3e-4)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=200, total_steps=20000)
+    assert isinstance(scheduler, LambdaLR)
+    for step in (0, 1, 25, 199, 200, 1000, 10000, 19999, 20000):
+        assert scheduler.lr_lambdas[0](step) == pytest.approx(
+            _learning_rate_multiplier(step, warmup_steps=200, total_steps=20000),
+            rel=0, abs=1e-12,
+        )
