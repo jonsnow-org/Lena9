@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-pr12-scope-and-history-review-20261202-01",
-  "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T21:23:07.054Z",
-  "lease_expires_at_utc": "2026-12-01T22:18:07.054Z",
-  "base_head_sha": "73b5c330980608aab8796a8cac9c100f4a2ca76e",
-  "planned_scope": "Review and finish PR #12 on the existing canonical branch: restore the deleted V2 architecture/spec documents as explicitly historical archives, clarify the narrowly authorized retirement of legacy OneCore workflows/actions in AGENTS and SESSION_PROTOCOL, update README/handover and refresh the PR description to current evidence. Do not modify model architecture, weights, tokenizer, corpus, training request or training guard; do not modify main or merge; no Ttbik/Nova/Sham changes.",
-  "last_released_at_utc": "2026-12-01T21:03:25.804Z",
-  "last_session_summary": "Latest PR #12 head 73b5c330 passed Push Verify #1104 and PR Verify #1105 (385 tests each); source package #185 succeeded. PR has broad historic diff, removed old V1/V2 trainer paths and deleted historical V2 docs while description says historical refs are kept. Current resource bench #1088 and random-start stepzero checkpoint audit #1050 passed; quality and rights remain unverified; training guard remains && false.",
-  "last_verified_branch_head": "73b5c330980608aab8796a8cac9c100f4a2ca76e",
-  "last_result": "Acquiring review lease for scope clarification, preservation of historical specifications, up-to-date PR description and handover. No active OneCore runs; all OneCore automations disabled."
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
+  "started_at_utc": null,
+  "lease_expires_at_utc": null,
+  "base_head_sha": "fe20cd75580daca27353a8210a82d65fbe7ae87a",
+  "planned_scope": "Completed PR #12 review and documentation corrections on the existing canonical V3 branch. Do not modify main, start training or connect Telegram without the remaining approvals and gates.",
+  "last_released_at_utc": "2026-12-01T21:27:45.029Z",
+  "last_session_summary": "PR #12 reviewed as a 144-file V1/V2-to-V3 consolidation. Restored superseded V2 documents as historical archives; clarified narrow removal of obsolete OneCore V1/V2 workflows/actions in engineering instructions; refreshed README, handover and PR description. Push Verify #1106 and PR Verify #1107 passed 385 tests each; source package #186 succeeded. Main and model weights unchanged; training guard remains && false.",
+  "last_verified_branch_head": "fe20cd75580daca27353a8210a82d65fbe7ae87a",
+  "last_result": "Released lease after final verified code/docs HEAD fe20cd75580daca27353a8210a82d65fbe7ae87a. PR #12 open, clean and mergeable; not merged because existing owner instruction forbids main changes without explicit permission and no human review is recorded. No optimizer updates, no quality certification and no commercial rights clearance."
 }
