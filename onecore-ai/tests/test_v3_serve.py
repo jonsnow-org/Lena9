@@ -92,16 +92,16 @@ def test_creator_app_builder_refuses_untrained_runtime():
         build_app_config(UntrainedCreatorRuntime(), {"template":"store","description":"متجر عطور اسمه ريحان"})
 
 
-@pytest.mark.parametrize("request", [
+@pytest.mark.parametrize("case", [
     None,
     {"template":"casino","description":"build a casino"},
     {"template":"store","description":" "},
     {"template":"store","description":"x" * 1501},
 ])
-def test_creator_app_builder_rejects_invalid_requests(request):
+def test_creator_app_builder_rejects_invalid_requests(case):
     from onecore.v3.app_builder import validate_app_builder_request
     with pytest.raises(ValueError):
-        validate_app_builder_request(request)
+        validate_app_builder_request(case)
 
 
 @pytest.mark.parametrize("template,payload", [
