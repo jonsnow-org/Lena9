@@ -499,3 +499,17 @@ def test_regularized_neuron_scale_solver_recovers_a_known_solution():
     assert torch.allclose(fitted, truth, atol=1e-7, rtol=1e-7)
     assert iterations > 0
     assert residual <= 1e-9
+
+def test_candidate_probe_count_includes_the_disjoint_selection_split():
+    from onecore.v3.candidate import _candidate_probe_document_counts
+
+    counts = _candidate_probe_document_counts(
+        {"documents": 36, "selection_documents": 12},
+        {"documents": 48},
+    )
+    assert counts == {
+        "documents_total": 96,
+        "calibration_documents": 36,
+        "selection_documents": 12,
+        "heldout_documents": 48,
+    }

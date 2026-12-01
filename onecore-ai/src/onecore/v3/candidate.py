@@ -81,6 +81,23 @@ def _normalize_weights(
     return result, hashes
 
 
+
+def _candidate_probe_document_counts(
+    calibration: Mapping[str, Any], heldout: Mapping[str, Any]
+) -> dict[str, int]:
+    values = {
+        "calibration_documents": calibration.get("documents", 0),
+        "selection_documents": calibration.get("selection_documents", 0),
+        "heldout_documents": heldout.get("documents", 0),
+    }
+    for name, value in values.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+    if values["calibration_documents"] < 1 or values["heldout_documents"] < 1:
+        raise ValueError("candidate probe must contain fit and held-out documents")
+    return {"documents_total": sum(values.values()), **values}
+
+
 def save_calibrated_mlp_candidate(
     output_path: str | Path,
     *,
@@ -167,9 +184,7 @@ def save_calibrated_mlp_candidate(
                 "split": probe_split,
                 "revision": probe_revision,
                 "ordered_document_set_sha256": probe_document_set_sha256,
-                "documents_total": int(calibration.get("documents", 0)) + int(heldout.get("documents", 0)),
-                "calibration_documents": int(calibration.get("documents", 0)),
-                "heldout_documents": int(heldout.get("documents", 0)),
+                **_candidate_probe_document_counts(calibration, heldout),
                 "raw_text_saved": False,
             },
             "calibration": dict(calibration),
@@ -297,6 +312,16 @@ def load_calibrated_mlp_candidate(
         raise ValueError("candidate probe lineage does not match the pinned Arabic TRAIN source")
     calibration = metadata.get("calibration", {})
     heldout = metadata.get("heldout_evaluation", {})
+    expected_probe_documents = (
+        int(calibration.get("documents", -1))
+        + int(calibration.get("selection_documents", 0))
+        + int(heldout.get("documents", -1))
+    )
+    if (
+        probe.get("documents_total") != expected_probe_documents
+        or probe.get("selection_documents", 0) != int(calibration.get("selection_documents", 0))
+    ):
+        raise ValueError("candidate probe document counts do not match fit/selection/held-out splits")
     evaluation = metadata.get("evaluation", {})
     if (
         not isinstance(calibration, dict)

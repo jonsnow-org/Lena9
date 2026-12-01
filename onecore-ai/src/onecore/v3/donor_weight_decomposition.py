@@ -1383,17 +1383,18 @@ def fit_pruned_down_projection(
             candidate_heldout["relative_output_error"] <= baseline_heldout["relative_output_error"] * 1.05 + 1e-8
         )
         best_ridge_candidate_heldout_non_degradation = bool(final_non_degradation)
-        if selection_improved and final_non_degradation:
+        # Parameter choice is made only on the disjoint selection split. The final
+        # held-out split is reported once and can block candidate export, but never
+        # changes the fitted scales or selects a fallback tensor set.
+        if selection_improved:
             selected_scales = best["scales"].to(dtype=torch.float32)
             selected_ratio = float(best["row"]["ridge_ratio"])
             selected_selection = candidate_selection
             selected_heldout = candidate_heldout
             accepted = True
             fallback_reason = None
-        elif not selection_improved:
-            fallback_reason = "ridge_rescaling_did_not_improve_disjoint_selection_error"
         else:
-            fallback_reason = "ridge_rescaling_failed_final_heldout_non_degradation_gate"
+            fallback_reason = "ridge_rescaling_did_not_improve_disjoint_selection_error"
 
     selected_down = kept_down * selected_scales.to(dtype=kept_down.dtype).unsqueeze(0)
     report = {
@@ -1408,6 +1409,7 @@ def fit_pruned_down_projection(
         "fit_targets": "original pinned donor SwiGLU MLP outputs only",
         "selection_targets": "original pinned donor SwiGLU MLP outputs only",
         "heldout_used_for_fit_or_ridge_selection": False,
+        "heldout_used_for_parameter_selection_or_fallback": False,
         "ridge_candidates": candidates,
         "selected_ridge_ratio": selected_ratio,
         "baseline_selection_metrics": baseline_selection,
@@ -1421,6 +1423,7 @@ def fit_pruned_down_projection(
             selected_heldout["relative_output_error"] <= baseline_heldout["relative_output_error"] * 1.05 + 1e-8
         ),
         "accepted": accepted,
+        "accepted_on_selection_split": accepted,
         "fallback_reason": fallback_reason,
         "applied_scale_min": float(selected_scales.min()),
         "applied_scale_max": float(selected_scales.max()),
@@ -1757,6 +1760,14 @@ def _evaluate_calibrated_activation_graft(
         )
         and all(0.5 <= value <= 2.0 for value in ratios.values())
     )
+    donor_mlp_reconstruction_screen_passed = calibration_metadata is None or (
+        len(calibration_metadata) == len(LAYERS)
+        and all(
+            record.get("accepted_on_selection_split") is True
+            and record.get("final_heldout_non_degradation_gate_passed") is True
+            for record in calibration_metadata.values()
+        )
+    )
     result = {
         "method": method,
         "calibration": {
@@ -1764,6 +1775,7 @@ def _evaluate_calibrated_activation_graft(
             "config": PROBE_CONFIG,
             "split": PROBE_SPLIT,
             "documents": len(calibration_documents),
+            "selection_documents": len(selection_rows),
             "heldout_documents_used_for_scale_fit": False,
             "per_block": calibration_rows,
             "scratch_outputs_finite": baseline_calibration["mlp_outputs_finite"],
@@ -1791,7 +1803,10 @@ def _evaluate_calibrated_activation_graft(
         "relative_nll_change_vs_scratch": nll_ratio - 1.0,
         "finite_and_bounded_activation_screen_passed": bool(finite_and_bounded),
         "five_percent_nll_non_degradation_screen_passed": bool(nll_ratio <= 1.05),
-        "preliminary_graft_screen_passed": bool(finite_and_bounded and nll_ratio <= 1.05),
+        "donor_mlp_reconstruction_screen_passed": bool(donor_mlp_reconstruction_screen_passed),
+        "preliminary_graft_screen_passed": bool(
+            finite_and_bounded and nll_ratio <= 1.05 and donor_mlp_reconstruction_screen_passed
+        ),
         "whole_model_quality_gate_passed": False,
         "approved_for_checkpoint_promotion": False,
         "canonical_onecore_weights_modified": False,
@@ -1801,7 +1816,7 @@ def _evaluate_calibrated_activation_graft(
     }
     if candidate_output is not None:
         if not result["preliminary_graft_screen_passed"]:
-            raise RuntimeError("calibrated donor MLP failed the preliminary held-out export gate")
+            raise RuntimeError("calibrated donor MLP failed the independent MLP/whole-graft held-out export gates")
         from .candidate import save_calibrated_mlp_candidate
 
         from .config import V3Config
