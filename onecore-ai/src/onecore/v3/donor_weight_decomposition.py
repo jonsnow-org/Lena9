@@ -1277,6 +1277,246 @@ def _study_layer(layer: int, gate: torch.Tensor, up: torch.Tensor, down: torch.T
         },
     }
 
+
+@torch.no_grad()
+def apply_donor_mlp_weights_in_memory(
+    model: Any,
+    candidate_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+) -> dict[str, Any]:
+    """Copy decomposed donor SwiGLU tensors into one temporary OneCore instance.
+
+    This is an in-memory experiment only: it never writes model/checkpoint files,
+    creates an optimizer, or changes tensor dimensions or parameter count.
+    """
+    cfg = getattr(model, "cfg", None)
+    if cfg is None or len(getattr(model, "blocks", ())) != cfg.unique_blocks:
+        raise ValueError("candidate target is not a compatible OneCore model")
+    expected_blocks = set(range(cfg.unique_blocks))
+    if set(candidate_weights) != expected_blocks:
+        raise ValueError("donor candidate must cover every unique OneCore block exactly once")
+    expected_shapes = (
+        (cfg.hidden_size, cfg.width),
+        (cfg.hidden_size, cfg.width),
+        (cfg.width, cfg.hidden_size),
+    )
+    before_parameters = int(model.count_parameters())
+    tensor_hashes: dict[str, dict[str, str]] = {}
+    for block_index in range(cfg.unique_blocks):
+        tensors = candidate_weights[block_index]
+        if len(tensors) != 3:
+            raise ValueError(f"block {block_index} must provide gate, up and down tensors")
+        normalized = tuple(value.detach().to(device="cpu", dtype=torch.float32).contiguous() for value in tensors)
+        for name, tensor, shape in zip(("gate", "up", "down"), normalized, expected_shapes):
+            if tuple(tensor.shape) != shape or not torch.isfinite(tensor).all():
+                raise ValueError(f"block {block_index} {name} tensor has invalid shape or values")
+        module = model.blocks[block_index].mlp
+        for parameter, tensor in zip((module.gate.weight, module.up.weight, module.down.weight), normalized):
+            parameter.copy_(tensor.to(dtype=parameter.dtype))
+        tensor_hashes[str(block_index)] = {
+            name: hashlib.sha256(tensor.numpy().tobytes()).hexdigest()
+            for name, tensor in zip(("gate", "up", "down"), normalized)
+        }
+    after_parameters = int(model.count_parameters())
+    if before_parameters != after_parameters:
+        raise RuntimeError("donor MLP transplant unexpectedly changed OneCore parameter count")
+    return {
+        "unique_blocks": cfg.unique_blocks,
+        "recurrent_cycles": cfg.recurrent_cycles,
+        "parameters_before": before_parameters,
+        "parameters_after": after_parameters,
+        "parameter_count_unchanged": True,
+        "tensor_sha256": tensor_hashes,
+        "weights_persisted": False,
+        "checkpoint_written": False,
+    }
+
+
+def _evaluate_direct_mlp_grafts(
+    documents: list[str],
+    tokenizer_path: str | Path,
+    seed: int,
+    candidate_variants: dict[
+        str, dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]
+    ],
+    *,
+    first_document: int,
+) -> dict[str, Any]:
+    """Screen direct 3072->2730 donor MLP grafts in memory on held-out TRAIN text.
+
+    The comparison is deliberately between identical-seed OneCore instances:
+    scratch initialization versus the same model with only its four SwiGLU MLPs
+    replaced. This is a preliminary transfer/safety screen, not a trained-model
+    quality certification or permission to persist the candidate.
+    """
+    from tokenizers import Tokenizer
+    from .config import V3Config
+
+    cfg = V3Config()
+    if not cfg.is_canonical:
+        raise ValueError("direct donor graft evaluation requires corrected-spec-3")
+    names = ("activation_aware", "weight_only", "random")
+    if set(candidate_variants) != set(names):
+        raise ValueError("direct graft evaluation requires activation, weight and random baselines")
+    if first_document < 1 or first_document >= len(documents):
+        raise ValueError("held-out document range is empty or invalid")
+    for name in names:
+        if set(candidate_variants[name]) != set(range(cfg.unique_blocks)):
+            raise ValueError(f"{name} candidates do not cover all unique OneCore blocks")
+
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    heldout_documents = documents[first_document:]
+    encoded = [tokenizer.encode(text, add_special_tokens=False) for text in heldout_documents]
+    token_ids = [item.ids[:MAX_TOKENS] for item in encoded]
+    lengths_all = [len(row) for row in token_ids]
+    if any(length < 2 for length in lengths_all):
+        raise ValueError("held-out OneCore text requires at least two tokens per document")
+
+    def evaluate_one(name: str) -> dict[str, Any]:
+        torch.manual_seed(seed)
+        model = cfg.build_model().cpu().eval()
+        transplant = None
+        if name != "scratch":
+            transplant = apply_donor_mlp_weights_in_memory(model, candidate_variants[name])
+
+        block_stats = {
+            index: {"calls": 0, "sum_sq": 0.0, "elements": 0, "finite": True}
+            for index in range(cfg.unique_blocks)
+        }
+        handles = []
+
+        def hook_for(index: int):
+            def hook(_module: Any, _args: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+                stats = block_stats[index]
+                stats["calls"] += 1
+                values = output.detach().float()
+                stats["finite"] = bool(stats["finite"] and torch.isfinite(values).all())
+                stats["sum_sq"] += float(values.square().sum())
+                stats["elements"] += int(values.numel())
+            return hook
+
+        for index, block in enumerate(model.blocks):
+            handles.append(block.mlp.register_forward_hook(hook_for(index)))
+
+        total_nll = 0.0
+        total_tokens = 0
+        logit_sum_sq = 0.0
+        logit_elements = 0
+        max_abs_logit = 0.0
+        finite_logits = True
+        batch_count = 0
+        try:
+            with torch.inference_mode():
+                for start in range(0, len(token_ids), BATCH):
+                    local = list(range(start, min(start + BATCH, len(token_ids))))
+                    lengths = [lengths_all[index] for index in local]
+                    width = max(lengths)
+                    batch = torch.zeros((len(local), width), dtype=torch.long)
+                    for row, local_index in enumerate(local):
+                        batch[row, :lengths[row]] = torch.tensor(token_ids[local_index], dtype=torch.long)
+                    inputs, targets = batch[:, :-1], batch[:, 1:]
+                    valid = torch.arange(targets.shape[1]).unsqueeze(0) < (
+                        torch.tensor(lengths, dtype=torch.long).unsqueeze(1) - 1
+                    )
+                    hidden = model.forward_hidden(inputs, causal=True)
+                    logits = model.lm_head(hidden).float()
+                    finite_logits = bool(finite_logits and torch.isfinite(logits).all())
+                    per_token = F.cross_entropy(
+                        logits.reshape(-1, cfg.vocab_size), targets.reshape(-1), reduction="none"
+                    ).view_as(targets)
+                    total_nll += float((per_token * valid).sum())
+                    total_tokens += int(valid.sum())
+                    selected = logits[valid]
+                    if selected.numel():
+                        logit_sum_sq += float(selected.square().sum())
+                        logit_elements += int(selected.numel())
+                        max_abs_logit = max(max_abs_logit, float(selected.abs().max()))
+                    batch_count += 1
+        finally:
+            for handle in handles:
+                handle.remove()
+
+        if total_tokens < 1:
+            raise RuntimeError("direct graft evaluation produced no held-out prediction tokens")
+        mean_nll = total_nll / total_tokens
+        return {
+            "mean_next_token_nll": mean_nll,
+            "perplexity": math.exp(min(mean_nll, 80.0)),
+            "heldout_documents": len(heldout_documents),
+            "heldout_prediction_tokens": total_tokens,
+            "mean_logit_rms": math.sqrt(logit_sum_sq / max(1, logit_elements)),
+            "max_abs_logit": max_abs_logit,
+            "finite_logits": finite_logits,
+            "mlp_output_rms_by_block": {
+                str(index): math.sqrt(stats["sum_sq"] / max(1, stats["elements"]))
+                for index, stats in block_stats.items()
+            },
+            "mlp_outputs_finite": all(bool(stats["finite"]) for stats in block_stats.values()),
+            "mlp_hook_calls_by_block": {
+                str(index): int(stats["calls"]) for index, stats in block_stats.items()
+            },
+            "expected_hook_calls_per_block": batch_count * cfg.recurrent_cycles,
+            "graft_metadata": transplant,
+        }
+
+    results = {name: evaluate_one(name) for name in ("scratch",) + names}
+    baseline = results["scratch"]
+    comparisons = {}
+    for name in names:
+        candidate = results[name]
+        ratios = {
+            str(index): candidate["mlp_output_rms_by_block"][str(index)]
+            / max(baseline["mlp_output_rms_by_block"][str(index)], 1e-12)
+            for index in range(cfg.unique_blocks)
+        }
+        loss_ratio = candidate["mean_next_token_nll"] / max(baseline["mean_next_token_nll"], 1e-12)
+        structural = (
+            candidate["finite_logits"]
+            and candidate["mlp_outputs_finite"]
+            and all(
+                calls == candidate["expected_hook_calls_per_block"]
+                for calls in candidate["mlp_hook_calls_by_block"].values()
+            )
+            and all(0.25 <= value <= 4.0 for value in ratios.values())
+        )
+        comparisons[name] = {
+            "relative_nll_change_vs_scratch": loss_ratio - 1.0,
+            "mlp_output_rms_ratio_vs_scratch_by_block": ratios,
+            "finite_and_bounded_activation_screen_passed": bool(structural),
+            "five_percent_nll_non_degradation_screen_passed": bool(loss_ratio <= 1.05),
+            "preliminary_screen_passed": bool(structural and loss_ratio <= 1.05),
+        }
+
+    return {
+        "method": "direct_activation_pruned_donor_swiglu_copy_into_four_unique_onecore_blocks",
+        "donor_layer_to_onecore_block": {str(index): layer for index, layer in enumerate(LAYERS)},
+        "candidate_tensor_shapes": {
+            "gate": [TARGET_HIDDEN, cfg.width],
+            "up": [TARGET_HIDDEN, cfg.width],
+            "down": [cfg.width, TARGET_HIDDEN],
+        },
+        "evaluation_source": {
+            "repo_id": PROBE_REPO,
+            "config": PROBE_CONFIG,
+            "split": PROBE_SPLIT,
+            "heldout_document_range": [first_document, len(documents)],
+            "heldout_documents": len(heldout_documents),
+            "raw_text_persisted": False,
+            "used_for_graft_weight_fit_or_pruning": False,
+        },
+        "variants": results,
+        "comparisons_to_scratch": comparisons,
+        "preliminary_graft_screen_passed_all_variants": all(
+            item["preliminary_screen_passed"] for item in comparisons.values()
+        ),
+        "whole_model_quality_gate_passed": False,
+        "approved_for_checkpoint_promotion": False,
+        "checkpoint_written": False,
+        "canonical_onecore_weights_modified": False,
+        "optimizer_updates": 0,
+        "donor_logits_or_generated_text_used": False,
+        "distillation": False,
+    }
+
 def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
     from safetensors import safe_open
@@ -1322,6 +1562,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
     held=_capture_inputs(model,donor_tokenizer,heldout_docs)
     rows=[]
     pruned_weights={}
+    graft_variants={"activation_aware":{},"weight_only":{},"random":{}}
     with safe_open(str(weight_path),framework="pt",device="cpu") as f:
         for layer in LAYERS:
             p=f"model.layers.{layer}."
@@ -1329,8 +1570,19 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
             up=f.get_tensor(p+"mlp.up_proj.weight").float()
             down=f.get_tensor(p+"mlp.down_proj.weight").float()
             rows.append(_study_layer(layer,gate,up,down,cal[layer],held[layer]))
-            keep=select_neurons(activation_scores(gate,up,down,cal[layer]),TARGET_HIDDEN)
-            pruned_weights[layer]=(gate[keep].contiguous(),up[keep].contiguous(),down[:,keep].contiguous())
+            activation=activation_scores(gate,up,down,cal[layer])
+            weights=weight_scores(gate,up,down)
+            random_generator=torch.Generator().manual_seed(20261201 + layer)
+            selections={
+                "activation_aware":select_neurons(activation,TARGET_HIDDEN),
+                "weight_only":select_neurons(weights,TARGET_HIDDEN),
+                "random":torch.randperm(gate.shape[0],generator=random_generator)[:TARGET_HIDDEN].sort().values,
+            }
+            for variant,keep in selections.items():
+                graft_variants[variant][LAYERS.index(layer)]=(
+                    gate[keep].contiguous(),up[keep].contiguous(),down[:,keep].contiguous()
+                )
+            pruned_weights[layer]=graft_variants["activation_aware"][LAYERS.index(layer)]
     del cal, held
     import gc
     gc.collect()
@@ -1377,12 +1629,15 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
             "onecore_weights_updated":False,
             "optimizer_updates":0,
         }
+    direct_graft_report=_evaluate_direct_mlp_grafts(
+        docs,tokenizer_path,scratch_seed,graft_variants,first_document=48,
+    )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
-    del conjugate_weights_by_ratio, inverse_maps_by_ratio
+    del conjugate_weights_by_ratio, inverse_maps_by_ratio, graft_variants
     gc.collect()
     return {
-        "format_version":4,"status":"completed_real_weight_decomposition",
+        "format_version":5,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
@@ -1399,6 +1654,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         "tokenwise_candidate_mlp_evaluation":tokenwise_candidate_report,
         "conjugate_coordinate_map":conjugate_map_report,
         "conjugate_weight_transfer_evaluation":conjugate_transfer_report,
+        "direct_mlp_graft_evaluation":direct_graft_report,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,
@@ -1409,11 +1665,11 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
                     "onecore_checkpoint_loaded_or_written":False,"onecore_weights_modified":False,
                     "optimizer_updates":0,"tokenizer_or_corpus_modified":False,"donor_weights_saved":False,
                     "validation_or_test_rows_used":0},
-        "decision":"research_only_not_approved_for_grafting; ridge regularization is selected on a disjoint selection slice and measured on a separate final held-out slice; MLP-level transfer does not certify whole-model quality",
+        "decision":"research_only_no_checkpoint_promotion; direct MLP grafts are evaluated in memory on final held-out Arabic TRAIN documents; checkpoint promotion requires independent trained-model evaluation and explicit provenance review",
     }
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description="Read-only real-weight OneCore SVD/pruning feasibility study")
+    parser=argparse.ArgumentParser(description="Read-only donor decomposition and in-memory OneCore MLP graft evaluation")
     parser.add_argument("--v3-tokenizer",required=True); parser.add_argument("--v3-tokenizer-sha256",required=True)
     parser.add_argument("--output",required=True); args=parser.parse_args(argv)
     report=run_decomposition(args.v3_tokenizer,args.v3_tokenizer_sha256)

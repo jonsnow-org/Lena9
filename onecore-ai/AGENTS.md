@@ -18,7 +18,9 @@ These instructions apply to all work under `onecore-ai/`. The sole canonical mod
 - Preserve the single current architecture, its exact configuration fingerprint and parameter count.
 - All tasks share the same Transformer semantic core and checkpoint. T-LDM reuses the same core and tied text head; it is not a separate network.
 - Do not add a second model, an alternate implementation, a parallel trainer, a separate tokenizer, a second optimizer state, a duplicate workflow or a new notebook-based training path.
-- Do not import external model weights, adapters, LoRA, donor bodies or teacher-model outputs. The model starts from random initialization.
+- The owner has explicitly authorized a staged donor-SwiGLU transfer study. Donor weights may be pinned, decomposed and pruned only in the canonical V3 experiment. Keep attention, embeddings, token IDs, donor body, adapters/LoRA, donor logits, generated text and distillation excluded.
+- Transfer candidates must be shape-checked and tested on disjoint Arabic TRAIN documents. First evaluate activation-aware, weight-only and random pruning baselines; then evaluate the direct MLP graft in a temporary in-memory OneCore instance. No candidate tensors may be persisted to the canonical model/checkpoint until the documented MLP and whole-model promotion gates pass.
+- If a donor-derived candidate is eventually promoted, record immutable donor revision and tensor hashes, all transformations, data/probe revisions and license review in the checkpoint lineage. Subsequent OneCore training can adapt these weights, but cannot erase their donor provenance; do not describe donor-derived initialization as random or wholly from-scratch weights.
 - Do not silently change tensor dimensions, vocabulary, modality codec contracts, sequence budgets or optimizer settings. A deliberate model change requires recalculating parameter/FLOPs/resource contracts and starting a new compatible checkpoint lineage.
 
 ## 3. Data integrity

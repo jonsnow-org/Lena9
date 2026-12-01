@@ -340,3 +340,68 @@ def test_conjugate_map_reports_all_singular_candidates_without_fatal_pipeline_ab
         }
         for block in report["blocks"] for row in block["ridge_candidates"]
     )
+
+
+def test_apply_donor_mlp_weights_in_memory_copies_exact_shapes_without_changing_parameters():
+    from onecore.v3.config import V3Config
+    from onecore.v3.donor_weight_decomposition import apply_donor_mlp_weights_in_memory
+
+    cfg = V3Config(
+        architecture_version="onecore-v3-test-fixture",
+        width=12, unique_blocks=4, recurrent_cycles=3, attention_heads=3,
+        max_sequence_length=16, text_vocab_size=64,
+        vision_codebook_size=4, audio_codebook_size=4, motion_codebook_size=4,
+        special_tokens=8, patch_size=2, image_size=4, audio_bins=4,
+        audio_group_frames=2, audio_sample_rate=24000, audio_channels=1,
+        max_video_frames=4, tldm_latent_slots=2, dropout=0.0,
+    )
+    model = cfg.build_model()
+    before = model.count_parameters()
+    candidates = {}
+    for block in range(cfg.unique_blocks):
+        gen = torch.Generator().manual_seed(100 + block)
+        candidates[block] = (
+            torch.randn(cfg.hidden_size, cfg.width, generator=gen),
+            torch.randn(cfg.hidden_size, cfg.width, generator=gen),
+            torch.randn(cfg.width, cfg.hidden_size, generator=gen),
+        )
+    report = apply_donor_mlp_weights_in_memory(model, candidates)
+    assert model.count_parameters() == before == report["parameters_before"] == report["parameters_after"]
+    assert report["parameter_count_unchanged"] is True
+    assert report["weights_persisted"] is False
+    assert report["checkpoint_written"] is False
+    for block, values in candidates.items():
+        module = model.blocks[block].mlp
+        assert torch.equal(module.gate.weight, values[0])
+        assert torch.equal(module.up.weight, values[1])
+        assert torch.equal(module.down.weight, values[2])
+
+
+def test_apply_donor_mlp_weights_in_memory_rejects_incomplete_or_nonfinite_candidates():
+    from onecore.v3.config import V3Config
+    from onecore.v3.donor_weight_decomposition import apply_donor_mlp_weights_in_memory
+
+    cfg = V3Config(
+        architecture_version="onecore-v3-test-fixture",
+        width=12, unique_blocks=4, recurrent_cycles=3, attention_heads=3,
+        max_sequence_length=16, text_vocab_size=64,
+        vision_codebook_size=4, audio_codebook_size=4, motion_codebook_size=4,
+        special_tokens=8, patch_size=2, image_size=4, audio_bins=4,
+        audio_group_frames=2, audio_sample_rate=24000, audio_channels=1,
+        max_video_frames=4, tldm_latent_slots=2, dropout=0.0,
+    )
+    model = cfg.build_model()
+    valid = {
+        block: (
+            torch.zeros(cfg.hidden_size, cfg.width),
+            torch.zeros(cfg.hidden_size, cfg.width),
+            torch.zeros(cfg.width, cfg.hidden_size),
+        )
+        for block in range(cfg.unique_blocks)
+    }
+    with pytest.raises(ValueError, match="cover every unique"):
+        apply_donor_mlp_weights_in_memory(model, {0: valid[0]})
+    bad = dict(valid)
+    bad[2] = (torch.full((cfg.hidden_size, cfg.width), float("nan")), valid[2][1], valid[2][2])
+    with pytest.raises(ValueError, match="invalid shape or values"):
+        apply_donor_mlp_weights_in_memory(model, bad)
