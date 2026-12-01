@@ -236,3 +236,62 @@ def test_all_runtime_pipeline_helpers_are_importable():
         "run_decomposition",
     )
     assert all(callable(getattr(module, name, None)) for name in required)
+
+
+def test_general_invertible_coordinate_conjugacy_preserves_swiglu_function():
+    from onecore.v3.donor_weight_decomposition import transform_swiglu_weights, swiglu
+    gen=torch.Generator().manual_seed(73)
+    width, hidden = 11, 19
+    gate=torch.randn(hidden,width,generator=gen)
+    up=torch.randn(hidden,width,generator=gen)
+    down=torch.randn(width,hidden,generator=gen)
+    coordinate=torch.eye(width)+0.08*torch.randn(width,width,generator=gen)
+    inverse=torch.linalg.inv(coordinate)
+    mapped=transform_swiglu_weights(gate,up,down,coordinate,inverse)
+    x=torch.randn(23,width,generator=gen)
+    expected=swiglu(x@coordinate,gate,up,down)@inverse
+    actual=swiglu(x,*mapped)
+    assert torch.allclose(actual,expected,atol=3e-5,rtol=3e-5)
+
+
+def test_shared_conjugate_map_fits_one_map_for_three_cycles_without_final_heldout_leakage():
+    from onecore.v3.donor_weight_decomposition import _fit_shared_conjugate_maps
+    gen=torch.Generator().manual_seed(79)
+    width,hidden,docs_n=8,12,3
+    layers=(3,10,17,24)
+    donor_inputs=[{} for _ in range(docs_n)]
+    one_inputs=[{} for _ in range(docs_n)]
+    pruned={}
+    coordinate=torch.eye(width)+0.04*torch.randn(width,width,generator=gen)
+    for layer,block in zip(layers,range(4)):
+        gate=torch.randn(hidden,width,generator=gen)*0.05
+        up=torch.randn(hidden,width,generator=gen)*0.05
+        down=torch.randn(width,hidden,generator=gen)*0.05
+        pruned[layer]=(gate,up,down)
+        for doc_index,n_spans in enumerate((300,150,150)):
+            donor_inputs[doc_index][layer]={}
+            for cycle in range(3):
+                one_inputs[doc_index].setdefault(block,{})[cycle]={}
+            for token in range(n_spans):
+                span=(doc_index,token)
+                x_one=torch.randn(width,generator=gen)
+                x_donor=x_one@coordinate
+                donor_inputs[doc_index][layer][span]=x_donor
+                for cycle in range(3):
+                    one_inputs[doc_index][block][cycle][span]=x_one+torch.randn(width,generator=gen)*1e-5
+    report,candidates,inverses=_fit_shared_conjugate_maps(
+        donor_inputs,one_inputs,pruned,map_fit_documents=1,selection_documents=1,
+        ridge_ratios=(1e-5,1e-3,1e-1),
+    )
+    assert report["method"].startswith("shared_residual_coordinate_conjugacy")
+    assert report["one_shared_map_per_unique_block_across_all_three_recurrent_cycles"] is True
+    assert report["output_map_is_exact_inverse_of_input_map"] is True
+    assert report["final_heldout_documents_used_for_fit_or_selection"] is False
+    assert tuple(sorted(candidates))==(1e-5,1e-3,1e-1)
+    assert set(inverses)==set(candidates)
+    for ratio in candidates:
+        assert set(candidates[ratio])==set(range(4))
+        assert set(inverses[ratio])==set(range(4))
+        for block in range(4):
+            assert candidates[ratio][block][0].shape==(hidden,width)
+            assert torch.isfinite(inverses[ratio][block]).all()

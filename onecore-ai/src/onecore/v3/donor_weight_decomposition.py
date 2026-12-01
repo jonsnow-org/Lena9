@@ -827,6 +827,354 @@ def _evaluate_candidate_mlp_tokenwise(
     }
 
 
+
+def _fit_shared_conjugate_maps(
+    donor_inputs,
+    onecore_inputs,
+    pruned_weights,
+    *,
+    map_fit_documents: int = 36,
+    selection_documents: int = 12,
+    ridge_ratios: tuple[float, ...] = (1e-5, 1e-4, 1e-3, 1e-2, 1e-1),
+):
+    """Fit OneCore->donor input map C and use C^-1 as the output map.
+
+    This is a single residual-coordinate conjugacy: x_donor ~= x_onecore @ C,
+    and f_onecore(x) = f_donor(x @ C) @ C^-1. It preserves the donor MLP
+    function under one consistent change of residual coordinates.
+    """
+    count = len(donor_inputs)
+    if not (
+        count == len(onecore_inputs)
+        and isinstance(map_fit_documents, int) and not isinstance(map_fit_documents, bool)
+        and isinstance(selection_documents, int) and not isinstance(selection_documents, bool)
+        and map_fit_documents > 0 and selection_documents > 0
+        and map_fit_documents + selection_documents < count
+    ):
+        raise ValueError("conjugate map fit/selection/final-heldout splits are inconsistent")
+    ratios = tuple(float(value) for value in ridge_ratios)
+    if not ratios or len(set(ratios)) != len(ratios) or any(not 0 < value <= 1 for value in ratios):
+        raise ValueError("ridge ratios must be unique values in (0, 1]")
+    fit_end = map_fit_documents
+    selection_end = map_fit_documents + selection_documents
+    report_rows = []
+    candidates_by_ratio = {ratio: {} for ratio in ratios}
+    inverse_maps_by_ratio = {ratio: {} for ratio in ratios}
+
+    for layer, block in zip(LAYERS, range(4)):
+        fit_one, fit_donor = [], []
+        selection_one, selection_donor = [], []
+        for doc_index in range(count):
+            donor_map = donor_inputs[doc_index].get(layer, {})
+            for cycle in range(3):
+                one_map = onecore_inputs[doc_index].get(block, {}).get(cycle, {})
+                spans = sorted(set(donor_map).intersection(one_map))
+                if doc_index < fit_end:
+                    target_one, target_donor = fit_one, fit_donor
+                elif doc_index < selection_end:
+                    target_one, target_donor = selection_one, selection_donor
+                else:
+                    continue
+                for span in spans:
+                    target_one.append(one_map[span])
+                    target_donor.append(donor_map[span])
+        if len(fit_one) < 256 or len(selection_one) < 128:
+            raise RuntimeError(f"insufficient matched spans for conjugate map on donor layer {layer}")
+        x_fit, y_fit = torch.stack(fit_one).float(), torch.stack(fit_donor).float()
+        x_selection, y_selection = torch.stack(selection_one).float(), torch.stack(selection_donor).float()
+        donor_gate, donor_up, donor_down = pruned_weights[layer]
+        ratio_rows = []
+        for ratio in ratios:
+            input_map, fit_metrics = ridge_linear_map(x_fit, y_fit, ridge_ratio=ratio)
+            selection_metrics = _linear_transform_metrics(x_selection, y_selection, input_map)
+            singular = torch.linalg.svdvals(input_map.double())
+            condition = float(singular.max() / singular.min().clamp_min(1e-15))
+            if not torch.isfinite(singular).all() or float(singular.min()) <= 1e-10 or condition > 1e10:
+                raise RuntimeError(
+                    f"conjugate input map is non-invertible or ill-conditioned for block {block}, "
+                    f"ridge={ratio}, condition={condition}"
+                )
+            identity = torch.eye(input_map.shape[0], dtype=torch.float64)
+            inverse_map = torch.linalg.solve(input_map.double(), identity).float()
+            identity_error = float((input_map.double() @ inverse_map.double() - identity).norm())
+            if not math.isfinite(identity_error) or identity_error > 1e-3:
+                raise RuntimeError(f"inverse-map residual is too high for block {block}: {identity_error}")
+            mapped = transform_swiglu_weights(donor_gate, donor_up, donor_down, input_map, inverse_map)
+            candidates_by_ratio[ratio][block] = tuple(value.contiguous() for value in mapped)
+            inverse_maps_by_ratio[ratio][block] = inverse_map.contiguous()
+            ratio_rows.append({
+                "ridge_ratio": ratio,
+                "input_map_fit": fit_metrics,
+                "input_map_selection": selection_metrics,
+                "input_map_condition_number": condition,
+                "inverse_identity_residual_frobenius": identity_error,
+                "input_map_sha256": hashlib.sha256(input_map.contiguous().numpy().tobytes()).hexdigest(),
+                "inverse_map_sha256": hashlib.sha256(inverse_map.contiguous().numpy().tobytes()).hexdigest(),
+                "candidate_shapes": {
+                    "gate": list(mapped[0].shape), "up": list(mapped[1].shape), "down": list(mapped[2].shape),
+                },
+                "candidate_tensor_sha256": {
+                    "gate": hashlib.sha256(mapped[0].contiguous().numpy().tobytes()).hexdigest(),
+                    "up": hashlib.sha256(mapped[1].contiguous().numpy().tobytes()).hexdigest(),
+                    "down": hashlib.sha256(mapped[2].contiguous().numpy().tobytes()).hexdigest(),
+                },
+                "candidate_weights_persisted": False,
+            })
+        report_rows.append({
+            "donor_layer": layer,
+            "onecore_unique_block": block,
+            "cycles_tied": 3,
+            "fit_word_spans": int(x_fit.shape[0]),
+            "selection_word_spans": int(x_selection.shape[0]),
+            "ridge_candidates": ratio_rows,
+        })
+    return {
+        "method": "shared_residual_coordinate_conjugacy_onecore_to_donor_C_and_donor_to_onecore_C_inverse",
+        "map_fit_documents": map_fit_documents,
+        "hyperparameter_selection_documents": selection_documents,
+        "final_heldout_documents": count - map_fit_documents - selection_documents,
+        "ridge_ratios": list(ratios),
+        "one_shared_map_per_unique_block_across_all_three_recurrent_cycles": True,
+        "output_map_is_exact_inverse_of_input_map": True,
+        "maps_fit_only_on_calibration_documents": True,
+        "final_heldout_documents_used_for_fit_or_selection": False,
+        "candidate_weights_saved_or_loaded_into_onecore": False,
+        "blocks": report_rows,
+    }, candidates_by_ratio, inverse_maps_by_ratio
+
+
+def _evaluate_conjugate_candidates(
+    documents: list[str],
+    tokenizer_path: str | Path,
+    seed: int,
+    donor_pruned_outputs,
+    candidate_weights_by_ratio,
+    inverse_maps_by_ratio,
+    *,
+    first_document: int = 36,
+    selection_documents: int = 12,
+    max_relative_error: float = 0.20,
+    min_flattened_cosine: float = 0.95,
+) -> dict[str, Any]:
+    """Test transformed OneCore MLP against donor-pruned MLP output in the same mapped basis."""
+    from tokenizers import Tokenizer
+    from .config import V3Config
+
+    cfg = V3Config()
+    if not cfg.is_canonical:
+        raise ValueError("conjugate candidate evaluation requires canonical corrected-spec-3")
+    ratios = tuple(sorted(float(value) for value in candidate_weights_by_ratio))
+    if not ratios or set(ratios) != set(inverse_maps_by_ratio):
+        raise ValueError("conjugate candidates and inverse-map ratios must match")
+    if first_document < 0 or selection_documents < 1 or first_document + selection_documents >= len(documents):
+        raise ValueError("conjugate selection/final-heldout document split is invalid")
+    blocks = sorted(candidate_weights_by_ratio[ratios[0]])
+    if not blocks or any(set(candidate_weights_by_ratio[ratio]) != set(blocks) for ratio in ratios):
+        raise ValueError("every ridge ratio must provide the same OneCore block candidates")
+    if any(set(inverse_maps_by_ratio[ratio]) != set(blocks) for ratio in ratios):
+        raise ValueError("every ridge ratio must provide an inverse map for every candidate block")
+
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    selected_documents = documents[first_document:]
+    encoded = [tokenizer.encode(text, add_special_tokens=False) for text in selected_documents]
+    ids = [item.ids[:MAX_TOKENS] for item in encoded]
+    offsets = [list(map(tuple, item.offsets[:MAX_TOKENS])) for item in encoded]
+    lengths_all = [len(row) for row in ids]
+    if any(length < 1 for length in lengths_all):
+        raise ValueError("conjugate evaluation encountered an empty OneCore token sequence")
+
+    torch.manual_seed(seed)
+    model = cfg.build_model().cpu().eval()
+
+    def empty_stats():
+        return {
+            "diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
+            "dot": 0.0, "token_cosine_sum": 0.0, "matched_words": 0,
+        }
+
+    accumulators = {
+        split: {
+            ratio: {
+                block: {cycle: empty_stats() for cycle in range(cfg.recurrent_cycles)}
+                for block in blocks
+            }
+            for ratio in ratios
+        }
+        for split in ("selection", "final_heldout")
+    }
+
+    for start in range(0, len(ids), BATCH):
+        local_indices = list(range(start, min(start + BATCH, len(ids))))
+        global_indices = [first_document + index for index in local_indices]
+        lengths = [lengths_all[index] for index in local_indices]
+        batch = torch.zeros((len(local_indices), max(lengths)), dtype=torch.long)
+        for row, local_index in enumerate(local_indices):
+            batch[row, :lengths[row]] = torch.tensor(ids[local_index], dtype=torch.long)
+        calls = {block: 0 for block in blocks}
+        pending: dict[int, dict[float, torch.Tensor]] = {}
+        handles = []
+
+        def pre_hook_for(block_index: int):
+            def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
+                cycle = calls[block_index]
+                calls[block_index] += 1
+                if cycle >= cfg.recurrent_cycles:
+                    raise RuntimeError("conjugate candidate observed too many recurrent cycles")
+                hidden = args[0].detach().float()
+                pending[block_index] = {
+                    ratio: swiglu(hidden, *candidate_weights_by_ratio[ratio][block_index])
+                    for ratio in ratios
+                }
+            return hook
+
+        def output_hook_for(block_index: int):
+            def hook(_module: Any, _args: tuple[torch.Tensor, ...], _output: torch.Tensor) -> None:
+                cycle = calls[block_index] - 1
+                candidates = pending.pop(block_index, None)
+                if candidates is None or not 0 <= cycle < cfg.recurrent_cycles:
+                    raise RuntimeError("conjugate candidate hook order is inconsistent")
+                layer = LAYERS[blocks.index(block_index)]
+                for row, (local_index, global_index, length) in enumerate(
+                    zip(local_indices, global_indices, lengths)
+                ):
+                    split = "selection" if local_index < selection_documents else "final_heldout"
+                    donor_words = donor_pruned_outputs[global_index].get(layer, {})
+                    predicted_by_ratio = {
+                        ratio: _pool_word_vectors(
+                            documents[global_index], prediction[row, :length], offsets[local_index]
+                        )
+                        for ratio, prediction in candidates.items()
+                    }
+                    for ratio, predicted_words in predicted_by_ratio.items():
+                        inverse_map = inverse_maps_by_ratio[ratio][block_index]
+                        common = sorted(set(predicted_words).intersection(donor_words))
+                        if not common:
+                            continue
+                        candidate = torch.stack([predicted_words[span] for span in common]).float()
+                        donor = torch.stack([donor_words[span] for span in common]).float()
+                        reference = donor @ inverse_map.float()
+                        if reference.shape != candidate.shape:
+                            raise RuntimeError("mapped donor target and OneCore candidate shapes differ")
+                        diff = reference - candidate
+                        stats = accumulators[split][ratio][block_index][cycle]
+                        stats["diff_sq"] += float(diff.square().sum())
+                        stats["reference_sq"] += float(reference.square().sum())
+                        stats["candidate_sq"] += float(candidate.square().sum())
+                        stats["dot"] += float((reference * candidate).sum())
+                        stats["token_cosine_sum"] += float(F.cosine_similarity(reference, candidate, dim=1).sum())
+                        stats["matched_words"] += int(len(common))
+            return hook
+
+        for block_index in blocks:
+            module = model.blocks[block_index].mlp
+            handles.append(module.register_forward_pre_hook(pre_hook_for(block_index)))
+            handles.append(module.register_forward_hook(output_hook_for(block_index)))
+        try:
+            with torch.inference_mode():
+                model.forward_hidden(batch, causal=True)
+        finally:
+            for handle in handles:
+                handle.remove()
+        if any(calls[block] != cfg.recurrent_cycles for block in calls):
+            raise RuntimeError("OneCore conjugate evaluation missed a recurrent cycle")
+
+    def summarize(cycles: dict[int, dict[str, float]]) -> dict[str, Any]:
+        total = empty_stats()
+        per_cycle = []
+        for cycle, stats in cycles.items():
+            total = {key: total[key] + stats[key] for key in total}
+            ref_norm = math.sqrt(stats["reference_sq"])
+            cand_norm = math.sqrt(stats["candidate_sq"])
+            per_cycle.append({
+                "cycle": cycle,
+                "matched_words": int(stats["matched_words"]),
+                "relative_output_error": math.sqrt(stats["diff_sq"]) / max(ref_norm, 1e-12),
+                "flattened_cosine_similarity": stats["dot"] / max(ref_norm * cand_norm, 1e-12),
+                "mean_word_cosine_similarity": stats["token_cosine_sum"] / max(stats["matched_words"], 1),
+            })
+        ref_norm = math.sqrt(total["reference_sq"])
+        cand_norm = math.sqrt(total["candidate_sq"])
+        return {
+            "aggregate": {
+                "matched_words_all_cycles": int(total["matched_words"]),
+                "relative_output_error": math.sqrt(total["diff_sq"]) / max(ref_norm, 1e-12),
+                "flattened_cosine_similarity": total["dot"] / max(ref_norm * cand_norm, 1e-12),
+                "mean_word_cosine_similarity": total["token_cosine_sum"] / max(total["matched_words"], 1),
+            },
+            "per_cycle": per_cycle,
+        }
+
+    sweep = {}
+    for ratio in ratios:
+        sweep[ratio] = {
+            split: {
+                block: summarize(accumulators[split][ratio][block])
+                for block in blocks
+            }
+            for split in ("selection", "final_heldout")
+        }
+
+    selected = []
+    for block in blocks:
+        selection_errors = {
+            ratio: sweep[ratio]["selection"][block]["aggregate"]["relative_output_error"]
+            for ratio in ratios
+        }
+        selected_ratio = select_best_ridge_ratio(selection_errors)
+        final_metrics = sweep[selected_ratio]["final_heldout"][block]
+        final_aggregate = final_metrics["aggregate"]
+        passed = (
+            final_aggregate["relative_output_error"] <= max_relative_error
+            and final_aggregate["flattened_cosine_similarity"] >= min_flattened_cosine
+        )
+        selected.append({
+            "onecore_unique_block": block,
+            "donor_layer": LAYERS[blocks.index(block)],
+            "selected_ridge_ratio": selected_ratio,
+            "selection_relative_output_errors": {str(r): selection_errors[r] for r in ratios},
+            "selection_metrics": sweep[selected_ratio]["selection"][block],
+            "final_heldout_metrics": final_metrics,
+            "mlp_transfer_gate_passed": passed,
+        })
+    all_mlp_gates = all(item["mlp_transfer_gate_passed"] for item in selected)
+    del model
+    return {
+        "method": "function_preserving_shared_input_C_output_C_inverse_conjugacy",
+        "map_fit_documents": first_document,
+        "hyperparameter_selection_documents": selection_documents,
+        "final_heldout_documents": len(documents) - first_document - selection_documents,
+        "ridge_ratios": list(ratios),
+        "candidate_weights_are_memory_only": True,
+        "comparison_target": "activation-pruned donor MLP output mapped by the same fitted input-map inverse into OneCore residual coordinates",
+        "no_scratch_onecore_mlp_output_used_as_transfer_target": True,
+        "mlp_transfer_gate_thresholds": {
+            "max_relative_output_error": max_relative_error,
+            "min_flattened_cosine_similarity": min_flattened_cosine,
+        },
+        "mlp_transfer_gate_passed_all_blocks": all_mlp_gates,
+        "whole_model_quality_gate_passed": False,
+        "approved_for_grafting": False,
+        "onecore_checkpoint_loaded_or_written": False,
+        "onecore_weights_updated": False,
+        "optimizer_updates": 0,
+        "sweep": [
+            {
+                "ridge_ratio": ratio,
+                "selection_blocks": [
+                    {"onecore_unique_block": block, **sweep[ratio]["selection"][block]}
+                    for block in blocks
+                ],
+                "final_heldout_blocks": [
+                    {"onecore_unique_block": block, **sweep[ratio]["final_heldout"][block]}
+                    for block in blocks
+                ],
+            }
+            for ratio in ratios
+        ],
+        "selected_per_block": selected,
+        "decision": "MLP transfer gate is a necessary stage only; full OneCore held-out evaluation and owner promotion decision remain required before any weight import",
+    }
+
 def _study_layer(layer: int, gate: torch.Tensor, up: torch.Tensor, down: torch.Tensor,
                  calibration: torch.Tensor, heldout: torch.Tensor) -> dict[str, Any]:
     gate, up, down = gate.float(), up.float(), down.float()
@@ -970,11 +1318,21 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         docs,tokenizer_path,scratch_seed,candidate_weights_by_ratio,
         first_document=36,selection_documents=12,
     )
+    conjugate_map_report,conjugate_weights_by_ratio,inverse_maps_by_ratio=_fit_shared_conjugate_maps(
+        donor_word_inputs,onecore_word_inputs,pruned_weights,
+        map_fit_documents=36,selection_documents=12,
+    )
+    conjugate_transfer_report=_evaluate_conjugate_candidates(
+        docs,tokenizer_path,scratch_seed,donor_pruned_outputs,
+        conjugate_weights_by_ratio,inverse_maps_by_ratio,
+        first_document=36,selection_documents=12,
+    )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
+    del conjugate_weights_by_ratio, inverse_maps_by_ratio
     gc.collect()
     return {
-        "format_version":3,"status":"completed_real_weight_decomposition",
+        "format_version":4,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
@@ -989,6 +1347,8 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         "shared_cycle_input_output_alignment":shared_cycle_alignment,
         "shared_linear_weight_mapping":linear_map_report,
         "tokenwise_candidate_mlp_evaluation":tokenwise_candidate_report,
+        "conjugate_coordinate_map":conjugate_map_report,
+        "conjugate_weight_transfer_evaluation":conjugate_transfer_report,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,
