@@ -1,15 +1,11 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-safe-tools-20261201-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-11-30T23:54:07.630Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "b848bd33e667b1240f2030ca68e03ed003f2892e",
-  "planned_scope": "Correct the held-out evaluation loader's 16-frame mismatch with the canonical V3 four-frame config, fix checkpoint audit restored optimizer LR to use the pinned request value, and add regression coverage. Continue verifying the exact-scheduler real-artifact step-zero audit already running on the prior commit. Do not run training or alter corpus/tokenizer/model weights.",
-  "last_released_at_utc": "2026-12-01T00:08:06.247Z",
-  "last_session_summary": "Fixed training and held-out loader 16-vs-4 video window mismatch; removed the unrequested donor-weight audit job/module/test; centralized exact LambdaLR scheduler and rebound step-zero checkpoint audit to the pinned training request. Verify #968/#969 passed 249 tests, #970/#971 250 tests, #972/#973 252 tests. Corrected real-artifact step-zero audit #970 passed with LambdaLR and 0 optimizer updates. CPU benchmark #948 and full media distributions verified. No training performed.",
-  "last_verified_branch_head": "b848bd33e667b1240f2030ca68e03ed003f2892e",
-  "last_result": "Maintenance slice complete. Next: implement an opt-in allowlisted safe tool runtime for inference; preserve the training guard until explicit owner authorization."
+  "started_at_utc": "2026-12-01T06:50:22Z",
+  "lease_expires_at_utc": "2026-12-01T07:50:22Z",
+  "base_head_sha": "9e85eb9705e437deb108d5026ae13d98b134fbb6",
+  "planned_scope": "Implement an opt-in allowlisted inference-only safe tool runtime with strict JSON/schema validation and bounded deterministic local tools; add regression tests and update runtime/handover docs. No training, CPU benchmark, corpus/tokenizer/weight/request/workflow/main or V2 changes."
 }
