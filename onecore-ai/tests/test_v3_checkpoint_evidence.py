@@ -277,6 +277,18 @@ def test_checkpoint_audit_report_rejects_missing_or_advanced_family_cursors():
         checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("run_id", 123456),
+    ("session", True),
+    ("session", 1.0),
+])
+def test_checkpoint_audit_report_rejects_lineage_type_coercion(field, value):
+    report = _report()
+    report["parent_lineage"][field] = value
+    with pytest.raises(ValueError, match="parent lineage"):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
 def test_checkpoint_audit_report_rejects_changed_split_coverage_and_lineage():
     report = _report()
     report["manifest_files"]["train"]["records"] -= 1

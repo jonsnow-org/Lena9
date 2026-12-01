@@ -285,7 +285,9 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
     lineage = report.get("parent_lineage")
     if (
         not isinstance(lineage, dict)
-        or str(lineage.get("run_id")) != str(run_id)
+        or type(lineage.get("run_id")) is not str
+        or lineage.get("run_id") != str(run_id)
+        or type(lineage.get("session")) is not int
         or lineage.get("session") != 1
         or lineage.get("parent_checkpoint_sha256") is not None
     ):
