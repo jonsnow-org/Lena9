@@ -65,7 +65,7 @@ One joint optimizer update accumulates one micro-batch per family in this order:
 5. Media shape distributions: image width/height, audio duration/sample rate/channels, and video frame count/duration/dimensions/FPS.
 6. Checkpoint: real-artifact save/restore with the exact trainer optimizer and LambdaLR schedule, global step, data cursors, Python/NumPy/Torch RNG, hashes and parent lineage.
 7. Multi-session trainer: serialized canonical workflow, bounded segments, atomic checkpoint writes, exact step counts, resumable source cursors and artifact integrity.
-8. Inference/API/CLI: hash-pinned CPU path and multimodal media handling; generated tools must remain disabled unless an allowlisted safe runtime is implemented and tested.
+8. Inference/API/CLI: hash-pinned CPU path, multimodal media handling and a tested fixed local calculator/unit-conversion allowlist; execution is disabled by default and requires explicit CLI opt-in.
 9. Independent evaluation: validation/test-only metrics bound to a trained non-zero-step checkpoint; no training-loader or optimizer mutation; no invented quality thresholds.
 
 All nine technical gates must be reviewed before training. Gates 1–8 pass for the current canonical code and safe inference boundary; gate 9 is implemented but cannot be executed without a completed non-zero-step checkpoint. This does not certify model or tool-use quality. A separate data-rights gate remains blocked until each source has documented human-reviewed terms and permission evidence. The owner must explicitly authorize the first five optimizer updates. The training workflow remains fail-closed.
@@ -90,6 +90,6 @@ Before any longer run, perform a separate non-zero-step continuation audit. It m
 - Step-zero audit #954 / artifact 15420906387 used `StepLR`; it is historical and superseded, not valid evidence for the actual trainer schedule.
 - The training loader and held-out evaluation loader both use the configured four-frame limit. The donor-weight audit module/job/test have been removed; its historical run #964 artifact remains unapproved and must not be reused.
 - The only training workflow remains fail-closed with `&& false`. No optimizer update, trained checkpoint, non-zero continuation audit or independent held-out quality evaluation exists.
-- Inference is hash-pinned and CPU-capable, but intentionally does not execute generated tool calls. A safe allowlisted tool runtime remains the next implementation task.
+- Inference is hash-pinned and CPU-capable. The fixed local calculator/unit-conversion tool runtime is implemented and CI-tested; execution remains disabled by default and requires explicit opt-in. This does not certify model tool-use quality.
 - Keep the 37 missing historical source rows / 1,302 excluded non-external rows caveat. Do not claim complete restoration of every historical row or quality certification.
 

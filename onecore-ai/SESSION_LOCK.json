@@ -1,11 +1,15 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-doc-correction-20261201-02",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T07:11:00Z",
-  "lease_expires_at_utc": "2026-12-01T08:11:00Z",
-  "base_head_sha": "82af1776fd93d132c66cc13659043c80fa16a402",
-  "planned_scope": "Correct stale safe-tool status wording in onecore-ai/docs/training-operations.md and release this documentation-only lease. No code, training, CPU benchmark, corpus, tokenizer, weights, workflow, main or V2 changes."
+  "lease_expires_at_utc": null,
+  "base_head_sha": "02b15d922cbb400177ad4849b677112c21054f26",
+  "planned_scope": "Correct stale safe-tool status wording in onecore-ai/docs/training-operations.md and release this documentation-only lease. No code, training, CPU benchmark, corpus, tokenizer, weights, workflow, main or V2 changes.",
+  "last_released_at_utc": "2026-12-01T07:11:30Z",
+  "last_session_summary": "Corrected the training-operations gate and current-state wording to match the CI-verified disabled-by-default safe tool runtime. No code or data changes.",
+  "last_verified_branch_head": "02b15d922cbb400177ad4849b677112c21054f26",
+  "last_result": "success"
 }
