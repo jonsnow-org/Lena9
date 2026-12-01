@@ -99,3 +99,45 @@ def test_shared_cycle_rotation_rejects_mismatched_cycles():
         fit_shared_cycle_rotation([torch.randn(100,8)],[torch.randn(100,8),torch.randn(100,8)])
     with pytest.raises(ValueError):
         fit_shared_cycle_rotation([torch.randn(100,8)],[torch.randn(100,7)])
+
+
+def test_ridge_linear_map_recovers_known_transform_on_heldout_rows():
+    from onecore.v3.donor_weight_decomposition import ridge_linear_map
+    gen=torch.Generator().manual_seed(53)
+    source=torch.randn(1800,12,generator=gen)
+    truth=torch.randn(12,9,generator=gen)*0.1
+    target=source@truth
+    mapping,fit=ridge_linear_map(source[:1200],target[:1200],ridge_ratio=1e-7)
+    prediction=source[1200:]@mapping
+    error=(prediction-target[1200:]).norm()/target[1200:].norm()
+    assert float(error)<1e-4
+    assert fit["samples"]==1200 and fit["source_width"]==12 and fit["target_width"]==9
+
+def test_ridge_linear_map_rejects_bad_shapes_nonfinite_and_invalid_ridge():
+    from onecore.v3.donor_weight_decomposition import ridge_linear_map
+    with pytest.raises(ValueError):
+        ridge_linear_map(torch.randn(10,4),torch.randn(9,4))
+    with pytest.raises(ValueError):
+        ridge_linear_map(torch.randn(10,4),torch.full((10,4),float("nan")))
+    with pytest.raises(ValueError):
+        ridge_linear_map(torch.randn(10,4),torch.randn(10,4),ridge_ratio=0)
+
+def test_coordinate_transformed_swiglu_weights_preserve_expected_shapes_and_mapping():
+    from onecore.v3.donor_weight_decomposition import ridge_linear_map, transform_swiglu_weights, swiglu
+    gen=torch.Generator().manual_seed(59)
+    width,hidden=10,17
+    donor_gate=torch.randn(hidden,width,generator=gen)
+    donor_up=torch.randn(hidden,width,generator=gen)
+    donor_down=torch.randn(width,hidden,generator=gen)
+    raw=torch.randn(width,width,generator=gen)
+    input_rotation,_=torch.linalg.qr(raw)
+    raw_out=torch.randn(width,width,generator=gen)
+    output_rotation,_=torch.linalg.qr(raw_out)
+    mapped=transform_swiglu_weights(donor_gate,donor_up,donor_down,input_rotation,output_rotation)
+    x=torch.randn(8,width,generator=gen)
+    # x @ input_rotation equals the donor input; output rotation maps back to target coordinates.
+    expected=swiglu(x@input_rotation,donor_gate,donor_up,donor_down)@output_rotation
+    actual=swiglu(x,*mapped)
+    assert torch.allclose(actual,expected,atol=2e-5,rtol=2e-5)
+    assert mapped[0].shape==(hidden,width) and mapped[1].shape==(hidden,width)
+    assert mapped[2].shape==(width,hidden)

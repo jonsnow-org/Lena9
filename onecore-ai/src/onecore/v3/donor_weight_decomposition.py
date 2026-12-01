@@ -137,10 +137,12 @@ def orthogonal_procrustes(source: torch.Tensor, target: torch.Tensor) -> torch.T
     return left @ right
 
 
-def _capture_donor_word_inputs(model: Any, tokenizer: Any, documents: list[str]):
-    """Capture donor MLP input/output activations by exact source-text word spans."""
-    inputs = [dict() for _ in documents]
-    outputs = [dict() for _ in documents]
+def _capture_donor_word_inputs(
+    model: Any, tokenizer: Any, documents: list[str],
+    pruned_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+):
+    """Capture donor input/full output plus activation-pruned MLP output by word span."""
+    inputs, outputs, pruned_outputs = ([dict() for _ in documents] for _ in range(3))
     core = getattr(model, "model", model)
     for start in range(0, len(documents), BATCH):
         doc_ids = list(range(start, min(start + BATCH, len(documents))))
@@ -158,17 +160,21 @@ def _capture_donor_word_inputs(model: Any, tokenizer: Any, documents: list[str])
             attention[row, :len(values)] = 1
         handles = []
 
-        def pre_hook_for(layer):
-            def hook(_module, args):
+        def pre_hook_for(layer: int):
+            gate, up, down = pruned_weights[layer]
+            def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
                 hidden = args[0].detach().float().cpu()
+                candidate = swiglu(hidden, gate, up, down)
                 for row, doc_index in enumerate(doc_ids):
                     n = lengths[row]
                     inputs[doc_index][layer] = _pool_word_vectors(
                         documents[doc_index], hidden[row, :n], offsets[row])
+                    pruned_outputs[doc_index][layer] = _pool_word_vectors(
+                        documents[doc_index], candidate[row, :n], offsets[row])
             return hook
 
-        def output_hook_for(layer):
-            def hook(_module, _args, output):
+        def output_hook_for(layer: int):
+            def hook(_module: Any, _args: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
                 if not isinstance(output, torch.Tensor) or output.ndim != 3:
                     raise ValueError(f"Qwen3 layer {layer} MLP output is not a rank-3 tensor")
                 hidden = output.detach().float().cpu()
@@ -188,7 +194,7 @@ def _capture_donor_word_inputs(model: Any, tokenizer: Any, documents: list[str])
         finally:
             for handle in handles:
                 handle.remove()
-    return inputs, outputs
+    return inputs, outputs, pruned_outputs
 
 
 def _capture_onecore_word_inputs(documents: list[str], tokenizer_path: str | Path, seed: int):
@@ -401,6 +407,288 @@ def _shared_cycle_alignment_study(
         "rotation_weights_saved": False, "blocks": reports,
     }
 
+
+def ridge_linear_map(
+    source: torch.Tensor, target: torch.Tensor, *, ridge_ratio: float = 1e-3
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Fit source @ map ~= target with a scale-aware ridge penalty, without gradients."""
+    if source.ndim != 2 or target.ndim != 2 or source.shape[0] != target.shape[0]:
+        raise ValueError("ridge map requires rank-2 source/target tensors with equal sample counts")
+    if source.shape[0] < 1 or source.shape[1] < 1 or target.shape[1] < 1:
+        raise ValueError("ridge map requires non-empty matrices")
+    if not 0.0 < ridge_ratio <= 1.0:
+        raise ValueError("ridge_ratio must be in (0, 1]")
+    if not torch.isfinite(source).all() or not torch.isfinite(target).all():
+        raise ValueError("ridge map inputs must be finite")
+    x, y = source.detach().to(dtype=torch.float64), target.detach().to(dtype=torch.float64)
+    gram = (x.T @ x) / x.shape[0]
+    cross = (x.T @ y) / x.shape[0]
+    scale = torch.diagonal(gram).mean().clamp_min(1e-12)
+    ridge = scale * ridge_ratio
+    regularized = gram + torch.eye(gram.shape[0], dtype=gram.dtype, device=gram.device) * ridge
+    mapping = torch.linalg.solve(regularized, cross).to(dtype=torch.float32)
+    fit_prediction = source.float() @ mapping
+    fit_metrics = output_metrics(target.float(), fit_prediction)
+    return mapping, {
+        "ridge_ratio": float(ridge_ratio),
+        "ridge_lambda": float(ridge),
+        "fit_relative_error": fit_metrics["relative_output_error"],
+        "fit_cosine_similarity": fit_metrics["cosine_similarity"],
+        "samples": int(source.shape[0]),
+        "source_width": int(source.shape[1]),
+        "target_width": int(target.shape[1]),
+    }
+
+
+def transform_swiglu_weights(
+    gate: torch.Tensor,
+    up: torch.Tensor,
+    down: torch.Tensor,
+    input_map: torch.Tensor,
+    output_map: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compose x_onecore @ C ~= x_donor and y_donor @ B ~= y_onecore."""
+    if gate.ndim != 2 or up.shape != gate.shape or down.shape != (gate.shape[1], gate.shape[0]):
+        raise ValueError("donor SwiGLU matrices have incompatible shapes")
+    width = gate.shape[1]
+    if input_map.shape != (width, width) or output_map.shape != (width, width):
+        raise ValueError("input/output maps must be square model-width matrices")
+    mapped_gate = gate.float() @ input_map.float().T
+    mapped_up = up.float() @ input_map.float().T
+    mapped_down = output_map.float().T @ down.float()
+    expected = (gate.shape[0], width), (up.shape[0], width), (width, down.shape[1])
+    actual = mapped_gate.shape, mapped_up.shape, mapped_down.shape
+    if actual != expected or not all(torch.isfinite(x).all() for x in (mapped_gate, mapped_up, mapped_down)):
+        raise ValueError("mapped SwiGLU weights have invalid shapes or non-finite values")
+    return mapped_gate, mapped_up, mapped_down
+
+
+def _linear_transform_metrics(source: torch.Tensor, target: torch.Tensor, mapping: torch.Tensor) -> dict[str, float]:
+    return output_metrics(target.float(), source.float() @ mapping.float())
+
+
+def _fit_shared_linear_weight_maps(
+    donor_inputs,
+    donor_pruned_outputs,
+    onecore_inputs,
+    onecore_outputs,
+    pruned_weights,
+    *,
+    calibration_documents: int,
+    ridge_ratio: float = 1e-3,
+) -> tuple[dict[str, Any], dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]]:
+    """Fit tied input/output coordinate maps over all 3 cycles and build memory-only candidates."""
+    count = len(donor_inputs)
+    if not (
+        count == len(donor_pruned_outputs) == len(onecore_inputs) == len(onecore_outputs)
+        and 0 < calibration_documents < count
+    ):
+        raise ValueError("linear-map probe collections or calibration split are inconsistent")
+    reports, candidates = [], {}
+    for layer, block in zip(LAYERS, range(4)):
+        fit_x1, fit_xd, fit_yd, fit_y1 = [], [], [], []
+        test_x1, test_xd, test_yd, test_y1 = [], [], [], []
+        for doc_index in range(count):
+            donor_in = donor_inputs[doc_index].get(layer, {})
+            donor_out = donor_pruned_outputs[doc_index].get(layer, {})
+            for cycle in range(3):
+                one_in = onecore_inputs[doc_index].get(block, {}).get(cycle, {})
+                one_out = onecore_outputs[doc_index].get(block, {}).get(cycle, {})
+                spans = sorted(set(donor_in).intersection(donor_out, one_in, one_out))
+                buckets = (fit_x1, fit_xd, fit_yd, fit_y1) if doc_index < calibration_documents else (
+                    test_x1, test_xd, test_yd, test_y1
+                )
+                for span in spans:
+                    buckets[0].append(one_in[span])
+                    buckets[1].append(donor_in[span])
+                    buckets[2].append(donor_out[span])
+                    buckets[3].append(one_out[span])
+        if any(len(values) < 256 for values in (fit_x1, fit_xd, fit_yd, fit_y1)) or any(
+            len(values) < 128 for values in (test_x1, test_xd, test_yd, test_y1)
+        ):
+            raise RuntimeError(f"insufficient paired word spans for ridge transfer on donor layer {layer}")
+        x1_fit, xd_fit, yd_fit, y1_fit = (
+            torch.stack(values).float() for values in (fit_x1, fit_xd, fit_yd, fit_y1)
+        )
+        x1_test, xd_test, yd_test, y1_test = (
+            torch.stack(values).float() for values in (test_x1, test_xd, test_yd, test_y1)
+        )
+        input_map, input_fit = ridge_linear_map(x1_fit, xd_fit, ridge_ratio=ridge_ratio)
+        output_map, output_fit = ridge_linear_map(yd_fit, y1_fit, ridge_ratio=ridge_ratio)
+        in_test = _linear_transform_metrics(x1_test, xd_test, input_map)
+        out_test = _linear_transform_metrics(yd_test, y1_test, output_map)
+        donor_gate, donor_up, donor_down = pruned_weights[layer]
+        mapped_gate, mapped_up, mapped_down = transform_swiglu_weights(
+            donor_gate, donor_up, donor_down, input_map, output_map
+        )
+        candidates[block] = (mapped_gate, mapped_up, mapped_down)
+        reports.append({
+            "donor_layer": layer,
+            "onecore_unique_block": block,
+            "cycles_tied": 3,
+            "calibration_word_spans": int(x1_fit.shape[0]),
+            "heldout_word_spans": int(x1_test.shape[0]),
+            "ridge_ratio": ridge_ratio,
+            "input_map": {"fit": input_fit, "heldout": in_test},
+            "output_map": {"fit": output_fit, "heldout": out_test},
+            "candidate_shapes": {
+                "gate": list(mapped_gate.shape),
+                "up": list(mapped_up.shape),
+                "down": list(mapped_down.shape),
+            },
+            "candidate_tensor_sha256": {
+                "gate": hashlib.sha256(mapped_gate.contiguous().numpy().tobytes()).hexdigest(),
+                "up": hashlib.sha256(mapped_up.contiguous().numpy().tobytes()).hexdigest(),
+                "down": hashlib.sha256(mapped_down.contiguous().numpy().tobytes()).hexdigest(),
+            },
+            "candidate_weights_persisted": False,
+        })
+    return {
+        "method": "shared_three_cycle_ridge_input_and_output_coordinate_maps",
+        "calibration_documents": calibration_documents,
+        "heldout_documents": count - calibration_documents,
+        "ridge_ratio": ridge_ratio,
+        "maps_are_analytic_least_squares_not_optimizer_training": True,
+        "candidate_weights_saved_or_loaded_into_onecore": False,
+        "blocks": reports,
+    }, candidates
+
+
+def _evaluate_candidate_mlp_tokenwise(
+    documents: list[str],
+    tokenizer_path: str | Path,
+    seed: int,
+    candidate_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+    *,
+    first_document: int,
+) -> dict[str, Any]:
+    """Compare memory-only candidate MLPs to a scratch OneCore MLP on exact held-out tokens."""
+    from tokenizers import Tokenizer
+    from .config import V3Config
+
+    cfg = V3Config()
+    if not cfg.is_canonical:
+        raise ValueError("candidate evaluation requires canonical corrected-spec-3")
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    selected_documents = documents[first_document:]
+    encoded = [tokenizer.encode(text, add_special_tokens=False) for text in selected_documents]
+    ids = [item.ids[:MAX_TOKENS] for item in encoded]
+    lengths_all = [len(row) for row in ids]
+    if any(length < 1 for length in lengths_all):
+        raise ValueError("candidate evaluation encountered an empty OneCore token sequence")
+    torch.manual_seed(seed)
+    model = cfg.build_model().cpu().eval()
+    accumulators = {
+        block: {
+            cycle: {
+                "diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
+                "dot": 0.0, "token_cosine_sum": 0.0, "tokens": 0,
+            }
+            for cycle in range(cfg.recurrent_cycles)
+        }
+        for block in candidate_weights
+    }
+    for start in range(0, len(ids), BATCH):
+        local_indices = list(range(start, min(start + BATCH, len(ids))))
+        lengths = [lengths_all[i] for i in local_indices]
+        batch = torch.zeros((len(local_indices), max(lengths)), dtype=torch.long)
+        for row, local_index in enumerate(local_indices):
+            batch[row, :lengths[row]] = torch.tensor(ids[local_index], dtype=torch.long)
+        calls = {block: 0 for block in candidate_weights}
+        pending: dict[int, torch.Tensor] = {}
+        handles = []
+
+        def pre_hook_for(block_index: int):
+            gate, up, down = candidate_weights[block_index]
+            def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
+                cycle = calls[block_index]
+                calls[block_index] += 1
+                if cycle >= cfg.recurrent_cycles:
+                    raise RuntimeError("candidate MLP observed more recurrent cycles than configured")
+                hidden = args[0].detach().float()
+                pending[block_index] = swiglu(hidden, gate, up, down)
+            return hook
+
+        def output_hook_for(block_index: int):
+            def hook(_module: Any, _args: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+                cycle = calls[block_index] - 1
+                candidate = pending.pop(block_index, None)
+                if candidate is None or not 0 <= cycle < cfg.recurrent_cycles:
+                    raise RuntimeError("candidate/reference MLP hook ordering is inconsistent")
+                if not isinstance(output, torch.Tensor) or output.shape != candidate.shape:
+                    raise RuntimeError("candidate MLP output shape differs from OneCore reference")
+                reference = output.detach().float()
+                prediction = candidate.detach().float()
+                stats = accumulators[block_index][cycle]
+                for row, length in enumerate(lengths):
+                    ref_row = reference[row, :length]
+                    pred_row = prediction[row, :length]
+                    diff = ref_row - pred_row
+                    stats["diff_sq"] += float(diff.square().sum())
+                    stats["reference_sq"] += float(ref_row.square().sum())
+                    stats["candidate_sq"] += float(pred_row.square().sum())
+                    stats["dot"] += float((ref_row * pred_row).sum())
+                    cosine = F.cosine_similarity(ref_row, pred_row, dim=-1)
+                    stats["token_cosine_sum"] += float(cosine.sum())
+                    stats["tokens"] += int(length)
+            return hook
+
+        for block_index in candidate_weights:
+            module = model.blocks[block_index].mlp
+            handles.append(module.register_forward_pre_hook(pre_hook_for(block_index)))
+            handles.append(module.register_forward_hook(output_hook_for(block_index)))
+        try:
+            with torch.inference_mode():
+                model.forward_hidden(batch, causal=True)
+        finally:
+            for handle in handles:
+                handle.remove()
+        if any(calls[block] != cfg.recurrent_cycles for block in calls):
+            raise RuntimeError("OneCore candidate evaluation did not visit every recurrent cycle")
+
+    reports = []
+    for block, cycles in accumulators.items():
+        per_cycle = []
+        total = {"diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
+                 "dot": 0.0, "token_cosine_sum": 0.0, "tokens": 0}
+        for cycle, stats in cycles.items():
+            total = {key: total[key] + stats[key] for key in total}
+            ref_norm, cand_norm = math.sqrt(stats["reference_sq"]), math.sqrt(stats["candidate_sq"])
+            per_cycle.append({
+                "cycle": cycle,
+                "tokens": stats["tokens"],
+                "relative_output_error": math.sqrt(stats["diff_sq"]) / max(ref_norm, 1e-12),
+                "flattened_cosine_similarity": stats["dot"] / max(ref_norm * cand_norm, 1e-12),
+                "mean_token_cosine_similarity": stats["token_cosine_sum"] / max(stats["tokens"], 1),
+                "reference_rms": math.sqrt(stats["reference_sq"] / max(stats["tokens"] * cfg.width, 1)),
+                "candidate_rms": math.sqrt(stats["candidate_sq"] / max(stats["tokens"] * cfg.width, 1)),
+            })
+        ref_norm, cand_norm = math.sqrt(total["reference_sq"]), math.sqrt(total["candidate_sq"])
+        reports.append({
+            "onecore_unique_block": block,
+            "heldout_documents": len(selected_documents),
+            "cycles_tied": cfg.recurrent_cycles,
+            "heldout_tokens_all_cycles": total["tokens"],
+            "aggregate": {
+                "relative_output_error": math.sqrt(total["diff_sq"]) / max(ref_norm, 1e-12),
+                "flattened_cosine_similarity": total["dot"] / max(ref_norm * cand_norm, 1e-12),
+                "mean_token_cosine_similarity": total["token_cosine_sum"] / max(total["tokens"], 1),
+                "reference_rms": math.sqrt(total["reference_sq"] / max(total["tokens"] * cfg.width, 1)),
+                "candidate_rms": math.sqrt(total["candidate_sq"] / max(total["tokens"] * cfg.width, 1)),
+            },
+            "per_cycle": per_cycle,
+        })
+    del model
+    return {
+        "method": "exact_token_level_candidate_swiglu_vs_scratch_onecore_mlp_output",
+        "evaluation_split": "heldout_documents_from_external_train_probe",
+        "candidate_weights_are_memory_only": True,
+        "onecore_checkpoint_loaded_or_written": False,
+        "onecore_weights_updated": False,
+        "optimizer_updates": 0,
+        "blocks": reports,
+    }
+
 def _probe_documents(count: int) -> tuple[list[str], str, str]:
     from datasets import load_dataset
     from huggingface_hub import HfApi
@@ -529,16 +817,22 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
     cal=_capture_inputs(model,donor_tokenizer,calibration_docs)
     held=_capture_inputs(model,donor_tokenizer,heldout_docs)
     rows=[]
+    pruned_weights={}
     with safe_open(str(weight_path),framework="pt",device="cpu") as f:
         for layer in LAYERS:
             p=f"model.layers.{layer}."
-            rows.append(_study_layer(layer,f.get_tensor(p+"mlp.gate_proj.weight"),
-                                     f.get_tensor(p+"mlp.up_proj.weight"),f.get_tensor(p+"mlp.down_proj.weight"),
-                                     cal[layer],held[layer]))
+            gate=f.get_tensor(p+"mlp.gate_proj.weight").float()
+            up=f.get_tensor(p+"mlp.up_proj.weight").float()
+            down=f.get_tensor(p+"mlp.down_proj.weight").float()
+            rows.append(_study_layer(layer,gate,up,down,cal[layer],held[layer]))
+            keep=select_neurons(activation_scores(gate,up,down,cal[layer]),TARGET_HIDDEN)
+            pruned_weights[layer]=(gate[keep].contiguous(),up[keep].contiguous(),down[:,keep].contiguous())
     del cal, held
     import gc
     gc.collect()
-    donor_word_inputs, donor_word_outputs=_capture_donor_word_inputs(model,donor_tokenizer,docs)
+    donor_word_inputs, donor_word_outputs, donor_pruned_outputs = _capture_donor_word_inputs(
+        model,donor_tokenizer,docs,pruned_weights
+    )
     del model
     gc.collect()
     training_request=json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
@@ -549,10 +843,18 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         donor_word_inputs,donor_word_outputs,onecore_word_inputs,onecore_word_outputs,
         calibration_documents=48,
     )
-    del donor_word_inputs, donor_word_outputs, onecore_word_inputs, onecore_word_outputs
+    linear_map_report,candidate_weights=_fit_shared_linear_weight_maps(
+        donor_word_inputs,donor_pruned_outputs,onecore_word_inputs,onecore_word_outputs,
+        pruned_weights,calibration_documents=48,ridge_ratio=1e-3,
+    )
+    tokenwise_candidate_report=_evaluate_candidate_mlp_tokenwise(
+        docs,tokenizer_path,scratch_seed,candidate_weights,first_document=48,
+    )
+    del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
+    del onecore_word_inputs, onecore_word_outputs, candidate_weights, pruned_weights
     gc.collect()
     return {
-        "format_version":2,"status":"completed_real_weight_decomposition",
+        "format_version":3,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
@@ -564,17 +866,19 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         "selected_layers":rows,
         "residual_basis_alignment":basis_alignment,
         "shared_cycle_input_output_alignment":shared_cycle_alignment,
+        "shared_linear_weight_mapping":linear_map_report,
+        "tokenwise_candidate_mlp_evaluation":tokenwise_candidate_report,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,
                          "onecore_qk_norm":False,"raw_attention_transfer_allowed":False,
                          "raw_embedding_id_transfer_allowed":False,"only_swiglu_mlp_studied":True},
         "controls":{"hidden_activations_only":True,"donor_logits_read":False,"generated_text":False,
-                    "distillation":False,"synthetic_training_data":False,"onecore_model_instantiated":False,
+                    "distillation":False,"synthetic_training_data":False,"onecore_model_instantiated":True,"scratch_onecore_model_instantiated":True,
                     "onecore_checkpoint_loaded_or_written":False,"onecore_weights_modified":False,
                     "optimizer_updates":0,"tokenizer_or_corpus_modified":False,"donor_weights_saved":False,
                     "validation_or_test_rows_used":0},
-        "decision":"research_only_not_approved_for_grafting; this measures donor MLP compression, not quality gain in randomly initialized OneCore",
+        "decision":"research_only_not_approved_for_grafting; shared ridge maps and memory-only transformed SwiGLU candidates are evaluated at token level against scratch OneCore and do not certify whole-model quality",
     }
 
 def main(argv=None):
