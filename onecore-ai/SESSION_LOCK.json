@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": "2026-12-01T17:38:47.137Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "6b1c81048ef051c3e4c186d4e61513b3144529d4",
-  "planned_scope": "Released 2026-12-01 after successful donor candidate/step-zero audit, corrected-spec-3 CPU benchmark and 321-test CI verification. No optimizer updates. Await owner authorization before the first five random-start training updates.",
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-checkpoint-gate-and-telegram-20261201-06",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T19:08:15.721Z",
+  "lease_expires_at_utc": "2026-12-01T20:03:15.721Z",
+  "base_head_sha": "a21e5d1c46a9c7bb1c8c1c89fadd14d9ff30a5cf",
+  "planned_scope": "Wire the already-passing corrected-spec-3 step-zero checkpoint audit artifact into the training workflow as a mandatory fail-closed gate; keep && false and make no optimizer updates without explicit owner authorization. Then prepare isolated integration for @Cerator00bot only; do not touch Nova or Sham.",
   "last_released_at_utc": "2026-12-01T19:06:24.623Z",
   "last_session_summary": "OneCore corrected-spec-3 resource benchmark #1070 passed (CPU-only, all five families, observed process-tree peak 4.397 GiB, conservative bound 4.860 GiB); candidate checkpoint #1066 save/restore passed at step zero with donor lineage; latest PR Verify #1093 passed 321 tests including strict resource-evidence and Creator Hub exact-URL validation. Training remains fail-closed; no optimizer updates, no Telegram integration, no main merge.",
-  "last_verified_branch_head": "433140393aef65a9288fccf20ac403e8c92568cb",
-  "last_result": "Released at 2026-12-01T19:06:24.623Z. Verified code HEAD 433140393aef65a9288fccf20ac403e8c92568cb; PR Verify #1093 run 46721521545 passed 321 tests; CPU benchmark #1070 run 46715726520 and candidate step-zero audit #1066 run 46713473248 are successful. Push Verify #1092 remained pending; duplicate #1088 was in progress and not cancellable via available GitHub operations. Training guard remains && false; owner authorization is still required."
+  "last_verified_branch_head": "a21e5d1c46a9c7bb1c8c1c89fadd14d9ff30a5cf",
+  "last_result": "Acquired writer lease to close the missing checkpoint-audit verification edge; no model weights or Telegram services changed."
 }
