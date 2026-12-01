@@ -4,12 +4,12 @@
   "holder": "ChatGPT",
   "session_id": "onecore-real-weight-decomposition-20261201-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T09:58:32.578Z",
-  "lease_expires_at_utc": "2026-12-01T10:53:32.578Z",
-  "base_head_sha": "602069029e3c9fa9b57afd4ce5a9ff419c175843",
-  "planned_scope": "Owner explicitly requested continuation of the Qwen3 real-weight decomposition experiment. Restore a read-only, opt-in research audit in the canonical V3 CI path only; pin the donor commit/weight hash, use FineWeb-2 Arabic train probes with separate calibration/held-out rows, compute SVD input-basis compression and activation-aware SwiGLU neuron pruning at target width 2730, and produce a metrics-only artifact. Do not load/copy donor weights into OneCore, alter V3 checkpoints/tokenizer/corpus/training, use logits/generated text/distillation, or merge to main.",
+  "started_at_utc": "2026-12-01T10:26:10.730Z",
+  "lease_expires_at_utc": "2026-12-01T11:21:10.730Z",
+  "base_head_sha": "faef9fa0e02b4ce400b92bfa0ea2a83f75372619",
+  "planned_scope": "Owner-directed real Qwen3 weight-decomposition research. Activation-aware SwiGLU width reduction and shared input/output Procrustes diagnostics across OneCore's three tied recurrent cycles, using pinned donor tensors and separate held-out Arabic TRAIN documents. Metrics only; no donor weights/checkpoints imported, no OneCore optimizer/training/tokenizer/corpus changes, no logits or generated text/distillation, no merge to main.",
   "last_released_at_utc": "2026-12-01T09:48:03.321Z",
   "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
-  "last_verified_branch_head": "602069029e3c9fa9b57afd4ce5a9ff419c175843",
-  "last_result": "active"
+  "last_verified_branch_head": "faef9fa0e02b4ce400b92bfa0ea2a83f75372619",
+  "last_result": "Per-cycle held-out input alignment completed; shared-cycle input/output basis test code added and awaits CI + real-weight run."
 }

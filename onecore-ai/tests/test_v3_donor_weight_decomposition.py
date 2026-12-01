@@ -79,3 +79,23 @@ def test_word_pooling_matches_exact_character_spans():
     assert set(pooled)=={(0,5),(6,13)}
     assert torch.allclose(pooled[(0,5)],torch.tensor([2.,0.]))
     assert torch.allclose(pooled[(6,13)],torch.tensor([0.,3.]))
+
+
+def test_shared_cycle_rotation_recovers_one_transform_for_all_recurrences():
+    from onecore.v3.donor_weight_decomposition import fit_shared_cycle_rotation
+    gen=torch.Generator().manual_seed(43)
+    raw=torch.randn(24,24,generator=gen)
+    rotation,_=torch.linalg.qr(raw)
+    sources=[torch.randn(700,24,generator=gen) for _ in range(3)]
+    targets=[source@rotation for source in sources]
+    fitted=fit_shared_cycle_rotation(sources,targets)
+    held=torch.randn(400,24,generator=gen)
+    cosine=torch.nn.functional.cosine_similarity(held@fitted,held@rotation,dim=1)
+    assert float(cosine.mean())>0.99999
+
+def test_shared_cycle_rotation_rejects_mismatched_cycles():
+    from onecore.v3.donor_weight_decomposition import fit_shared_cycle_rotation
+    with pytest.raises(ValueError):
+        fit_shared_cycle_rotation([torch.randn(100,8)],[torch.randn(100,8),torch.randn(100,8)])
+    with pytest.raises(ValueError):
+        fit_shared_cycle_rotation([torch.randn(100,8)],[torch.randn(100,7)])

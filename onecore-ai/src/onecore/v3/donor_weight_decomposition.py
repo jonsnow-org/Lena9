@@ -137,60 +137,64 @@ def orthogonal_procrustes(source: torch.Tensor, target: torch.Tensor) -> torch.T
     return left @ right
 
 
-def _capture_donor_word_inputs(
-    model: Any, tokenizer: Any, documents: list[str]
-) -> list[dict[int, dict[tuple[int, int], torch.Tensor]]]:
-    """Capture donor MLP input vectors and pool them by source-text word span."""
-    result: list[dict[int, dict[tuple[int, int], torch.Tensor]]] = [dict() for _ in documents]
+def _capture_donor_word_inputs(model: Any, tokenizer: Any, documents: list[str]):
+    """Capture donor MLP input/output activations by exact source-text word spans."""
+    inputs = [dict() for _ in documents]
+    outputs = [dict() for _ in documents]
     core = getattr(model, "model", model)
     for start in range(0, len(documents), BATCH):
         doc_ids = list(range(start, min(start + BATCH, len(documents))))
-        encoded = [
-            tokenizer(
-                documents[index], add_special_tokens=False, truncation=True,
-                max_length=MAX_TOKENS, return_offsets_mapping=True,
-            )
-            for index in doc_ids
-        ]
-        token_ids = [item["input_ids"] for item in encoded]
+        encoded = [tokenizer(documents[i], add_special_tokens=False, truncation=True,
+                             max_length=MAX_TOKENS, return_offsets_mapping=True) for i in doc_ids]
+        ids = [item["input_ids"] for item in encoded]
         offsets = [list(map(tuple, item["offset_mapping"])) for item in encoded]
-        lengths = [len(row) for row in token_ids]
+        lengths = [len(row) for row in ids]
         width = max(lengths)
         pad_id = tokenizer.eos_token_id if tokenizer.eos_token_id is not None else 0
         input_ids = torch.full((len(doc_ids), width), int(pad_id), dtype=torch.long)
         attention = torch.zeros((len(doc_ids), width), dtype=torch.long)
-        for row, values in enumerate(token_ids):
+        for row, values in enumerate(ids):
             input_ids[row, :len(values)] = torch.tensor(values, dtype=torch.long)
             attention[row, :len(values)] = 1
-
         handles = []
-        def hook_for(layer: int):
-            def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
+
+        def pre_hook_for(layer):
+            def hook(_module, args):
                 hidden = args[0].detach().float().cpu()
                 for row, doc_index in enumerate(doc_ids):
-                    length = lengths[row]
-                    result[doc_index][layer] = _pool_word_vectors(
-                        documents[doc_index], hidden[row, :length], offsets[row]
-                    )
+                    n = lengths[row]
+                    inputs[doc_index][layer] = _pool_word_vectors(
+                        documents[doc_index], hidden[row, :n], offsets[row])
             return hook
+
+        def output_hook_for(layer):
+            def hook(_module, _args, output):
+                if not isinstance(output, torch.Tensor) or output.ndim != 3:
+                    raise ValueError(f"Qwen3 layer {layer} MLP output is not a rank-3 tensor")
+                hidden = output.detach().float().cpu()
+                for row, doc_index in enumerate(doc_ids):
+                    n = lengths[row]
+                    outputs[doc_index][layer] = _pool_word_vectors(
+                        documents[doc_index], hidden[row, :n], offsets[row])
+            return hook
+
         for layer in LAYERS:
-            handles.append(core.layers[layer].mlp.register_forward_pre_hook(hook_for(layer)))
+            module = core.layers[layer].mlp
+            handles.append(module.register_forward_pre_hook(pre_hook_for(layer)))
+            handles.append(module.register_forward_hook(output_hook_for(layer)))
         try:
             with torch.inference_mode():
                 model(input_ids=input_ids, attention_mask=attention, use_cache=False, return_dict=True)
         finally:
             for handle in handles:
                 handle.remove()
-    return result
+    return inputs, outputs
 
 
-def _capture_onecore_word_inputs(
-    documents: list[str], tokenizer_path: str | Path, seed: int
-) -> list[dict[int, dict[int, dict[tuple[int, int], torch.Tensor]]]]:
-    """Capture scratch OneCore MLP inputs for each unique block and recurrent cycle."""
+def _capture_onecore_word_inputs(documents: list[str], tokenizer_path: str | Path, seed: int):
+    """Capture OneCore scratch MLP input/output activations for all 3 recurrences."""
     from tokenizers import Tokenizer
     from .config import V3Config
-
     cfg = V3Config()
     if not cfg.is_canonical:
         raise ValueError("scratch OneCore basis probe requires canonical corrected-spec-3")
@@ -200,46 +204,57 @@ def _capture_onecore_word_inputs(
     offsets = [list(map(tuple, item.offsets[:MAX_TOKENS])) for item in encoded]
     if any(not row for row in ids):
         raise ValueError("OneCore tokenizer produced an empty probe sequence")
-
     torch.manual_seed(seed)
     model = cfg.build_model().cpu().eval()
-    result: list[dict[int, dict[int, dict[tuple[int, int], torch.Tensor]]]] = [
-        dict() for _ in documents
-    ]
+    inputs, outputs = [dict() for _ in documents], [dict() for _ in documents]
     for start in range(0, len(documents), BATCH):
         doc_indices = list(range(start, min(start + BATCH, len(documents))))
-        lengths = [len(ids[index]) for index in doc_indices]
-        width = max(lengths)
-        batch = torch.zeros((len(doc_indices), width), dtype=torch.long)
+        lengths = [len(ids[i]) for i in doc_indices]
+        batch = torch.zeros((len(doc_indices), max(lengths)), dtype=torch.long)
         for row, doc_index in enumerate(doc_indices):
             batch[row, :lengths[row]] = torch.tensor(ids[doc_index], dtype=torch.long)
-        calls = {block: 0 for block in range(cfg.unique_blocks)}
-        handles = []
-        def hook_for(block_index: int):
-            def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
+        calls, handles = {i: 0 for i in range(cfg.unique_blocks)}, []
+
+        def pre_hook_for(block_index):
+            def hook(_module, args):
                 cycle = calls[block_index]
                 calls[block_index] += 1
                 if cycle >= cfg.recurrent_cycles:
-                    raise RuntimeError("OneCore recurrent block called more times than configured")
+                    raise RuntimeError("OneCore recurrent block called too many times")
                 hidden = args[0].detach().float().cpu()
                 for row, doc_index in enumerate(doc_indices):
-                    length = lengths[row]
-                    result[doc_index].setdefault(block_index, {})[cycle] = _pool_word_vectors(
-                        documents[doc_index], hidden[row, :length], offsets[doc_index]
-                    )
+                    n = lengths[row]
+                    inputs[doc_index].setdefault(block_index, {})[cycle] = _pool_word_vectors(
+                        documents[doc_index], hidden[row, :n], offsets[doc_index])
             return hook
+
+        def output_hook_for(block_index):
+            def hook(_module, _args, output):
+                if not isinstance(output, torch.Tensor) or output.ndim != 3:
+                    raise ValueError(f"OneCore block {block_index} MLP output is not rank-3")
+                cycle = calls[block_index] - 1
+                if not 0 <= cycle < cfg.recurrent_cycles:
+                    raise RuntimeError("OneCore output hook observed invalid recurrence index")
+                hidden = output.detach().float().cpu()
+                for row, doc_index in enumerate(doc_indices):
+                    n = lengths[row]
+                    outputs[doc_index].setdefault(block_index, {})[cycle] = _pool_word_vectors(
+                        documents[doc_index], hidden[row, :n], offsets[doc_index])
+            return hook
+
         for block_index, block in enumerate(model.blocks):
-            handles.append(block.mlp.register_forward_pre_hook(hook_for(block_index)))
+            handles.append(block.mlp.register_forward_pre_hook(pre_hook_for(block_index)))
+            handles.append(block.mlp.register_forward_hook(output_hook_for(block_index)))
         try:
             with torch.inference_mode():
                 model.forward_hidden(batch, causal=True)
         finally:
             for handle in handles:
                 handle.remove()
-        if any(calls[index] != cfg.recurrent_cycles for index in calls):
-            raise RuntimeError("OneCore did not execute each block in every recurrent cycle")
+        if any(calls[i] != cfg.recurrent_cycles for i in calls):
+            raise RuntimeError("OneCore failed to call every block in all recurrent cycles")
     del model
-    return result
+    return inputs, outputs
 
 
 def _basis_alignment_study(
@@ -295,6 +310,95 @@ def _basis_alignment_study(
         "onecore_weights_updated":False,
         "rotation_weights_saved":False,
         "layers":reports,
+    }
+
+
+def fit_shared_cycle_rotation(source_by_cycle: list[torch.Tensor], target_by_cycle: list[torch.Tensor]) -> torch.Tensor:
+    """Fit one orthogonal map jointly across all recurrent cycles."""
+    if not source_by_cycle or len(source_by_cycle) != len(target_by_cycle):
+        raise ValueError("source and target must have the same non-zero number of cycles")
+    for source, target in zip(source_by_cycle, target_by_cycle):
+        if source.ndim != 2 or target.shape != source.shape:
+            raise ValueError("each source/target cycle must be a matching rank-2 matrix")
+    return orthogonal_procrustes(torch.cat(source_by_cycle, dim=0), torch.cat(target_by_cycle, dim=0))
+
+
+def _alignment_metrics(source: torch.Tensor, target: torch.Tensor, rotation: torch.Tensor) -> dict[str, float]:
+    aligned = source @ rotation
+    cosine = F.cosine_similarity(aligned, target, dim=1)
+    return {
+        "raw_mean_cosine": float(F.cosine_similarity(source, target, dim=1).mean()),
+        "aligned_mean_cosine": float(cosine.mean()),
+        "aligned_median_cosine": float(cosine.median()),
+        "aligned_p10_cosine": float(torch.quantile(cosine, 0.10)),
+        "aligned_relative_error": float((aligned-target).norm()/target.norm().clamp_min(1e-12)),
+        "source_rms": float(source.square().mean().sqrt()),
+        "target_rms": float(target.square().mean().sqrt()),
+        "aligned_rms": float(aligned.square().mean().sqrt()),
+    }
+
+
+def _shared_cycle_alignment_study(
+    donor_inputs, donor_outputs, onecore_inputs, onecore_outputs, *, calibration_documents: int
+) -> dict[str, Any]:
+    """Fit one input and one output basis map per block, shared over all 3 cycles."""
+    count = len(donor_inputs)
+    if not (count == len(donor_outputs) == len(onecore_inputs) == len(onecore_outputs)
+            and 0 < calibration_documents < count):
+        raise ValueError("shared-cycle probe collections or calibration split are inconsistent")
+    reports = []
+    for layer, block in zip(LAYERS, range(4)):
+        fit_in_s, fit_in_t = [[] for _ in range(3)], [[] for _ in range(3)]
+        fit_out_s, fit_out_t = [[] for _ in range(3)], [[] for _ in range(3)]
+        test_in_s, test_in_t = [[] for _ in range(3)], [[] for _ in range(3)]
+        test_out_s, test_out_t = [[] for _ in range(3)], [[] for _ in range(3)]
+        for doc_index in range(count):
+            din, dout = donor_inputs[doc_index].get(layer, {}), donor_outputs[doc_index].get(layer, {})
+            for cycle in range(3):
+                tin = onecore_inputs[doc_index].get(block, {}).get(cycle, {})
+                tout = onecore_outputs[doc_index].get(block, {}).get(cycle, {})
+                spans = sorted(set(din).intersection(dout, tin, tout))
+                bins = (fit_in_s, fit_in_t, fit_out_s, fit_out_t) if doc_index < calibration_documents \
+                    else (test_in_s, test_in_t, test_out_s, test_out_t)
+                for span in spans:
+                    bins[0][cycle].append(din[span]); bins[1][cycle].append(tin[span])
+                    bins[2][cycle].append(dout[span]); bins[3][cycle].append(tout[span])
+        if any(len(fit_in_s[c]) < 256 or len(test_in_s[c]) < 128 for c in range(3)):
+            raise RuntimeError(f"insufficient matched input/output word spans for donor layer {layer}")
+        fis, fit, fos, fot = (
+            [torch.stack(bucket[c]) for c in range(3)]
+            for bucket in (fit_in_s, fit_in_t, fit_out_s, fit_out_t)
+        )
+        tis, tit, tos, tot = (
+            [torch.stack(bucket[c]) for c in range(3)]
+            for bucket in (test_in_s, test_in_t, test_out_s, test_out_t)
+        )
+        rin = fit_shared_cycle_rotation(fis, fit)
+        rout = fit_shared_cycle_rotation(fos, fot)
+        per_cycle = []
+        for cycle in range(3):
+            per_cycle.append({
+                "cycle": cycle,
+                "fit_word_spans": int(fis[cycle].shape[0]),
+                "heldout_word_spans": int(tis[cycle].shape[0]),
+                "input_basis": _alignment_metrics(tis[cycle], tit[cycle], rin),
+                "output_basis": _alignment_metrics(tos[cycle], tot[cycle], rout),
+            })
+        reports.append({
+            "donor_layer": layer, "onecore_unique_block": block, "cycles_tied": 3,
+            "fit_word_spans_total": sum(x.shape[0] for x in fis),
+            "heldout_word_spans_total": sum(x.shape[0] for x in tis),
+            "shared_input_rotation": _alignment_metrics(torch.cat(tis), torch.cat(tit), rin),
+            "shared_output_rotation": _alignment_metrics(torch.cat(tos), torch.cat(tot), rout),
+            "input_rotation_sha256": hashlib.sha256(rin.contiguous().numpy().tobytes()).hexdigest(),
+            "output_rotation_sha256": hashlib.sha256(rout.contiguous().numpy().tobytes()).hexdigest(),
+            "per_cycle_heldout": per_cycle,
+        })
+    return {
+        "method": "single_input_and_output_orthogonal_maps_fit_jointly_across_three_recurrent_cycles",
+        "calibration_documents": calibration_documents, "heldout_documents": count-calibration_documents,
+        "scratch_onecore_seed": 20261124, "onecore_weights_updated": False,
+        "rotation_weights_saved": False, "blocks": reports,
     }
 
 def _probe_documents(count: int) -> tuple[list[str], str, str]:
@@ -424,11 +528,6 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
                                     attn_implementation="eager").to("cpu")
     cal=_capture_inputs(model,donor_tokenizer,calibration_docs)
     held=_capture_inputs(model,donor_tokenizer,heldout_docs)
-    donor_word_inputs=_capture_donor_word_inputs(model,donor_tokenizer,docs)
-    training_request=json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
-    scratch_seed=int(training_request["seed"])
-    onecore_word_inputs=_capture_onecore_word_inputs(docs,tokenizer_path,scratch_seed)
-    basis_alignment=_basis_alignment_study(donor_word_inputs,onecore_word_inputs,calibration_documents=48)
     rows=[]
     with safe_open(str(weight_path),framework="pt",device="cpu") as f:
         for layer in LAYERS:
@@ -436,7 +535,22 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
             rows.append(_study_layer(layer,f.get_tensor(p+"mlp.gate_proj.weight"),
                                      f.get_tensor(p+"mlp.up_proj.weight"),f.get_tensor(p+"mlp.down_proj.weight"),
                                      cal[layer],held[layer]))
+    del cal, held
+    import gc
+    gc.collect()
+    donor_word_inputs, donor_word_outputs=_capture_donor_word_inputs(model,donor_tokenizer,docs)
     del model
+    gc.collect()
+    training_request=json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
+    scratch_seed=int(training_request["seed"])
+    onecore_word_inputs, onecore_word_outputs=_capture_onecore_word_inputs(docs,tokenizer_path,scratch_seed)
+    basis_alignment=_basis_alignment_study(donor_word_inputs,onecore_word_inputs,calibration_documents=48)
+    shared_cycle_alignment=_shared_cycle_alignment_study(
+        donor_word_inputs,donor_word_outputs,onecore_word_inputs,onecore_word_outputs,
+        calibration_documents=48,
+    )
+    del donor_word_inputs, donor_word_outputs, onecore_word_inputs, onecore_word_outputs
+    gc.collect()
     return {
         "format_version":2,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
@@ -449,6 +563,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
                           "target_swiglu_width":TARGET_HIDDEN,"tokenizer_sha256":expected_sha},
         "selected_layers":rows,
         "residual_basis_alignment":basis_alignment,
+        "shared_cycle_input_output_alignment":shared_cycle_alignment,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,
