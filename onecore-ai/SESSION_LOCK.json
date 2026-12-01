@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-qwen-conjugate-transfer-20261201-04",
-  "client": "ChatGPT GitHub connector",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-12-01T15:15:05.928Z",
-  "lease_expires_at_utc": "2026-12-01T16:55:05.928Z",
-  "base_head_sha": "a56c223d563ecffc44c8a7ba6b343efab3c31b27",
+  "lease_expires_at_utc": null,
+  "base_head_sha": "aa4517310897e28b70a0f634ea07de1f32a0308d",
   "planned_scope": "Owner-authorized donor MLP transfer study. Pinned Qwen3 MLP tensors are decomposed and activation-pruned 3072->2730; evaluate direct in-memory replacement of the four unique OneCore SwiGLU modules against scratch/weight-only/random baselines on disjoint Arabic TRAIN documents. No canonical checkpoint persistence, no optimizer updates, no attention/embedding transfer, no donor logits/generated text/distillation. Record evidence and release lease after Actions results and handover.",
-  "last_released_at_utc": "2026-12-01T12:28:58.308Z",
-  "last_session_summary": "Direct MLP transplant evaluation added on current head a56c223; push/PR verification and real-weight in-memory held-out evaluation are running. Canonical weights/checkpoint unchanged.",
-  "last_verified_branch_head": "a56c223d563ecffc44c8a7ba6b343efab3c31b27",
-  "last_result": "Lease renewed by the same ChatGPT holder after confirming no other active GitHub runs; continue direct-graft evaluation and release in final handover."
+  "last_released_at_utc": "2026-12-01T16:36:30.972Z",
+  "last_session_summary": "Qwen3 donor MLP study completed: raw direct graft rejected for excessive activation magnitude; per-block RMS calibration passed the preliminary held-out screen. Scheduler parity fix added because checkpoint audit was using StepLR while trainer uses LambdaLR. No donor weights were persisted, no checkpoint promoted, no optimizer updates.",
+  "last_verified_branch_head": "aa4517310897e28b70a0f634ea07de1f32a0308d",
+  "last_result": "Final code HEAD aa4517310897e28b70a0f634ea07de1f32a0308d; handover records runs 1040 and 1044 and the scheduler fix. Lock released at 2026-12-01T16:36:30.972Z."
 }
