@@ -177,7 +177,10 @@ def test_donor_candidate_checkpoint_audit_installs_its_python_runtime_dependenci
     assert 'python-version: "3.11"' in audit
     assert "python -m pip install torch --index-url https://download.pytorch.org/whl/cpu" in audit
     assert 'python -m pip install -e "onecore-ai[dev,corpus-restore]"' in audit
-    assert 'import numpy, torch' in audit
+    assert "import numpy, torch" in audit
+    assert "python - <<'PY'" in audit
+    assert 'print(f"numpy={numpy.__version__} torch={torch.__version__}")' in audit
+    assert 'run: python -c "import numpy, torch; print({' not in audit
     assert audit.index("Install CPU-only PyTorch and OneCore audit dependencies") < audit.index(
         "Resolve and verify the completed donor run"
     )
