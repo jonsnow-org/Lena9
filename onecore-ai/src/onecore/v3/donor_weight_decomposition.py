@@ -1458,6 +1458,10 @@ def _evaluate_calibrated_activation_graft(
     activation_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
     *,
     first_document: int,
+    candidate_output: str | Path | None = None,
+    run_id: str = "",
+    probe_revision: str = "",
+    probe_document_set_sha256: str = "",
 ) -> dict[str, Any]:
     """Calibrate donor MLP output magnitude on TRAIN calibration docs; test on held-out TRAIN docs."""
     if first_document < 1 or first_document >= len(documents):
@@ -1513,7 +1517,7 @@ def _evaluate_calibrated_activation_graft(
         )
         and all(0.5 <= value <= 2.0 for value in ratios.values())
     )
-    return {
+    result = {
         "method": "activation_pruned_donor_swiglu_with_per_block_down_projection_rms_calibration",
         "calibration": {
             "source": PROBE_REPO,
@@ -1548,6 +1552,41 @@ def _evaluate_calibrated_activation_graft(
         "optimizer_updates": 0,
         "distillation": False,
     }
+    if candidate_output is not None:
+        if not result["preliminary_graft_screen_passed"]:
+            raise RuntimeError("calibrated donor MLP failed the preliminary held-out export gate")
+        from .candidate import save_calibrated_mlp_candidate
+
+        config = V3Config()
+        exported = save_calibrated_mlp_candidate(
+            candidate_output,
+            weights=scaled_weights,
+            config=config,
+            tokenizer_sha256=sha256_file(tokenizer_path),
+            donor_repo_id=DONOR_REPO,
+            donor_revision=DONOR_REVISION,
+            donor_weight_sha256=DONOR_SHA256,
+            donor_layers=LAYERS,
+            probe_repo_id=PROBE_REPO,
+            probe_config=PROBE_CONFIG,
+            probe_split=PROBE_SPLIT,
+            probe_revision=probe_revision,
+            probe_document_set_sha256=probe_document_set_sha256,
+            run_id=run_id,
+            method=result["method"],
+            calibration=result["calibration"],
+            heldout=result["heldout"],
+            evaluation={
+                "preliminary_graft_screen_passed": result["preliminary_graft_screen_passed"],
+                "finite_and_bounded_activation_screen_passed": result["finite_and_bounded_activation_screen_passed"],
+                "five_percent_nll_non_degradation_screen_passed": result["five_percent_nll_non_degradation_screen_passed"],
+                "relative_nll_change_vs_scratch": result["relative_nll_change_vs_scratch"],
+                "heldout_mlp_rms_ratio_vs_scratch_by_block": result["heldout_mlp_rms_ratio_vs_scratch_by_block"],
+                "whole_model_quality_gate_passed": False,
+            },
+        )
+        result["candidate_artifact"] = exported
+    return result
 
 def _evaluate_direct_mlp_grafts(
     documents: list[str],
@@ -1735,7 +1774,7 @@ def _evaluate_direct_mlp_grafts(
         "distillation": False,
     }
 
-def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str, Any]:
+def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidate_output: str | Path | None = None, run_id: str = \"\") -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
     from safetensors import safe_open
     from tokenizers import Tokenizer
@@ -1852,6 +1891,8 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
     )
     calibrated_graft_report=_evaluate_calibrated_activation_graft(
         docs,tokenizer_path,scratch_seed,graft_variants["activation_aware"],first_document=48,
+        candidate_output=candidate_output,run_id=run_id,probe_revision=data_revision,
+        probe_document_set_sha256=sample_sha,
     )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
@@ -1891,10 +1932,16 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
     }
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description="Read-only donor decomposition and in-memory OneCore MLP graft evaluation")
+    parser=argparse.ArgumentParser(description="Donor MLP decomposition and validated experimental candidate export")
     parser.add_argument("--v3-tokenizer",required=True); parser.add_argument("--v3-tokenizer-sha256",required=True)
-    parser.add_argument("--output",required=True); args=parser.parse_args(argv)
-    report=run_decomposition(args.v3_tokenizer,args.v3_tokenizer_sha256)
+    parser.add_argument("--output",required=True)
+    parser.add_argument("--candidate-output")
+    parser.add_argument("--run-id",default="manual-decomposition")
+    args=parser.parse_args(argv)
+    report=run_decomposition(
+        args.v3_tokenizer,args.v3_tokenizer_sha256,
+        candidate_output=args.candidate_output,run_id=args.run_id,
+    )
     output=Path(args.output).resolve(); output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(report,ensure_ascii=False,indent=2,sort_keys=True,allow_nan=False)+"\n",encoding="utf-8")
     print(json.dumps({"status":report["status"],"probe_sha256":report["probe_data"]["ordered_document_hash_sha256"],

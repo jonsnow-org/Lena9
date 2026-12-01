@@ -648,13 +648,19 @@ jobs:
           python -m onecore.v3.donor_weight_decomposition \
             --v3-tokenizer "${{ runner.temp }}/onecore-v3-tokenizer/onecore-tokenizer-text32000-adopted-20261128.json" \
             --v3-tokenizer-sha256 569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76 \
-            --output "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json"
+            --output "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json" \
+            --candidate-output "${{ runner.temp }}/onecore-v3-donor-candidate.pt" \
+            --run-id "${{ github.run_id }}"
           cat "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json" >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload metrics-only decomposition evidence
-        if: always()
+          sha256sum "${{ runner.temp }}/onecore-v3-donor-candidate.pt" > "${{ runner.temp }}/onecore-v3-donor-candidate.sha256"
+      - name: Upload calibrated MLP candidate and evidence
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: onecore-v3-donor-weight-decomposition-${{ github.run_id }}
-          path: ${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json
-          if-no-files-found: ignore
+          name: onecore-v3-donor-candidate-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/onecore-v3-donor-candidate.pt
+            ${{ runner.temp }}/onecore-v3-donor-candidate.sha256
+            ${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json
+          if-no-files-found: error
           retention-days: 90
