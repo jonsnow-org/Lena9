@@ -1,15 +1,17 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-ridge-sweep-20261201-03",
-  "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T12:11:46.312Z",
-  "lease_expires_at_utc": "2026-12-01T13:06:46.312Z",
-  "base_head_sha": "781ce14a3fb26359383dfa81aeacefff99f0dd23",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
+  "started_at_utc": null,
+  "lease_expires_at_utc": null,
+  "base_head_sha": "b21b9763e5ce1c61ec62aea5bddb462598739952",
   "planned_scope": "Continue canonical OneCore V3 donor-decomposition experiment using pinned Qwen3 weights and existing immutable Arabic TRAIN probes. Sweep scale-aware ridge ratios for donor input/output coordinate maps, compare composed memory-only activation-pruned SwiGLU candidates at exact held-out OneCore tokens; report metrics only. Do not import/persist weights, mutate OneCore checkpoint/optimizer/training/tokenizer/corpus, use donor logits/generated text/distillation, merge main or alter architecture.",
-  "last_released_at_utc": "2026-12-01T09:48:03.321Z",
-  "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
-  "last_verified_branch_head": "781ce14a3fb26359383dfa81aeacefff99f0dd23",
-  "last_result": "Restored both missing runtime helpers (_probe_documents and _study_layer); callable-pipeline regression added. Push Verify #1026 and PR Verify #1027 succeeded on head 781ce14a3fb26359383dfa81aeacefff99f0dd23. Full suite, one-model/training guard and FineWeb-2 cursor resume passed. Ready to rerun real donor sweep on this exact code."
+  "last_released_at_utc": "2026-12-01T12:28:58.308Z",
+  "last_session_summary": "Completed real pinned Qwen3 SwiGLU decomposition and a five-point Ridge sweep; direct transfer failed final-heldout gate (mean relative MLP error 0.75409, mean cosine 0.66274). No graft, training, checkpoint or OneCore weight changes. Handover updated and session lease released.",
+  "last_verified_branch_head": "b21b9763e5ce1c61ec62aea5bddb462598739952",
+  "last_result": "Run #1028 succeeded (46643749472); donor job 142630176585; artifact 15485884870, 27,827 bytes, SHA-256 1398a9fb91738261b157b15d0a927f49e7ef533809a8da2d6a44c22a5d174cdd. Push Verify #1028 and PR Verify #1029 each passed 269 tests. Ridge 0.1 selected for all four blocks; final-heldout relative output errors 0.78009/0.76891/0.74555/0.72181 and cosines 0.62572/0.64927/0.68271/0.69325. No graft approved.",
+  "released_at_utc": "2026-12-01T12:28:58.308Z",
+  "released_from_head_sha": "b21b9763e5ce1c61ec62aea5bddb462598739952"
 }

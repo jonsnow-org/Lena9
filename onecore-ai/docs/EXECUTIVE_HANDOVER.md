@@ -1,5 +1,42 @@
 # OneCore executive handover
 
+
+
+## Latest engineering session — 2026-12-01 (real Qwen3 weight decomposition and OneCore transfer gate)
+
+- **Scope and coordination:** owner-directed continuation of the real-weight decomposition experiment on the single canonical branch research/onecore-v3-implementation. Session lease acquired by CAS on the canonical branch; final code HEAD before this handover is **b21b9763e5ce1c61ec62aea5bddb462598739952**. No new branch, model, trainer, tokenizer, corpus, checkpoint lineage or optimizer lineage was created.
+- **Donor and data pinned:** Qwen/Qwen3-0.6B-Base revision da87bfb608c14b7cf20ba1ce41287e8de496c0cd; model.safetensors size 1,192,135,096 bytes, SHA-256 cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba. Probe data: HuggingFaceFW/fineweb-2, config arb_Arab, split train, revision af9c13333eb981300149d5ca60a8e9d659b276b9; 96 unique documents, max 128 donor tokens/document, ordered sample manifest SHA-256 6c3308dd6d4cd05558347b1c1114df027985f070ac2b8d598507028ae63ab330. Probe text was not retained in the artifact. OneCore’s adopted 32K tokenizer was downloaded and hash-checked; it was not refit or modified.
+- **What was measured:** actual donor SwiGLU tensors from layers 3, 10, 17 and 24; joint gate/up SVD; activation-aware 3072→2730 channel selection against weight-only and random baselines; donor-to-scratch-OneCore input/output basis mapping; and a five-point Ridge sweep (1e-5, 1e-4, 1e-3, 1e-2, 1e-1). Ridge maps were fitted on 36 Arabic training documents, selected on a disjoint 12-document slice, then evaluated on a separate final 48-document slice. Candidate gate/up/down tensors were composed in memory only and compared token-by-token to scratch OneCore MLP outputs over its three recurrent cycles.
+- **Activation-aware pruning results (donor MLP output relative error on its held-out activations):**
+
+  | Donor layer | Activation-aware 3072→2730 | Weight-only | Random | Joint gate/up SVD rank for 99% energy |
+  |---:|---:|---:|---:|---:|
+  | 3 | 0.18946 | 0.32482 | 0.31552 | 972 |
+  | 10 | 0.13799 | 0.52451 | 0.31942 | 963 |
+  | 17 | 0.09661 | 0.43636 | 0.53312 | 956 |
+  | 24 | 0.06392 | 0.49954 | 0.25269 | 965 |
+
+  Activation-aware selection outperformed both weight-only and random selection in all four sampled donor layers. This establishes donor-MLP compressibility only; it does not establish compatibility with OneCore.
+- **Final Ridge transfer results on the separate 48-document final-heldout set:**
+
+  | OneCore unique block | Donor layer | Selected Ridge | Relative MLP output error | Flattened cosine |
+  |---:|---:|---:|---:|---:|
+  | 0 | 3 | 0.1 | 0.78009 | 0.62572 |
+  | 1 | 10 | 0.1 | 0.76891 | 0.64927 |
+  | 2 | 17 | 0.1 | 0.74555 | 0.68271 |
+  | 3 | 24 | 0.1 | 0.72181 | 0.69325 |
+
+  Mean relative output error is **0.75409** and mean flattened cosine is **0.66274**. All four blocks selected Ridge 0.1 using only the separate selection slice. The selected candidates still have 72.18%–78.01% relative output error and 0.626–0.693 flattened cosine on final-heldout tokens. This fails the direct-transfer quality gate. **Decision: do not graft or import these donor weights into OneCore.** No weight blend or optimizer adaptation was attempted.
+- **Successful real-weight run:** OneCore CI run #1028, run ID 46643749472, commit head b21b9763e5ce1c61ec62aea5bddb462598739952; Verify job 142629420136 passed (269 tests in 15.01s), and donor decomposition job 142630176585 succeeded. PR Verify #1029, run ID 46643756029, job 142629442721, also passed (269 tests in 10.01s). Source package run #147, run ID 46643749242, succeeded.
+- **Evidence artifact:** ID 15485884870, name onecore-v3-donor-weight-decomposition-46643749472, size 27,827 bytes, SHA-256 1398a9fb91738261b157b15d0a927f49e7ef533809a8da2d6a44c22a5d174cdd. It contains JSON metrics only, not donor weights or raw probe documents. The report records optimizer_updates=0, onecore_weights_modified=false, onecore_checkpoint_loaded_or_written=false, donor_weights_saved=false, donor_logits_read=false, generated_text=false and distillation=false.
+- **Failure reconciliation; do not retry unchanged:** Ridge run #1020 (46640413549) stopped before donor loading because _probe_documents had been removed in a refactor; the pinned streaming loader was restored and covered by a manifest-hash test. Run #1024 (46641649565) reached the decomposition stage but stopped because _study_layer was missing; it was restored from the earlier working implementation, and a callable-pipeline regression test was added. The later #1028 run passed the complete pipeline. These were harness/code omissions, not evidence of bad donor tensors; they did not alter OneCore weights or checkpoints.
+- **What did not run in #1028:** resource benchmark, step-zero checkpoint audit, corpus restore and held-out checkpoint evaluation were **skipped**. Earlier current-config evidence remains recorded above: CPU resource benchmark #948 and real-artifact step-zero checkpoint round-trip #954 passed on their respective historical commits. Neither was rerun in #1028. No optimizer update, training, non-zero-step checkpoint continuation or independent whole-model quality evaluation occurred; do not describe the model as trained or quality-certified.
+- **Integrity and provenance:** no OneCore parameters, architecture, tokenizer bytes, corpus assignments, checkpoint, optimizer state or training workflow were changed. No teacher logits, generated donor text or distillation were used. The donor repository reports Apache-2.0 metadata, but its upstream training-data rights were not audited; commercial-use eligibility remains unverified.
+- **PR and main:** PR #12 remains open and unmerged; its historical diff still includes out-of-scope paths and no human review has been submitted. main remains unchanged at 10c4f01663bd65e30335bfe7b4ed3cdfe6584815. Do not merge from this session.
+- **Final disposition:** this direct Qwen3 SwiGLU decomposition/coordinate-map route has been tested with real weights and a disjoint held-out gate; it is **not approved for grafting**. Preserve the scratch OneCore checkpoint/training path. Any materially different mapping method must pass the same final-heldout MLP test before graft consideration.
+- **Lease release:** the scoped writer lease acquired for onecore-ridge-sweep-20261201-03 is released atomically with this handover commit. Final verified code HEAD at release: b21b9763e5ce1c61ec62aea5bddb462598739952. The release commit contains only SESSION_LOCK.json and this handover; no model or training code is changed.
+
+
 ## Latest engineering session — 2026-11-30 (real CPU benchmark and step-zero checkpoint gate)
 
 - Session base: `d1de020afe8683008013fdd2d131f7b2cd020d11`; canonical branch remains `research/onecore-v3-implementation`. The writer lease was acquired by CAS and remains active through the step-zero audit.
