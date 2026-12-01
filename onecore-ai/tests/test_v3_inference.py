@@ -6,7 +6,9 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from onecore.v3.checkpoint import save_v3_checkpoint
 from onecore.v3.config import V3Config
-from onecore.v3.inference import OneCoreV3Inference
+from onecore.v3.inference import OneCoreV3Inference, main
+from onecore.v3.core import TOOL_END, TOOL_START, EOS
+from onecore.v3.tool_runtime import ToolRuntimeDisabledError
 
 
 def _config():
@@ -185,3 +187,96 @@ def test_v3_inference_validates_sampling_arguments(tmp_path):
         runtime.generate_text("  ")
     with pytest.raises(ValueError, match="temperature"):
         runtime.generate_text("hello", temperature=-1)
+
+
+def test_v3_inference_generates_but_does_not_execute_tool_payload(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "checkpoint.pt"
+    config, saved = _checkpoint(checkpoint)
+    runtime = OneCoreV3Inference.from_checkpoint(
+        checkpoint, expected_checkpoint_sha256=saved["sha256"]
+    )
+    expected_payload = '{"name":"calculator","arguments":{"expression":"2+2"}}'
+    seen = {}
+
+    class DecodeStub:
+        @staticmethod
+        def encode(prompt, add_special_tokens=False):
+            assert isinstance(prompt, str) and add_special_tokens is False
+            return type("Encoding", (), {"ids": [4, 5]})()
+
+        @staticmethod
+        def decode(ids, skip_special_tokens=True):
+            assert skip_special_tokens is True
+            return expected_payload
+
+    def fake_generate(prompt_ids, *, max_new_tokens, temperature, top_k):
+        seen["prompt_ids"] = prompt_ids.detach().clone()
+        seen["settings"] = (max_new_tokens, temperature, top_k)
+        generated = torch.tensor(
+            [[5, config.special_id(TOOL_END)]], dtype=torch.long, device=prompt_ids.device
+        )
+        return torch.cat((prompt_ids, generated), dim=1)
+
+    runtime.tokenizer = DecodeStub()
+    monkeypatch.setattr(runtime.model, "generate_tool_payload", fake_generate)
+    assert runtime.generate_tool_payload("calculate two plus two") == expected_payload
+    assert seen["prompt_ids"][0, -1].item() == config.special_id(TOOL_START)
+    assert seen["settings"] == (96, 0.2, 20)
+    with pytest.raises(ToolRuntimeDisabledError, match="disabled"):
+        runtime.execute_tool_payload(expected_payload)
+    assert runtime.execute_tool_payload(expected_payload, enabled=True)["result"] == "4"
+
+
+def test_v3_inference_rejects_tool_output_without_tool_terminator_or_with_non_text_tokens(
+    tmp_path, monkeypatch
+):
+    checkpoint = tmp_path / "checkpoint.pt"
+    config, saved = _checkpoint(checkpoint)
+    runtime = OneCoreV3Inference.from_checkpoint(
+        checkpoint, expected_checkpoint_sha256=saved["sha256"]
+    )
+
+    def output_with(values):
+        def fake_generate(prompt_ids, **kwargs):
+            generated = torch.tensor([values], dtype=torch.long, device=prompt_ids.device)
+            return torch.cat((prompt_ids, generated), dim=1)
+        return fake_generate
+
+    monkeypatch.setattr(
+        runtime.model,
+        "generate_tool_payload",
+        output_with([5, config.special_id(EOS)]),
+    )
+    with pytest.raises(ValueError, match="EOS instead of TOOL_END"):
+        runtime.generate_tool_payload("calculate two plus two")
+
+    monkeypatch.setattr(
+        runtime.model,
+        "generate_tool_payload",
+        output_with([config.vision_start, config.special_id(TOOL_END)]),
+    )
+    with pytest.raises(ValueError, match="invalid token ID"):
+        runtime.generate_tool_payload("calculate two plus two")
+
+    monkeypatch.setattr(
+        runtime.model,
+        "generate_tool_payload",
+        output_with([5, config.special_id(TOOL_END), 6]),
+    )
+    with pytest.raises(ValueError, match="tokens after or before"):
+        runtime.generate_tool_payload("calculate two plus two")
+
+
+def test_v3_tool_cli_requires_opt_in_before_loading_checkpoint(monkeypatch):
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("CLI must validate tool opt-in before loading the checkpoint")
+
+    monkeypatch.setattr(OneCoreV3Inference, "from_checkpoint", unexpected_load)
+    with pytest.raises(SystemExit) as error:
+        main([
+            "--checkpoint", "unused.pt",
+            "--checkpoint-sha256", "0" * 64,
+            "--task", "tool",
+            "--prompt", "calculate two plus two",
+        ])
+    assert error.value.code == 2

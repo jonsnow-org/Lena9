@@ -43,6 +43,25 @@ onecore --checkpoint model.pt --checkpoint-sha256 <sha256> --task video \
   --height 64 --width 64 --output clip.mp4
 ```
 
+## Safe tool execution — explicit opt-in only
+
+The inference runtime can generate one tool-call JSON payload and, only when explicitly enabled, pass it to a fixed local allowlist. Tool output is untrusted until it passes strict parsing and per-tool argument validation. The runtime is disabled by default.
+
+\`\`\`bash
+# Requires a trusted, non-zero-step checkpoint. This runs only the built-in local allowlist.
+onecore --checkpoint model.pt --checkpoint-sha256 <sha256> --task tool \\
+  --enable-safe-tools --prompt 'Convert 2.5 km to meters'
+\`\`\`
+
+Only these deterministic tools are available:
+
+- \`calculator\`: bounded arithmetic over numeric literals, parentheses and \`+\`, \`-\`, \`*\`, \`/\`, \`//\`, \`%\` and bounded integer powers.
+- \`unit_convert\`: length (\`m\`, \`km\`, \`cm\`, \`mm\`, \`mi\`, \`ft\`, \`in\`), mass (\`kg\`, \`g\`, \`mg\`, \`lb\`) and time (\`s\`, \`min\`, \`h\`, \`day\`) conversions.
+
+The payload must be one JSON object with exactly \`name\` and \`arguments\`; duplicate keys, extra keys, unknown tools, non-finite numbers, oversized payloads and invalid arguments are rejected. Only one tool call is executed per request. There is no shell, arbitrary Python/code execution, filesystem access, network access, dynamic plugin loading or tool chaining. \`--enable-safe-tools\` is accepted only with \`--task tool\`; without it, execution remains disabled and fails closed.
+
+This is a tested execution boundary, not evidence that the untrained model can reliably choose tools. No tool-use quality or model quality is certified before a trained checkpoint passes independent held-out evaluation.
+
 ## Resource and sequence limits
 
 - The model context is 512 tokens. Image generation emits one visual code per patch; height and width must be positive multiples of eight. The number of patches plus prompt/special tokens must fit the shared context. With no prompt, the image-code budget is at most 510 patches (roughly 176×176 for a square image); text prompts reduce that budget. Default generation size is 64×64.

@@ -1,8 +1,9 @@
 """Inference-only runtime for trusted OneCore V3 checkpoints.
 
 The checkpoint must come from a trusted OneCore training artifact. Its SHA-256
-is checked before deserialization. This runtime never executes generated tool
-calls or treats model output as code.
+is checked before deserialization. Generated tool payloads are untrusted JSON;
+only the disabled-by-default fixed local allowlist can execute them. Model output
+is never treated as Python or shell code.
 """
 from __future__ import annotations
 
@@ -22,7 +23,11 @@ from .vision import fit_images_to_patch_budget
 from tokenizers import Tokenizer
 
 from .config import V3Config
-from .core import (AUDIO_END, AUDIO_START, BOS, EOS, IMAGE_END, IMAGE_START, MASK, MOTION_START, TEXT_START, TOOL_END, TOOL_START, VIDEO_END, VIDEO_FRAME, VIDEO_START, OneCoreV3)
+from .tool_runtime import SafeToolRuntime, TOOL_CALL_INSTRUCTIONS
+from .core import (
+    AUDIO_END, AUDIO_START, BOS, EOS, IMAGE_END, IMAGE_START, MASK, MOTION_START,
+    TEXT_START, TOOL_END, TOOL_START, VIDEO_END, VIDEO_FRAME, VIDEO_START, OneCoreV3,
+)
 
 _REQUIRED_SPECIAL_TOKENS = ("[UNK]", "[BOS]", "[EOS]", "[PAD]")
 _HEX = frozenset("0123456789abcdef")
@@ -279,6 +284,78 @@ class OneCoreV3Inference:
                 sequence = [sequence[0], *sequence[-(max_context_tokens - 1):]]
         decoded = [token for token in generated if token < self.config.text_vocab_size and token not in tokenizer_blocked]
         return self.tokenizer.decode(decoded, skip_special_tokens=True)
+
+    @torch.inference_mode()
+    def generate_tool_payload(
+        self,
+        prompt: str,
+        *,
+        max_new_tokens: int = 96,
+        temperature: float = 0.2,
+        top_k: int = 20,
+    ) -> str:
+        """Generate one untrusted JSON tool payload; this method never executes it."""
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("tool generation prompt must not be empty")
+        if (
+            isinstance(max_new_tokens, bool)
+            or not isinstance(max_new_tokens, int)
+            or not 1 <= max_new_tokens <= 128
+        ):
+            raise ValueError("tool max_new_tokens must be an integer from 1 to 128")
+        if not math.isfinite(temperature) or not 0 < temperature <= 2:
+            raise ValueError("tool temperature must be finite and in (0, 2]")
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= 64:
+            raise ValueError("tool top_k must be an integer from 1 to 64")
+
+        request = f"{TOOL_CALL_INSTRUCTIONS}\nUser request: {prompt}\nJSON:"
+        sequence = self._prompt_ids(request)
+        sequence.append(self.config.special_id(TOOL_START))
+        if len(sequence) > self.config.max_sequence_length:
+            raise ValueError("tool request exceeds the configured context window")
+        input_ids = torch.tensor([sequence], dtype=torch.long, device=self.device)
+        output = self.model.generate_tool_payload(
+            input_ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_k=top_k,
+        )
+        if (
+            not isinstance(output, torch.Tensor)
+            or output.ndim != 2
+            or output.shape[0] != 1
+            or output.shape[1] <= input_ids.shape[1]
+            or output.dtype != input_ids.dtype
+            or not torch.equal(output[:, :input_ids.shape[1]], input_ids)
+        ):
+            raise ValueError("model returned an invalid tool-generation sequence")
+        generated_ids = output[0, input_ids.shape[1]:].tolist()
+        tool_end_id = self.config.special_id(TOOL_END)
+        eos_id = self.config.special_id(EOS)
+        if tool_end_id not in generated_ids:
+            if eos_id in generated_ids:
+                raise ValueError("model ended tool output with EOS instead of TOOL_END")
+            raise ValueError("model did not terminate the tool payload")
+        end_index = generated_ids.index(tool_end_id)
+        if end_index != len(generated_ids) - 1 or eos_id in generated_ids[:end_index]:
+            raise ValueError("model returned tokens after or before the tool terminator")
+        payload_ids = generated_ids[:end_index]
+        if not payload_ids or any(
+            isinstance(token_id, bool)
+            or not isinstance(token_id, int)
+            or token_id < 0
+            or token_id >= self.config.text_vocab_size
+            for token_id in payload_ids
+        ):
+            raise ValueError("generated tool payload contains no text or an invalid token ID")
+        payload = self.tokenizer.decode(payload_ids, skip_special_tokens=True).strip()
+        if not payload:
+            raise ValueError("generated tool payload is empty")
+        return payload
+
+    def execute_tool_payload(self, payload: str, *, enabled: bool = False) -> dict[str, object]:
+        """Execute a generated payload only through the disabled-by-default local allowlist."""
+        return SafeToolRuntime(enabled=enabled).execute(payload)
 
     def _image_input_tensor(self, image: torch.Tensor | np.ndarray) -> torch.Tensor:
         pixels = torch.as_tensor(image)
@@ -636,7 +713,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--checkpoint", required=True)
     parser.add_argument("--checkpoint-sha256", required=True)
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
-    parser.add_argument("--task", required=True, choices=("text", "image", "vision", "audio", "transcribe", "video"))
+    parser.add_argument(
+        "--task", required=True,
+        choices=("text", "tool", "image", "vision", "audio", "transcribe", "video"),
+    )
     parser.add_argument("--prompt", default="")
     parser.add_argument("--input", help="image/audio source path for vision or transcribe")
     parser.add_argument("--output")
@@ -649,7 +729,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--duration-seconds", type=float, default=1.0)
     parser.add_argument("--frames", type=int, default=4)
     parser.add_argument("--fps", type=float, default=8.0)
+    parser.add_argument(
+        "--enable-safe-tools",
+        action="store_true",
+        help="explicitly enable the built-in local calculator/unit-conversion allowlist for --task tool",
+    )
     args = parser.parse_args(argv)
+
+    if args.task == "tool" and not args.enable_safe_tools:
+        parser.error("--task tool requires the explicit --enable-safe-tools opt-in")
+    if args.task != "tool" and args.enable_safe_tools:
+        parser.error("--enable-safe-tools is valid only with --task tool")
 
     runtime = OneCoreV3Inference.from_checkpoint(
         args.checkpoint,
@@ -661,6 +751,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.prompt, max_new_tokens=args.max_new_tokens,
             temperature=args.temperature, top_k=args.top_k, seed=args.seed,
         ))
+        return 0
+    if args.task == "tool":
+        payload = runtime.generate_tool_payload(
+            args.prompt,
+            max_new_tokens=min(args.max_new_tokens, 128),
+            temperature=args.temperature,
+            top_k=min(args.top_k, 64),
+        )
+        result = runtime.execute_tool_payload(payload, enabled=True)
+        print(json.dumps({
+            "task": "tool",
+            "payload": payload,
+            "result": result,
+            "checkpoint_sha256": runtime.checkpoint_sha256,
+            "global_step": runtime.global_step,
+            "quality_certified": False,
+        }, ensure_ascii=False))
         return 0
     if args.task == "vision":
         if not args.input:

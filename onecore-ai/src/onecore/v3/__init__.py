@@ -32,6 +32,9 @@ _EXPORTS = {
     "audit_checkpoint_round_trip": (".checkpoint_audit", "audit_checkpoint_round_trip"),
     "evaluate_v3_heldout_splits": (".evaluation", "evaluate_v3_heldout_splits"),
     "OneCoreV3Inference": (".inference", "OneCoreV3Inference"),
+    "SafeToolRuntime": (".tool_runtime", "SafeToolRuntime"),
+    "ToolRuntimeError": (".tool_runtime", "ToolRuntimeError"),
+    "ToolRuntimeDisabledError": (".tool_runtime", "ToolRuntimeDisabledError"),
 }
 
 __all__ = list(_EXPORTS)
