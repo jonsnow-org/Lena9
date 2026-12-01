@@ -14,7 +14,7 @@ The unified vocabulary has 33,048 IDs:
 - Motion: 32,768–33,023.
 - Special: 33,024–33,047.
 
-Corrected-spec-3 supersedes corrected-spec-2 (4,096 text tokens, 5,144 unified IDs, 57,579,201 trainable parameters). It is a model-shape and checkpoint-lineage change, not a cosmetic tokenizer setting.
+This ADR defines the sole active OneCore architecture and checkpoint contract: corrected-spec-3. Every implementation, evaluation, artifact and checkpoint must satisfy this exact specification.
 
 ## Parameter impact
 
@@ -44,7 +44,7 @@ Use the original immutable 32K tokenizer artifact:
 - ZIP SHA-256 `47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6`; size 394,036 bytes.
 - Tokenizer JSON SHA-256 `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`.
 - Original sidecar SHA-256 `b60e5077767f79b1316635ed45343ed5c59ce2602f41d24759a25a386ea33e16`.
-- It records 591,525 external TRAIN text rows, manifest SHA-256 `d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205`, external-row fingerprint `6d60d6a07fbd82932373c449735d1b73cd882bcd14390e07a60400c2cc97e720`, zero validation/test rows and no V2 tokenizer import.
+- It records 591,525 external TRAIN text rows, manifest SHA-256 `d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205`, external-row fingerprint `6d60d6a07fbd82932373c449735d1b73cd882bcd14390e07a60400c2cc97e720`, zero validation/test rows and the tokenizer source is bound only by its pinned SHA-256 and adopted artifact.
 
 Adoption verifies the original run, artifact metadata, archive bytes/digest, exact members, original sidecar and JSON hashes, BPE/NFC/ByteLevel contract, vocabulary/special IDs and all split/provenance evidence. It copies tokenizer JSON bytes unchanged and emits a new evidence sidecar that binds:
 1. the full corrected-spec-3 model config fingerprint; and

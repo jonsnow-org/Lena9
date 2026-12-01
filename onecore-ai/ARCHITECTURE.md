@@ -21,7 +21,7 @@ OneCore is one from-scratch multimodal model. Text, tool, image, audio and video
 
 The shared vocabulary ranges are contiguous: text 0–31,999; vision 32,000–32,511; audio 32,512–32,767; motion 32,768–33,023; special tokens 33,024–33,047. The text output projection is tied to the shared embedding, so this matrix is counted once.
 
-Corrected-spec-3 supersedes corrected-spec-2 (4,096 text tokens, 5,144 unified tokens and 57,579,201 parameters). This deliberate change creates a new configuration fingerprint and checkpoint lineage; old step-zero or trained checkpoints must not be treated as compatible. The decision and exact provenance are recorded in [ADR-corrected-spec-3.md](docs/ADR-corrected-spec-3.md).
+The corrected-spec-3 configuration fingerprint is the sole canonical checkpoint contract. Every checkpoint and candidate must match its exact config, tokenizer, data-manifest and lineage hashes. Exact provenance is recorded in [ADR-corrected-spec-3.md](docs/ADR-corrected-spec-3.md).
 
 ## Shared model path
 
@@ -44,9 +44,9 @@ It adds zero trainable parameters. The configured T-LDM objective weight is 0.15
 
 ## Tokenizer and checkpoint contract
 
-The 32K byte-level BPE tokenizer is sourced from historical artifact `14894835517` (run `45336933362`). Its JSON SHA-256 is `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, and its original evidence sidecar SHA-256 is `b60e5077767f79b1316635ed45343ed5c59ce2602f41d24759a25a386ea33e16`. It was fitted using 591,525 external TRAIN text rows only; the manifest and row fingerprints are pinned in the ADR and training request. Validation/test rows used: zero. Adoption preserves the tokenizer JSON bytes exactly and creates a new evidence sidecar binding the tokenizer contract and corrected-spec-3 configuration separately.
+The 32K byte-level BPE tokenizer is sourced from pinned artifact `14894835517` (run `45336933362`). Its JSON SHA-256 is `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, and its original evidence sidecar SHA-256 is `b60e5077767f79b1316635ed45343ed5c59ce2602f41d24759a25a386ea33e16`. It was fitted using 591,525 external TRAIN text rows only; the manifest and row fingerprints are pinned in the ADR and training request. Validation/test rows used: zero. Adoption preserves the tokenizer JSON bytes exactly and creates a new evidence sidecar binding the tokenizer contract and corrected-spec-3 configuration separately.
 
-The checkpoint binds model state, optimizer, scheduler, global step, complete configuration fingerprint, tokenizer bytes/hash/vocabulary, manifest and asset hashes, five-family source cursors, Python/NumPy/Torch RNG states and parent-checkpoint SHA. The 4K tokenizer and corrected-spec-2 checkpoints are historical and are not interchangeable with corrected-spec-3.
+Only checkpoints matching the corrected-spec-3 configuration fingerprint, tokenizer bytes/hash/vocabulary, data manifest and lineage hashes are compatible with this model.
 
 ## FLOPs and storage
 
