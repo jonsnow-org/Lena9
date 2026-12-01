@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 
 from .inference import OneCoreV3Inference
+from .app_builder import AppBuilderOutputError, build_app_config
 
 
 MAX_BODY_BYTES = 32 * 1024
@@ -109,7 +110,7 @@ class _Handler(BaseHTTPRequestHandler):
         })
 
     def do_POST(self) -> None:
-        if self.path != "/v1/generate":
+        if self.path not in {"/v1/generate", "/v1/build-app"}:
             self._reply(404, {"error": "not_found"})
             return
         authorization = self.headers.get("Authorization", "")
@@ -129,8 +130,13 @@ class _Handler(BaseHTTPRequestHandler):
             raw = self.rfile.read(size)
             payload = json.loads(raw.decode("utf-8"))
             with self.server.inference_lock:
-                result = generate_response(self.server.runtime, payload)
+                if self.path == "/v1/build-app":
+                    result = build_app_config(self.server.runtime, payload)
+                else:
+                    result = generate_response(self.server.runtime, payload)
             self._reply(200, result)
+        except AppBuilderOutputError as exc:
+            self._reply(502, {"error": "invalid_model_output", "detail": str(exc)[:240]})
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             self._reply(400, {"error": "invalid_request", "detail": str(exc)[:240]})
         except RuntimeError as exc:

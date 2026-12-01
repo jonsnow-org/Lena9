@@ -53,3 +53,57 @@ def test_onecore_service_rejects_untrained_runtime():
 def test_onecore_service_rejects_invalid_requests(payload):
     with pytest.raises(ValueError):
         validate_generate_payload(payload)
+
+
+def test_creator_app_builder_generates_valid_store_config_with_model_provenance():
+    from onecore.v3.app_builder import build_app_config
+
+    class CreatorRuntime(FakeRuntime):
+        config = type("Config", (), {"max_sequence_length": 512})()
+        def generate_text(self, prompt, **kwargs):
+            self.calls.append((prompt, kwargs))
+            return '{"title":"متجر ريحان","tagline":"منتجات طبيعية","items":[{"title":"عود","price":"30$"}]}'
+
+    result = build_app_config(CreatorRuntime(), {"template":"store","description":"متجر عطور اسمه ريحان ويبيع عود بسعر 30$"})
+    assert result["model"] == "onecore-v3"
+    assert result["template"] == "store"
+    assert result["config"]["title"] == "متجر ريحان"
+    assert result["config"]["items"][0]["price"] == "30$"
+    assert result["quality_certified"] is False
+
+
+def test_creator_app_builder_refuses_untrained_runtime():
+    from onecore.v3.app_builder import build_app_config
+
+    class UntrainedCreatorRuntime(FakeRuntime):
+        global_step = 0
+        config = type("Config", (), {"max_sequence_length": 512})()
+
+    with pytest.raises(RuntimeError, match="untrained"):
+        build_app_config(UntrainedCreatorRuntime(), {"template":"store","description":"متجر عطور اسمه ريحان"})
+
+
+@pytest.mark.parametrize("request", [
+    None,
+    {"template":"casino","description":"build a casino"},
+    {"template":"store","description":" "},
+    {"template":"store","description":"x" * 1501},
+])
+def test_creator_app_builder_rejects_invalid_requests(request):
+    from onecore.v3.app_builder import validate_app_builder_request
+    with pytest.raises(ValueError):
+        validate_app_builder_request(request)
+
+
+@pytest.mark.parametrize("template,payload", [
+    ("store", {"title":"X","items":[{"title":"Item","url":"javascript:alert(1)"}]}),
+    ("links", {"title":"Links","items":[{"title":"Site","url":"http://example.com"}]}),
+    ("quiz", {"title":"Quiz","items":[{"title":"Question","options":["A","B"],"answer":4}]}),
+    ("store", {"title":"Store","items":[{"title":"x","extra":"bad"}]}),
+    ("store", {"title":"Store","items":[]}),
+])
+def test_creator_app_builder_rejects_unsafe_or_invalid_model_json(template,payload):
+    from onecore.v3.app_builder import validate_app_builder_output
+    from onecore.v3.app_builder import AppBuilderOutputError
+    with pytest.raises(AppBuilderOutputError):
+        validate_app_builder_output(payload, template=template)
