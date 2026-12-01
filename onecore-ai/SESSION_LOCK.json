@@ -4,12 +4,12 @@
   "holder": "ChatGPT",
   "session_id": "onecore-real-weight-decomposition-20261201-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T10:41:19.311Z",
-  "lease_expires_at_utc": "2026-12-01T11:36:19.311Z",
-  "base_head_sha": "d63d45591e0fb37885a7029a0609746abbb26eb8",
+  "started_at_utc": "2026-12-01T10:43:08.612Z",
+  "lease_expires_at_utc": "2026-12-01T11:38:08.612Z",
+  "base_head_sha": "a436281874f9d2995acf4ff533ecfc91cbf2b7ad",
   "planned_scope": "Owner-directed real Qwen3 SwiGLU decomposition and mapping diagnostic. Fit scale-aware ridge input/output coordinate maps on calibration-only pooled activations, compose candidate 2730-wide gate/up/down matrices in memory, and test exact token-level held-out MLP output against scratch OneCore. Metrics only; no weights persisted/imported, no checkpoint/optimizer/training/tokenizer/corpus changes, no donor logits/generated text/distillation, no merge to main.",
   "last_released_at_utc": "2026-12-01T09:48:03.321Z",
   "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
-  "last_verified_branch_head": "d63d45591e0fb37885a7029a0609746abbb26eb8",
-  "last_result": "Shared orthogonal input/output map error too high to graft; implementing full ridge coordinate map plus token-exact local MLP test."
+  "last_verified_branch_head": "a436281874f9d2995acf4ff533ecfc91cbf2b7ad",
+  "last_result": "Added ridge coordinate-map and tokenwise candidate MLP evaluation. Follow-up import fix for math metrics is being verified; no candidate weights persisted or imported."
 }
