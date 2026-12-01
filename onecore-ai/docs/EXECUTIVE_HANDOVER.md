@@ -1,3 +1,56 @@
+# Session update — 2026-12-01: safe inference tools and readiness re-check
+
+## Code changes completed
+
+- Added a fixed, local-only tool runtime in `onecore-ai/src/onecore/v3/tool_runtime.py`. The allowlist contains only `calculator` and `unit_convert`; it is disabled by default.
+- The payload parser rejects duplicate JSON keys, unknown tools, extra keys, non-finite values, malformed or oversized payloads and invalid arguments. Calculator expressions are interpreted through a bounded AST whitelist and Decimal arithmetic; no Python `eval`, shell, subprocess, filesystem, network, dynamic plugin loading or tool chaining is available.
+- Added inference payload generation with `TOOL_START` / `TOOL_END` validation. Generation and execution are separate. The public execution method defaults to disabled; CLI `--task tool` requires `--enable-safe-tools` before checkpoint loading.
+- Added 9 isolated runtime tests and 3 inference/CLI tests. The code does not modify the model architecture, training loop, optimizer, tokenizer bytes, corpus, checkpoint artifacts or any workflow.
+- Code commits: `cdeb9a7193f4aa9a72b765ded8a0a6249a46c3d9` (implementation), `2e7b0d11bf258b3d4c8f9280609abd38e4912251` (shorter tool schema prompt), `c535b25ff418fac517c428974af685ebc949a6df` (canonical 512-token test fixture for terminator checks).
+- The first two CI attempts exposed a test-fixture context issue: the 128-token fixture was too small for the schema prompt. The fixture was raised to 512 tokens, matching the canonical context; the runtime now fits the test and canonical contract.
+
+## Final verification
+
+- Push Verify #982: success, 264 tests passed in 12.40s; compile, architecture/FLOPs, single-model/training guard and FineWeb-2 cursor-resume checks passed.
+- PR Verify #983: success, 264 tests passed in 12.03s; the same required verification steps passed.
+- Source package #124: success; artifact 15460384609, 289,909 bytes, SHA-256 `49bf34c2a2e7dad4d1a1d3dca44bad45180469ec0f7e7170131fdbfb96cf99d2`. It is source-only.
+- Local verification: 9 tool-runtime tests passed; compileall passed; a stubbed inference smoke test confirmed TOOL_START framing, default-disabled execution and explicit allowlist execution. The local container lacked the tokenizer package, so the full inference suite was verified by GitHub CI instead.
+- The CPU, corpus restore, step-zero checkpoint and held-out jobs were skipped in #982/#983. No benchmark or training job was started in this session.
+
+## CPU resource evidence
+
+- No successful manual `workflow_dispatch` CPU run exists. The latest manual attempt was #943 (30 Nov, run 46483673791), which failed. Its report archive SHA-256 is `968becb9cbcd70cbc8f9d956a95af61b39d5675d65e0d66bcc8c439f76d2e662`. It recorded image/audio/video diagnostic shape mismatches and a joint-objective failure caused by a missing `image_discriminator` attribute.
+- The later successful resource benchmark is #948 / run 46487955275, triggered by a tagged push, not by `workflow_dispatch`. Its downloaded report archive SHA-256 was verified as `c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea`.
+- #948 measured corrected-spec-3 with 4 CPU threads and no CUDA: 20 joint loader steps / 100 family micro-batches, 4.09712 joint steps/s, P95 0.275688s, observed process-tree peak RSS 4,568,768,512 bytes and conservative bound 5,175,058,432 bytes. The report includes image/audio/video shape and sequence distributions. It allocated AdamW state for measurement but executed zero optimizer updates and wrote zero checkpoints. This is a resource result, not training or a quality result.
+- Therefore the CPU resource gate has a successful tagged-push result, but there is still no successful manual-dispatch result. No CPU benchmark was run or requested in this session.
+
+## Checkpoint and held-out status
+
+- Real-artifact step-zero audit #970 / artifact 15437381306 passed for `onecore-v3-corrected-spec-3`; the downloaded archive SHA-256 was verified as `0dbaaad2096afc73c7f79f00e723fc48c5dc130c8d973fdd39cd4672c440fd6f`.
+- The audit bound the exact config, corpus manifests and adopted tokenizer; used LambdaLR (200 warmup / 20,000 total steps), learning rate 0.0003 and weight decay 0.1; verified model/optimizer/scheduler and RNG round trips plus loader cursor round trip; checked 20,607 media asset hashes and downloaded zero media bytes.
+- Its temporary checkpoint was 347,585,491 bytes with SHA-256 `ec2d0e153614c862ef7c59b0a2c9e4d7d930cf4f53150d067000be52aac27559`, but `checkpoint_file_retained=false`, `global_step=0`, `optimizer_updates=0` and `optimizer_state_entries=0`. It is a step-zero audit, not a trained checkpoint.
+- No non-zero-step checkpoint, populated AdamW continuation, post-update resume proof or held-out evaluation exists. Quality remains uncertified.
+
+## Data provenance, rights and synthetic-data boundary
+
+- Corpus artifact 14892594659 SHA-256: `302e6eb082ad82ee892b00153ac068f60505cdf5de5d14f3b82a919e576740a2`.
+- Conversion report artifact 14893020087 was downloaded and its archive SHA-256 verified as `151677083079aee3cfe5a39cbe07fbd47908e9c74560312cef9c137c64fcd1ba`. It records 655,427 input rows, 654,088 converted external records, zero synthetic records added, 1,302 non-external rows skipped, 37 pinned source rows not found, zero conversion errors, a passing manifest gate, 20,607 asset hashes and 20,569 unique asset hashes.
+- The adopted 32K tokenizer remains byte-identical: tokenizer JSON SHA-256 `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`; contract SHA-256 `57da186c1cd3a7a460ca2772e30908525f6538ce9104ebb1ca745ffbc9bedaed`; source archive SHA-256 `47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6`.
+- A tokenizer re-attestation workflow (#11) ran automatically because the public `onecore/v3/__init__.py` path is a workflow path filter. It created artifact 15460289038 with archive SHA-256 `5e8b3c22af22f07349aed43a92055793230b2b66fb6f8fa9d48fc912f0d371fe`. Its summary confirms 32,000 vocabulary, 591,525 external train text records, zero validation/test rows, unchanged tokenizer SHA, `tokenizer_bytes_modified=false` and `refit_performed=false`. This was an automatic re-attestation side effect; no tokenizer source or request file was changed.
+- The source registry has 58 entries: 48 enabled, 10 disabled and 10 requiring access. The manifest schema has no license/rights/commercial-approval properties, and no tracked license-review evidence file exists. No source is approved for commercial use.
+- The historical source snapshot marks `stack_v2_code` enabled, while the current registry marks it disabled; both mark it access-restricted and not required for training. The conversion report contains only aggregate family/split counts, not per-source row counts, so inclusion or exclusion of StackV2 rows cannot be proven from the saved report. Keep this unresolved and require source-level lineage plus documented human rights review before any use.
+- Existing local-source classification tests remain in force; the conversion report records zero synthetic rows added. No corpus was rebuilt and no source classification or license status was changed.
+
+## Repository boundaries and remaining blockers
+
+- Current code head: `c535b25ff418fac517c428974af685ebc949a6df` on `research/onecore-v3-implementation`. This session's code changes are limited to `onecore-ai/`.
+- PR #12 remains open and unmerged with no reviews/comments. Its existing diff still includes eight paths outside `onecore-ai/` under `.github/actions/` and `.github/workflows/`; these were not changed in this session and must be reconciled before any merge. `main` remains at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
+- The training workflow remains fail-closed with its `&& false` guard. No training, optimizer update, checkpoint promotion, corpus restore, tokenizer refit or held-out evaluation was started.
+- Technical gates 1–8 are now evidenced for the current canonical path and safe inference boundary; gate 9 (held-out evaluation) is implemented but cannot run without a completed non-zero-step checkpoint. The separate data-rights gate remains blocked pending human review and source-level provenance.
+- Next safe work: reconcile per-source corpus lineage for StackV2, add human-reviewed source rights evidence, and preserve the training guard until the owner explicitly authorizes the first bounded updates after all gates are satisfied.
+
+---
+
 # OneCore executive handover
 
 ## Latest engineering session — 2026-12-01 (runner, scheduler and held-out loader safety)

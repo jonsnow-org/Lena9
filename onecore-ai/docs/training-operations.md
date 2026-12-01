@@ -68,7 +68,13 @@ One joint optimizer update accumulates one micro-batch per family in this order:
 8. Inference/API/CLI: hash-pinned CPU path and multimodal media handling; generated tools must remain disabled unless an allowlisted safe runtime is implemented and tested.
 9. Independent evaluation: validation/test-only metrics bound to a trained non-zero-step checkpoint; no training-loader or optimizer mutation; no invented quality thresholds.
 
-All nine gates must be reviewed before training. Gates 1–7 pass for the current canonical path; gate 8 is partial and gate 9 is implemented but cannot be executed without a trained checkpoint. The owner must explicitly authorize the first five optimizer updates. The training workflow remains fail-closed.
+All nine technical gates must be reviewed before training. Gates 1–8 pass for the current canonical code and safe inference boundary; gate 9 is implemented but cannot be executed without a completed non-zero-step checkpoint. This does not certify model or tool-use quality. A separate data-rights gate remains blocked until each source has documented human-reviewed terms and permission evidence. The owner must explicitly authorize the first five optimizer updates. The training workflow remains fail-closed.
+
+## Separate data-rights gate
+
+Manifest validity, source names, URLs, artifact identity and SHA-256 integrity do not establish permission to train or distribute commercially. Before any commercial training use, a human reviewer must record per source: exact source/revision, applicable license or terms, permitted training and redistribution uses, any access restrictions, reviewer, review date, decision and immutable evidence reference/hash. Unknown or access-restricted sources remain unapproved. The current registry has no license/rights/permission fields and no saved human review evidence; do not infer approval.
+
+The historical/current `stack_v2_code` enabled-state mismatch must be reconciled against per-source manifest row counts before any training use. The conversion report currently provides aggregate family/split counts only.
 
 ## After the first update
 
@@ -76,9 +82,9 @@ Before any longer run, perform a separate non-zero-step continuation audit. It m
 
 ## Current verified state
 
-- Current V3 code head: `b848bd33e667b1240f2030ca68e03ed003f2892e`; PR #12 remains open and unmerged.
-- Verify runs #968/#969 passed 249 tests; #970/#971 passed 250 tests; #972/#973 passed 252 tests. The latest pair includes the held-out loader four-frame regression.
-- Real CPU benchmark #948 / artifact 15412697164 passed: 4 CPU threads, no CUDA, 20 joint steps / 100 micro-batches, 4.09712 joint steps/s, process-tree peak RSS 4,568,768,512 bytes, conservative bound 5,175,058,432 bytes, zero optimizer updates.
+- Current V3 code head: `c535b25ff418fac517c428974af685ebc949a6df`; PR #12 remains open and unmerged. Its existing diff still includes eight paths outside `onecore-ai/`; no such path was changed in this session.
+- Verify runs #982/#983 passed 264 tests on the current code head; compile, architecture/FLOPs, single-model/training guard and FineWeb-2 cursor-resume checks passed. Optional real-artifact CPU, corpus restore, checkpoint and held-out jobs were skipped.
+- Real CPU benchmark #948 / artifact 15412697164 passed on a tagged push (not workflow_dispatch): 4 CPU threads, no CUDA, 20 joint steps / 100 micro-batches, 4.09712 joint steps/s, process-tree peak RSS 4,568,768,512 bytes, conservative bound 5,175,058,432 bytes, zero optimizer updates. The latest manual run #943 failed before the subsequent fixes; no successful manual-dispatch run exists.
 - The benchmark report includes full external-train media distributions: 900 images, 1,100 audio rows and 100 videos. Audio durations/source sample rates and video frame counts/durations/dimensions/FPS are recorded in the report.
 - Corrected real-artifact step-zero audit #970 / artifact 15437381306 passed with `LambdaLR`, warmup 200, total steps 20,000, learning rate 0.0003 and weight decay 0.1. It restored model/optimizer/scheduler and RNG, validated 20,607 asset hashes and 22 zeroed source cursors, downloaded zero media bytes and performed zero optimizer updates.
 - Step-zero audit #954 / artifact 15420906387 used `StepLR`; it is historical and superseded, not valid evidence for the actual trainer schedule.
