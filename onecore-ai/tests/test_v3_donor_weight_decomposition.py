@@ -297,7 +297,7 @@ def test_shared_conjugate_map_fits_one_map_for_three_cycles_without_final_heldou
             assert torch.isfinite(inverses[ratio][block]).all()
 
 
-def test_conjugate_map_skips_ill_conditioned_low_ridge_and_keeps_valid_high_ridge():
+def test_conjugate_map_reports_all_singular_candidates_without_fatal_pipeline_abort():
     from onecore.v3.donor_weight_decomposition import _fit_shared_conjugate_maps
     gen=torch.Generator().manual_seed(83)
     width,hidden,docs_n=8,12,3
@@ -325,11 +325,18 @@ def test_conjugate_map_skips_ill_conditioned_low_ridge_and_keeps_valid_high_ridg
         donor_inputs,one_inputs,pruned,map_fit_documents=1,selection_documents=1,
         ridge_ratios=(1e-12,1e-1),
     )
-    assert report["invalid_candidates_are_skipped_and_recorded_not_fatal"] is True
-    assert report["ridge_ratios_valid_for_all_blocks"] == [0.1]
-    assert tuple(candidates)==(0.1,) and tuple(inverses)==(0.1,)
+    assert report["status"]=="no_invertible_candidate_for_all_blocks"
+    assert report["ridge_ratios_valid_for_all_blocks"]==[]
+    assert candidates=={} and inverses=={}
     assert all(
         row["candidate_valid"] is False
         for block in report["blocks"] for row in block["ridge_candidates"]
-        if row["ridge_ratio"]==1e-12
+    )
+    assert all(
+        row["invalid_reason"] in {
+            "minimum_singular_value_below_1e-10",
+            "condition_number_above_1e10",
+            "inverse_residual_above_1e-3",
+        }
+        for block in report["blocks"] for row in block["ridge_candidates"]
     )

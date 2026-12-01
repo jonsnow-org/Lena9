@@ -959,12 +959,11 @@ def _fit_shared_conjugate_maps(
         if set(candidates_by_ratio[ratio]) == set(range(4))
         and set(inverse_maps_by_ratio[ratio]) == set(range(4))
     ]
-    if not valid_ratios:
-        raise RuntimeError("no ridge ratio produced invertible shared conjugate maps for all four OneCore blocks")
     filtered_candidates = {ratio: candidates_by_ratio[ratio] for ratio in valid_ratios}
     filtered_inverses = {ratio: inverse_maps_by_ratio[ratio] for ratio in valid_ratios}
-    return {
+    report = {
         "method": "shared_residual_coordinate_conjugacy_onecore_to_donor_C_and_donor_to_onecore_C_inverse",
+        "status": "candidates_available" if valid_ratios else "no_invertible_candidate_for_all_blocks",
         "map_fit_documents": map_fit_documents,
         "hyperparameter_selection_documents": selection_documents,
         "final_heldout_documents": count - map_fit_documents - selection_documents,
@@ -977,7 +976,8 @@ def _fit_shared_conjugate_maps(
         "final_heldout_documents_used_for_fit_or_selection": False,
         "candidate_weights_saved_or_loaded_into_onecore": False,
         "blocks": report_rows,
-    }, filtered_candidates, filtered_inverses
+    }
+    return report, filtered_candidates, filtered_inverses
 
 
 def _evaluate_conjugate_candidates(
@@ -1359,11 +1359,24 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         donor_word_inputs,onecore_word_inputs,pruned_weights,
         map_fit_documents=36,selection_documents=12,
     )
-    conjugate_transfer_report=_evaluate_conjugate_candidates(
-        docs,tokenizer_path,scratch_seed,donor_pruned_outputs,
-        conjugate_weights_by_ratio,inverse_maps_by_ratio,
-        first_document=36,selection_documents=12,
-    )
+    if conjugate_weights_by_ratio:
+        conjugate_transfer_report=_evaluate_conjugate_candidates(
+            docs,tokenizer_path,scratch_seed,donor_pruned_outputs,
+            conjugate_weights_by_ratio,inverse_maps_by_ratio,
+            first_document=36,selection_documents=12,
+        )
+    else:
+        conjugate_transfer_report={
+            "status":"not_evaluated_no_invertible_shared_map_for_all_blocks",
+            "reason":"all ridge candidates were singular or ill-conditioned in at least one tied OneCore block",
+            "candidate_weights_are_memory_only":True,
+            "mlp_transfer_gate_passed_all_blocks":False,
+            "whole_model_quality_gate_passed":False,
+            "approved_for_grafting":False,
+            "onecore_checkpoint_loaded_or_written":False,
+            "onecore_weights_updated":False,
+            "optimizer_updates":0,
+        }
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
     del conjugate_weights_by_ratio, inverse_maps_by_ratio
