@@ -5,11 +5,11 @@
   "session_id": "onecore-finalize-graft-and-telegram-20261201-05",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T17:38:47.137Z",
-  "lease_expires_at_utc": "2026-12-01T19:46:07.841Z",
+  "lease_expires_at_utc": "2026-12-01T19:46:48.012Z",
   "base_head_sha": "8703445877d97190b90a2ccff8eeb59c283ad504",
   "planned_scope": "Complete approved donor-derived MLP initialization safely: fix shared LambdaLR scheduler parity, export calibrated candidate only after held-out screens, audit and retain a real-artifact step-zero candidate checkpoint with immutable provenance. Then implement isolated Telegram routing for @Cerator00bot in Ttbik without changing its mini-app or other model routes. No more than the explicitly authorized initial five optimizer updates after all gates; do not claim readiness without real held-out evaluation.",
   "last_released_at_utc": "2026-12-01T16:36:30.972Z",
   "last_session_summary": "Qwen3 donor MLP study completed: raw direct graft rejected for excessive activation magnitude; per-block RMS calibration passed the preliminary held-out screen. Scheduler parity fix added because checkpoint audit was using StepLR while trainer uses LambdaLR. No donor weights were persisted, no checkpoint promoted, no optimizer updates.",
-  "last_verified_branch_head": "54aee4c6743f7e772ba579ebda85601a2b8de6c8",
-  "last_result": "Hardened remote corpus artifact reads with 20s connect/120s read timeouts; extraction now streams in 1 MiB chunks and emits 32 MiB/10-file progress records to the benchmark report and action log."
+  "last_verified_branch_head": "a9bd8e3298a5ac6658a15be4d2999ed32e787952",
+  "last_result": "Recorded immutable candidate/checkpoint evidence and triggered the existing zero-update V3 CPU benchmark via the tagged push path."
 }

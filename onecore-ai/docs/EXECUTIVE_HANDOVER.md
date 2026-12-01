@@ -363,3 +363,14 @@ This entry supersedes the earlier note that Verify runs #897/#898 were still in 
 - PR #12 remains open/unmerged with no submitted human review; main remains 10c4f01663bd65e30335bfe7b4ed3cdfe6584815. The historical PR diff contains paths outside onecore-ai; do not merge until that separate scope issue and human review are resolved. No main changes were made.
 - The final handover and SESSION_LOCK release state are committed atomically. No source changes remain pending from this session.
 
+
+
+## Engineering continuation — 2026-12-01 (candidate checkpoint and resource gate)
+
+- Verified canonical branch head before this note: `a9bd8e3298a5ac6658a15be4d2999ed32e787952`; main remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
+- The pinned Qwen3 MLP donor experiment produced a calibrated candidate with immutable donor lineage and per-tensor SHA-256 values. Its preliminary 48-document calibration / 48-document held-out screen improved held-out NLL by approximately 0.256% relative to scratch and kept per-block MLP RMS ratios within the configured preliminary band. This is an initialization screen only; whole-model quality certification is explicitly false.
+- Successful tagged donor run **#1066** (`46713473248`) published candidate artifact **15523858710** (62,239,986 bytes; SHA-256 `557dbf2e3c8ca92243a823530ba9be1a44f2d5ef6f880f826ad806cd50cc4484`) and retained step-zero checkpoint artifact **15522909795** (317,695,968 bytes; SHA-256 `837f76e4446bcd979663b7f448bcf23f223660267e7efdfd7d0d20ab7bac7e57`). The checkpoint audit reports global_step=0, optimizer_updates=0, parameter count unchanged at 86,152,897, and checkpoint_file_retained=true. It explicitly says approved_for_training=false and quality_certified=false.
+- The exact V3 resource benchmark is still unmeasured. The workflow supports a tagged push trigger `[run-v3-resource-benchmark]`, which runs the same zero-optimizer CPU/RSS/throughput benchmark as manual dispatch, after Verify passes. This session is using that existing fail-closed benchmark path; it does not train or update weights.
+- An authenticated OneCore inference API and Creator Hub app-config path now exist in source. Both refuse to serve/generate from global_step=0. They are not deployed and are not connected to Telegram. No Sham/Nova code or service is in scope.
+- PDF `Corrected Specification v2` is historical: repository ADR `corrected-spec-3` explicitly supersedes V2's 57,579,201 parameter / 5,144 vocabulary contract with 86,152,897 parameters / 33,048 unified vocabulary. V2-only dimensions are not being applied to the V3 checkpoint.
+- No optimizer update, model training, main merge, or Telegram integration occurred in this step. The next gate is a successful exact-head CPU resource benchmark, followed by any remaining training/data/held-out approvals.
