@@ -513,3 +513,52 @@ def test_candidate_probe_count_includes_the_disjoint_selection_split():
         "selection_documents": 12,
         "heldout_documents": 48,
     }
+
+
+def test_failed_candidate_gate_preserves_decomposition_report_without_export(monkeypatch, tmp_path):
+    from onecore.v3 import donor_weight_decomposition as module
+
+    def fake_diagnostic(documents, tokenizer_path, seed, weights, include_nll):
+        is_candidate = weights is not None
+        return {
+            "mlp_output_rms_by_block": {str(i): 1.0 for i in range(4)},
+            "mlp_outputs_finite": True,
+            "finite_logits": True,
+            "expected_hook_calls_per_block": 3,
+            "mlp_hook_calls_by_block": {str(i): 3 for i in range(4)},
+            "mean_next_token_nll": 1.95 if is_candidate else 2.0,
+            "heldout_prediction_tokens": 100,
+        }
+
+    monkeypatch.setattr(module, "_run_onecore_text_diagnostic", fake_diagnostic)
+    tensors = (
+        torch.ones(2, 2),
+        torch.ones(2, 2),
+        torch.ones(2, 2),
+    )
+    weights = {block: tensors for block in range(4)}
+    per_layer = {
+        str(block): {
+            "accepted_on_selection_split": block != 3,
+            "final_heldout_non_degradation_gate_passed": True,
+        }
+        for block in range(4)
+    }
+    output = tmp_path / "candidate.pt"
+    result = module._evaluate_calibrated_activation_graft(
+        ["fit document", "selection document", "heldout document"],
+        "unused-tokenizer.json",
+        123,
+        weights,
+        first_document=1,
+        selection_documents=1,
+        candidate_output=output,
+        calibration_metadata=per_layer,
+        method="strict-test-fixture",
+    )
+    assert result["donor_mlp_reconstruction_screen_passed"] is False
+    assert result["preliminary_graft_screen_passed"] is False
+    assert result["candidate_exported"] is False
+    assert "donor_mlp_reconstruction_screen_passed" in result["candidate_export_blocked_reasons"]
+    assert "candidate_artifact" not in result
+    assert not output.exists()

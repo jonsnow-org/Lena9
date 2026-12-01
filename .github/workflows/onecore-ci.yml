@@ -794,15 +794,20 @@ jobs:
             --candidate-output "${{ runner.temp }}/onecore-v3-donor-candidate.pt" \
             --run-id "${{ github.run_id }}"
           cat "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json" >> "$GITHUB_STEP_SUMMARY"
-          (cd "${{ runner.temp }}" && sha256sum onecore-v3-donor-candidate.pt > onecore-v3-donor-candidate.sha256)
-      - name: Upload calibrated MLP candidate and evidence
-        if: success()
+          if [ -f "${{ runner.temp }}/onecore-v3-donor-candidate.pt" ]; then
+            (cd "${{ runner.temp }}" && sha256sum onecore-v3-donor-candidate.pt > onecore-v3-donor-candidate.sha256)
+            echo "Candidate export: passed all independent reconstruction and graft screens." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Candidate export: blocked. The complete decomposition report is retained above; inspect candidate_export_blocked_reasons." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload donor decomposition evidence (candidate is optional)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: onecore-v3-donor-candidate-${{ github.run_id }}
+          name: onecore-v3-donor-decomposition-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/onecore-v3-donor-candidate.pt
             ${{ runner.temp }}/onecore-v3-donor-candidate.sha256
             ${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 90

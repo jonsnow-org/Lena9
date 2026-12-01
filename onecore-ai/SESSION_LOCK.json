@@ -5,11 +5,11 @@
   "session_id": "onecore-v3-swiglu-reconstruction-20261202-01",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T21:36:38.089Z",
-  "lease_expires_at_utc": "2026-12-01T22:51:04.687Z",
+  "lease_expires_at_utc": "2026-12-01T22:53:52.059Z",
   "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
   "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T21:27:45.029Z",
-  "last_session_summary": "Reviewed the completed e12 diagnostic artifact #15543771935. It showed local MLP reconstruction improvements for layers 3/10/17, but layer24 fell back and the exported candidate's metadata omitted the 12 selection docs; the old code also used final-heldout for accept/fallback. Candidate excluded from promotion. Strict implementation 24b953c isolates fit/selection/final-heldout and records all 96 doc counts; its tagged real-weight run #1118 is active.",
-  "last_verified_branch_head": "1f7ea0891be1312218ebad878bb04e686ee22a4f",
-  "last_result": "Diagnostic e12 candidate is excluded. Strict tagged run #1118 Actions 46753824834 passed the verify stage and is executing pinned real-weight donor decomposition. Branch head 1f7ea0891be1312218ebad878bb04e686ee22a4f. 389-test strict CI #1117 and source package #192 pass. No canonical weights or optimizer updates."
+  "last_session_summary": "Strict donor reconstruction uses fit/selection/final-heldout isolation and validates 36+12+48 provenance. A follow-up safety fix preserves full decomposition evidence and explicit blocked reasons when candidate export is blocked; workflow uploads report even without a candidate. Added integration test and launching new tagged run.",
+  "last_verified_branch_head": "7bdc0573b6edb92c89d5b7c5902282229090a829",
+  "last_result": "Added non-throwing candidate export gates that retain reports on failure, optional candidate artifact upload, and integration test. Prior strict verification #1117 passed 389 tests. Current strict donor run #1118 is still executing, but the new tagged rerun will test this report-retention fix. No canonical model weights or optimizer state modified."
 }
