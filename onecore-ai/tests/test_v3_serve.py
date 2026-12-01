@@ -58,8 +58,15 @@ def test_onecore_service_rejects_invalid_requests(payload):
 def test_creator_app_builder_generates_valid_store_config_with_model_provenance():
     from onecore.v3.app_builder import build_app_config
 
+    class FakeTokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return type("Encoding", (), {"ids": text.split()})()
+        def decode(self, ids):
+            return " ".join(ids)
+
     class CreatorRuntime(FakeRuntime):
         config = type("Config", (), {"max_sequence_length": 512})()
+        tokenizer = FakeTokenizer()
         def generate_text(self, prompt, **kwargs):
             self.calls.append((prompt, kwargs))
             return '{"title":"متجر ريحان","tagline":"منتجات طبيعية","items":[{"title":"عود","price":"30$"}]}'
@@ -70,6 +77,8 @@ def test_creator_app_builder_generates_valid_store_config_with_model_provenance(
     assert result["config"]["title"] == "متجر ريحان"
     assert result["config"]["items"][0]["price"] == "30$"
     assert result["quality_certified"] is False
+    assert result["description_truncated"] is False
+    assert runtime.calls[0][1]["max_new_tokens"] == 256
 
 
 def test_creator_app_builder_refuses_untrained_runtime():
@@ -107,3 +116,30 @@ def test_creator_app_builder_rejects_unsafe_or_invalid_model_json(template,paylo
     from onecore.v3.app_builder import AppBuilderOutputError
     with pytest.raises(AppBuilderOutputError):
         validate_app_builder_output(payload, template=template)
+
+
+
+def test_creator_app_builder_reserves_output_tokens_inside_context_window():
+    from onecore.v3.app_builder import build_app_config
+
+    class FakeTokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return type("Encoding", (), {"ids": list(text)})()
+        def decode(self, ids):
+            return "".join(ids)
+
+    class LongDescriptionRuntime(FakeRuntime):
+        config = type("Config", (), {"max_sequence_length": 512})()
+        tokenizer = FakeTokenizer()
+        def generate_text(self, prompt, **kwargs):
+            self.calls.append((prompt, kwargs))
+            assert len(self.tokenizer.encode(prompt, add_special_tokens=False).ids) + 1 + kwargs["max_new_tokens"] <= 512
+            return '{"title":"Long app","items":[{"title":"Item"}]}'
+
+    runtime = LongDescriptionRuntime()
+    result = build_app_config(runtime, {
+        "template": "store",
+        "description": "تفاصيل طويلة " * 100,
+    })
+    assert result["model"] == "onecore-v3"
+    assert result["description_truncated"] is True

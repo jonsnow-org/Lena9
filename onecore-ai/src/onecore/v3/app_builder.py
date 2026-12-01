@@ -10,7 +10,7 @@ from .inference import OneCoreV3Inference
 APP_TEMPLATES = frozenset({"store", "booking", "menu", "portfolio", "links", "quiz"})
 MAX_DESCRIPTION_CHARS = 1500
 MAX_ITEMS = 30
-MAX_APP_OUTPUT_TOKENS = 512
+MAX_APP_OUTPUT_TOKENS = 256
 
 
 class AppBuilderOutputError(ValueError):
@@ -127,13 +127,33 @@ def build_app_config(runtime: OneCoreV3Inference, value: Any) -> dict[str, Any]:
         "No extra keys. Keep Arabic text natural, concise and suitable for a Telegram Mini App. "
         f"Selected template: {template}."
     )
-    prompt = f"{system}\n\nUser app description:\n{request['description']}\n\nJSON:"
+    prefix = f"{system}\n\nUser app description:\n"
+    suffix = "\n\nJSON:"
+    context_limit = int(runtime.config.max_sequence_length)
+    fixed_tokens = len(runtime.tokenizer.encode(prefix + suffix, add_special_tokens=False).ids) + 1
+    available_description_tokens = context_limit - fixed_tokens - MAX_APP_OUTPUT_TOKENS
+    if available_description_tokens < 8:
+        raise RuntimeError("OneCore context is too small for the Creator Hub JSON task")
+    full_description_ids = runtime.tokenizer.encode(
+        request["description"], add_special_tokens=False
+    ).ids
+    description_ids = full_description_ids[:available_description_tokens]
+    description_text = runtime.tokenizer.decode(description_ids)
+    prompt = f"{prefix}{description_text}{suffix}"
+    prompt_tokens = len(runtime.tokenizer.encode(prompt, add_special_tokens=False).ids) + 1
+    while prompt_tokens + MAX_APP_OUTPUT_TOKENS > context_limit and description_ids:
+        description_ids = description_ids[:-8]
+        description_text = runtime.tokenizer.decode(description_ids)
+        prompt = f"{prefix}{description_text}{suffix}"
+        prompt_tokens = len(runtime.tokenizer.encode(prompt, add_special_tokens=False).ids) + 1
+    if prompt_tokens + MAX_APP_OUTPUT_TOKENS > context_limit:
+        raise RuntimeError("could not fit Creator Hub instructions and output reserve in OneCore context")
     generated = runtime.generate_text(
         prompt,
         max_new_tokens=MAX_APP_OUTPUT_TOKENS,
         temperature=0.0,
         top_k=1,
-        max_context_tokens=runtime.config.max_sequence_length,
+        max_context_tokens=context_limit,
     )
     parsed = _parse_model_json(generated)
     config = validate_app_builder_output(parsed, template=template)
@@ -144,4 +164,5 @@ def build_app_config(runtime: OneCoreV3Inference, value: Any) -> dict[str, Any]:
         "checkpoint_sha256": runtime.checkpoint_sha256,
         "global_step": runtime.global_step,
         "quality_certified": False,
+        "description_truncated": len(description_ids) < len(full_description_ids),
     }
