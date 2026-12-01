@@ -178,6 +178,8 @@ def test_candidate_artifact_round_trip_verifies_file_and_tensor_hashes(tmp_path)
     heldout = {"documents": 2, "used_for_scale_fit": False}
     evaluation = {
         "preliminary_graft_screen_passed": True,
+        "finite_and_bounded_activation_screen_passed": True,
+        "five_percent_nll_non_degradation_screen_passed": True,
         "whole_model_quality_gate_passed": False,
     }
     output = tmp_path / "candidate.pt"
@@ -187,9 +189,9 @@ def test_candidate_artifact_round_trip_verifies_file_and_tensor_hashes(tmp_path)
         config=config,
         tokenizer_sha256="a" * 64,
         donor_repo_id="Qwen/Qwen3-0.6B-Base",
-        donor_revision="b" * 40,
-        donor_weight_sha256="c" * 64,
-        donor_layers=(3, 10),
+        donor_revision="da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+        donor_weight_sha256="cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+        donor_layers=(3, 10, 17, 24),
         probe_repo_id="HuggingFaceFW/fineweb-2",
         probe_config="arb_Arab",
         probe_split="train",
@@ -208,7 +210,7 @@ def test_candidate_artifact_round_trip_verifies_file_and_tensor_hashes(tmp_path)
         expected_tokenizer_sha256="a" * 64,
     )
     assert metadata["approved_for_training"] is False
-    assert metadata["donor"]["revision"] == "b" * 40
+    assert metadata["donor"]["revision"] == "da87bfb608c14b7cf20ba1ce41287e8de496c0cd"
     assert torch.equal(loaded[1][2], weights[1][2])
 
     with pytest.raises(ValueError, match="SHA-256"):
@@ -239,9 +241,9 @@ def test_candidate_artifact_rejects_heldout_calibration_leakage(tmp_path):
             config=FixtureConfig(),
             tokenizer_sha256="a" * 64,
             donor_repo_id="Qwen/Qwen3-0.6B-Base",
-            donor_revision="b" * 40,
-            donor_weight_sha256="c" * 64,
-            donor_layers=(3,),
+            donor_revision="da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+            donor_weight_sha256="cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+            donor_layers=(3, 10, 17, 24),
             probe_repo_id="HuggingFaceFW/fineweb-2",
             probe_config="arb_Arab",
             probe_split="train",
@@ -253,5 +255,7 @@ def test_candidate_artifact_rejects_heldout_calibration_leakage(tmp_path):
                          "per_block": {"0": {"down_projection_scale": 0.1}}},
             heldout={"documents": 1, "used_for_scale_fit": False},
             evaluation={"preliminary_graft_screen_passed": True,
+                        "finite_and_bounded_activation_screen_passed": True,
+                        "five_percent_nll_non_degradation_screen_passed": True,
                         "whole_model_quality_gate_passed": False},
         )
