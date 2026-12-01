@@ -131,14 +131,17 @@ def _report():
         "architecture_version": "onecore-v3-corrected-spec-3", "checkpoint_bytes": 1000,
         "checkpoint_file_retained": False, "checkpoint_sha256": "c" * 64,
         "config_sha256": checkpoint_evidence.V3Config().fingerprint,
-        "conversion_report_sha256": "d" * 64, "corpus_artifact_id": checkpoint_evidence.EXPECTED_CORPUS_ARTIFACT_ID,
+        "conversion_report_sha256": checkpoint_evidence.EXPECTED_CONVERSION_REPORT_SHA256,
+        "corpus_artifact_id": checkpoint_evidence.EXPECTED_CORPUS_ARTIFACT_ID,
         "accepted_external_records": checkpoint_evidence.EXPECTED_EXTERNAL_RECORDS,
         "family_cursors": {family: {"last_record_id": None, "last_source_cursor_id": None, "rows_consumed": 0}
             for family in ("text", "tool", "image", "audio", "video")},
         "global_step": 0, "limitations": [], "loader_cursor_round_trip": True,
-        "manifest_files": {split: {"bytes": 1000, "records": count, "sha256": "e" * 64}
+        "manifest_files": {split: {"bytes": 1000, "records": count,
+            "sha256": checkpoint_evidence.EXPECTED_SPLIT_SHA256[split]}
             for split, count in checkpoint_evidence.EXPECTED_COVERAGE.items()},
-        "manifest_sha256": "f" * 64, "media_assets_downloaded": 0,
+        "manifest_sha256": checkpoint_evidence.EXPECTED_MANIFEST_BUNDLE_SHA256,
+        "media_assets_downloaded": 0,
         "model_optimizer_scheduler_restored": True, "optimizer_state_entries": 0,
         "optimizer_updates": 0, "parent_lineage": {"parent_checkpoint_sha256": None, "run_id": "123456", "session": 1},
         "python_numpy_torch_rng_restored": True, "quality_certified": False, "scheduler_type": "LambdaLR",
@@ -166,6 +169,24 @@ def test_checkpoint_audit_report_rejects_wrong_step_zero_evidence(field, value, 
     report = _report()
     report[field] = value
     with pytest.raises(ValueError, match=message):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+@pytest.mark.parametrize(("field","value","message"), [
+    ("manifest_sha256", "0" * 64, "manifest bundle SHA-256"),
+    ("conversion_report_sha256", "0" * 64, "conversion report SHA-256"),
+])
+def test_checkpoint_audit_report_rejects_unpinned_corpus_hashes(field, value, message):
+    report = _report()
+    report[field] = value
+    with pytest.raises(ValueError, match=message):
+        checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
+
+
+def test_checkpoint_audit_report_rejects_unpinned_split_manifest_hash():
+    report = _report()
+    report["manifest_files"]["validation"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="validation manifest SHA-256"):
         checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
 
 

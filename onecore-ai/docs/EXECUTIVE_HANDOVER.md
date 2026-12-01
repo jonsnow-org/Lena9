@@ -408,3 +408,5 @@ This entry supersedes the earlier note that Verify runs #897/#898 were still in 
 - CI on checkpoint-evidence wiring caught one test assertion mismatch (the validator correctly rejected a changed tokenizer hash, but the test expected a different error substring). The error message now names `tokenizer_sha256`; no product code or model weights were affected.
 - Tightened the checkpoint gate to pin the exact manifest bundle, train/validation/test manifest hashes, conversion report hash and 22 source cursors.
 - The training workflow now verifies the resource report's own run binding (run ID, repository, branch, SHA and explicit push tag), then cross-binds resource and checkpoint reports to the same config, corpus manifest bundle, train split, conversion report, tokenizer and architecture. It still has `&& false`.
+
+- Added test fixtures for the exact pinned manifest bundle, split hashes and conversion report digest; added explicit rejection tests for changed corpus hashes.
