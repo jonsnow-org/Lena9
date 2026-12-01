@@ -5,6 +5,7 @@ import pytest
 from onecore.v3 import SafeToolRuntime as PublicSafeToolRuntime
 from onecore.v3.tool_runtime import (
     SafeToolRuntime,
+    TOOL_CALL_INSTRUCTIONS,
     ToolRuntimeDisabledError,
     ToolRuntimeError,
 )
@@ -95,3 +96,12 @@ def test_payload_size_and_type_are_bounded():
         _runtime().execute(" " * 4097)
     with pytest.raises(TypeError, match="JSON string"):
         _runtime().execute({"name": "calculator"})
+
+
+def test_tool_generation_instructions_match_the_allowlisted_unit_catalog():
+    assert "Allowed tools: calculator and unit_convert." in TOOL_CALL_INSTRUCTIONS
+    assert "length: m, km, cm, mm, mi, ft, in" in TOOL_CALL_INSTRUCTIONS
+    assert "mass: kg, g, mg, lb" in TOOL_CALL_INSTRUCTIONS
+    assert "time: s, min, h, day" in TOOL_CALL_INSTRUCTIONS
+    assert "Source and target units must be in the same dimension." in TOOL_CALL_INSTRUCTIONS
+    assert "an exponent must be an integer in [-12, 12]" in TOOL_CALL_INSTRUCTIONS

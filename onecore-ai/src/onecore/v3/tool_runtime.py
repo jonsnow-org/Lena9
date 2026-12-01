@@ -20,9 +20,6 @@ MAX_AST_NODES = 64
 MAX_AST_DEPTH = 16
 MAX_ABSOLUTE_VALUE = Decimal("1000000000000")
 
-TOOL_CALL_INSTRUCTIONS = """Return JSON only with exactly name and arguments.
-Allowed: name=calculator, arguments={expression:string}; or name=unit_convert,
-arguments={value:number,from_unit:string,to_unit:string}. No extra keys."""
 
 
 class ToolRuntimeError(ValueError):
@@ -149,6 +146,29 @@ _UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
     "h": ("time", Decimal("3600")),
     "day": ("time", Decimal("86400")),
 }
+
+
+def _build_tool_call_instructions() -> str:
+    grouped: dict[str, list[str]] = {}
+    for unit, (dimension, _factor) in _UNIT_FACTORS.items():
+        grouped.setdefault(dimension, []).append(unit)
+    catalog = "; ".join(
+        f"{dimension}: {', '.join(units)}" for dimension, units in grouped.items()
+    )
+    return (
+        "Return one JSON object only with exactly the keys name and arguments. "
+        "Allowed tools: calculator and unit_convert. "
+        "calculator arguments must be {expression:string}; expression supports numeric "
+        "literals, parentheses and only +, -, *, /, //, %, **; no names or function calls; "
+        "an exponent must be an integer in [-12, 12]. "
+        "unit_convert arguments must be {value:number,from_unit:string,to_unit:string}. "
+        f"Supported unit catalog by dimension: {catalog}. "
+        "Source and target units must be in the same dimension. "
+        "Do not add keys, comments or Markdown."
+    )
+
+
+TOOL_CALL_INSTRUCTIONS = _build_tool_call_instructions()
 
 
 def _unit_convert(arguments: dict[str, Any]) -> dict[str, Any]:
