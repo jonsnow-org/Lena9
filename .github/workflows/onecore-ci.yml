@@ -607,3 +607,54 @@ jobs:
           path: ${{ runner.temp }}/onecore-v3-resource-benchmark.json
           if-no-files-found: ignore
           retention-days: 30
+
+
+  v3-donor-weight-decomposition:
+    name: Decompose pinned donor SwiGLU weights against real Arabic train probes
+    needs: verify
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout canonical OneCore V3
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install CPU-only PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install bounded decomposition dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "onecore-ai[dev,corpus-restore]" transformers==4.51.0 accelerate==1.12.0 safetensors
+      - name: Download immutable adopted OneCore V3 tokenizer
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-tokenizer-32000-adopted-45336933362
+          run-id: 46135570153
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-tokenizer
+      - name: Run read-only real-weight SVD and activation-pruning study
+        env:
+          PYTHONPATH: onecore-ai/src
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          python -m onecore.v3.donor_weight_decomposition \
+            --v3-tokenizer "${{ runner.temp }}/onecore-v3-tokenizer/onecore-tokenizer-text32000-adopted-20261128.json" \
+            --v3-tokenizer-sha256 569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76 \
+            --output "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json"
+          cat "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload metrics-only decomposition evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onecore-v3-donor-weight-decomposition-${{ github.run_id }}
+          path: ${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json
+          if-no-files-found: ignore
+          retention-days: 90

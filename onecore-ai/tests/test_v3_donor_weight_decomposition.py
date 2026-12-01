@@ -1,0 +1,52 @@
+from __future__ import annotations
+import pytest
+import torch
+from onecore.v3.donor_weight_decomposition import activation_scores, joint_gate_up_svd, metrics, select_neurons, swiglu, weight_scores
+
+def test_joint_gate_up_svd_full_rank_reconstructs_inputs():
+    g=torch.randn(24,8,generator=torch.Generator().manual_seed(11))
+    u=torch.randn(24,8,generator=torch.Generator().manual_seed(12))
+    gr,ur,m=joint_gate_up_svd(g,u,8)
+    assert torch.allclose(gr,g,atol=2e-5,rtol=2e-5)
+    assert torch.allclose(ur,u,atol=2e-5,rtol=2e-5)
+    assert m["retained_spectral_energy"] == pytest.approx(1.0,abs=1e-6)
+
+def test_lower_rank_has_more_error_than_full_rank():
+    g=torch.randn(32,12,generator=torch.Generator().manual_seed(13))
+    u=torch.randn(32,12,generator=torch.Generator().manual_seed(14))
+    _,_,low=joint_gate_up_svd(g,u,4); _,_,full=joint_gate_up_svd(g,u,12)
+    assert full["relative_stacked_weight_error"] <= low["relative_stacked_weight_error"]+1e-7
+    assert full["retained_spectral_energy"] >= low["retained_spectral_energy"]
+
+def test_activation_and_weight_scores_select_deterministic_target_width():
+    gen=torch.Generator().manual_seed(17)
+    g=torch.randn(48,16,generator=gen); u=torch.randn(48,16,generator=gen)
+    d=torch.randn(16,48,generator=gen); x=torch.randn(64,16,generator=gen)
+    ws=weight_scores(g,u,d); ac=activation_scores(g,u,d,x)
+    keep=select_neurons(ac,31)
+    assert ws.shape==ac.shape==(48,) and torch.isfinite(ws).all() and torch.isfinite(ac).all()
+    assert keep.shape==(31,) and keep.unique().numel()==31
+    assert torch.equal(keep,select_neurons(ac,31))
+
+def test_coupled_pruning_preserves_tensor_contract():
+    gen=torch.Generator().manual_seed(19)
+    g=torch.randn(32,10,generator=gen); u=torch.randn(32,10,generator=gen); d=torch.randn(10,32,generator=gen)
+    keep=select_neurons(weight_scores(g,u,d),17); x=torch.randn(9,10,generator=gen)
+    y=swiglu(x,g[keep],u[keep],d[:,keep])
+    assert y.shape==(9,10) and torch.isfinite(y).all()
+
+def test_metrics_are_finite_and_identical_input_is_exact():
+    x=torch.randn(5,8,generator=torch.Generator().manual_seed(23))
+    same=metrics(x,x.clone())
+    assert same["relative_output_error"]==pytest.approx(0.0,abs=1e-7)
+    assert same["cosine_similarity"]==pytest.approx(1.0,abs=1e-6)
+    assert all(torch.isfinite(torch.tensor(v)) for v in metrics(x,torch.zeros_like(x)).values())
+
+@pytest.mark.parametrize("rank",[0,9,True])
+def test_invalid_svd_rank_is_rejected(rank):
+    g=torch.randn(12,8); u=torch.randn(12,8)
+    with pytest.raises(ValueError): joint_gate_up_svd(g,u,rank)
+
+def test_activation_score_checks_input_width():
+    g=torch.randn(12,8); u=torch.randn(12,8); d=torch.randn(8,12)
+    with pytest.raises(ValueError,match="calibration inputs"): activation_scores(g,u,d,torch.randn(4,7))
