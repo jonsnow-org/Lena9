@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-v3-safety-hardening-20261201-02",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T09:41:14.363Z",
-  "lease_expires_at_utc": "2026-12-01T10:36:14.363Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "0cb29a3867e660a14a693b6a6a2658b759558114",
   "planned_scope": "Review and harden only the canonical V3 inference safe-tool runtime and associated tests if a concrete reproducible gap is found. No training, optimizer updates, checkpoint, tokenizer, corpus or workflow guard changes. Update handover and release lease.",
-  "last_released_at_utc": "2026-12-01T07:28:00Z",
-  "last_session_summary": "Verified CPU benchmark #948 and corrected-spec-3 real-artifact step-zero checkpoint audit #970; latest Verify #992/#993 passed.",
-  "last_verified_branch_head": "0cb29a3867e660a14a693b6a6a2658b759558114",
-  "last_result": "Scoped session started for V3 safe inference review; no model training."
+  "last_released_at_utc": "2026-12-01T09:48:03.321Z",
+  "last_session_summary": "Aligned the V3 tool-generation prompt with the actual unit allowlist; corrected context-window regression; Push Verify #998 and PR Verify #999 each passed 265 tests. No training or model-state changes. Updated handover and released lease.",
+  "last_verified_branch_head": "32c4c8681cf06df90c64fecc553404a4045f97c5",
+  "last_result": "success"
 }

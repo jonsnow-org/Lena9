@@ -1,3 +1,39 @@
+# Latest engineering session — 2026-12-01 09:48 UTC (safe-tool schema alignment and scheduled-task maintenance)
+
+## Entry, coordination and scope
+- Canonical repository/branch: `jonsnow-org/Lena9`, `research/onecore-v3-implementation`.
+- Entry HEAD: `0cb29a3867e660a14a693b6a6a2658b759558114`. Shared lease acquired by compare-and-swap commit `3896acb5f13d889a855eddb19ad28289a9c72c8f`; scope was limited to the existing V3 safe inference tool runtime and its tests.
+- No other branch, model, trainer, workflow, dataset, tokenizer, checkpoint or training guard was created or changed.
+
+## Engineering change
+- Commit `7fe2714216404db85ee3b261cf1fda12ddf39c11` exposed that the instructions sent to the model only named the unit-conversion tool but did not enumerate the real built-in allowlist. A generated tool call could therefore request an unsupported or dimension-incompatible unit and be rejected at execution.
+- The first prompt expansion was too long for the canonical 512-token context and caused one regression test to fail in Push Verify #996 / run `46619252244` and PR Verify #997 / run `46619261101`: 1 failed, 264 passed. The failure was specifically an early context-window rejection in `test_v3_inference_rejects_tool_output_without_tool_terminator_or_with_non_text_tokens`; no inference output was executed and no model state changed.
+- Corrective commit `32c4c8681cf06df90c64fecc553404a4045f97c5` reduced the instruction string to a bounded 210-character schema while deriving its unit catalog from the actual `_UNIT_FACTORS` mapping. It now states the calculator expression restrictions, exponent bound, exact unit list by dimension, same-dimension requirement and no-extra-keys rule.
+- Updated `onecore-ai/tests/test_v3_tool_runtime.py` to assert the described calculator/unit-converter schema and the generated catalog for length, mass and time, and to cap the prompt at fewer than 300 characters. Only `onecore-ai/src/onecore/v3/tool_runtime.py` and `onecore-ai/tests/test_v3_tool_runtime.py` changed in the implementation.
+
+## Final verification on code HEAD `32c4c8681cf06df90c64fecc553404a4045f97c5`
+- Push Verify #998 / run `46619726507`: success. Complete suite **265 passed in 16.48s**; compile, corrected-spec-3 architecture/FLOPs, one-model/fail-closed guard, and FineWeb-2 streaming/exact cursor-resume smoke all passed.
+- PR Verify #999 / run `46619736612`: success. Complete suite **265 passed in 15.56s**; the same required code/architecture/guard/cursor checks passed.
+- Source-only package #132 / run `46619726503`: succeeded. This packages source only, not model weights or a trained checkpoint.
+- In #998 and #999 the CPU benchmark, step-zero checkpoint audit, corpus restore and held-out evaluation jobs were skipped, not passed. Reuse the already verified CPU benchmark #948 / artifact `15412697164` and corrected-spec-3 step-zero audit #970 / artifact `15437381306`; do not repeat them without evidence of changed inputs or corrupted/expired artifacts.
+- The first failed attempt (#996/#997) is retained in history and superseded by the corrected, passing #998/#999. Do not rerun the failed SHA `7fe2714...`.
+
+## Training, checkpoint and governance
+- No optimizer update, training run, checkpoint promotion, donor-weight import, distillation, tokenizer refit, corpus restore or held-out quality evaluation occurred.
+- Keep `.github/workflows/onecore-v3-training.yml` fail-closed with `&& false`. The model remains untrained and quality is not certified.
+- PR #12 remains open/unmerged, head `32c4c8681cf06df90c64fecc553404a4045f97c5`, target `main`; its pre-existing comparison still contains paths outside `onecore-ai/` and it has no human review. Do not merge to `main`. `main` remains `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
+
+## Scheduled-task maintenance (application-level; not a repository scheduler)
+- The former OneCore daily automation was disabled and the older completed one-shot automation had no successor. A single enabled one-time OneCore automation was created with its first scheduled occurrence at **2026-12-01 13:38:26 Europe/Istanbul**. Its instructions require each invocation to verify the automation list and create exactly one one-hour successor before repository work, without duplicates.
+- The first manually requested invocation verified the existing next occurrence and did not create a duplicate. The hourly self-rescheduling chain is **not yet proven**: only the first future occurrence is confirmed. Verify that it creates a successor after its first scheduled execution; do not claim sustained hourly operation until that successor appears in the task list.
+- Native hourly RRULE is not supported by the application's scheduler. The one-time successor chain is the only attempted mechanism.
+
+## Lease release and continuation
+- This commit records the complete session and releases the shared writer lease atomically. Verified code HEAD before this documentation-only release: `32c4c8681cf06df90c64fecc553404a4045f97c5`.
+- Next engineering direction: continue the V3 roadmap from the current handover without repeating the safe-tool fix or successful gates. Keep source-rights/commercial eligibility unresolved as recorded; do not create a new rights registry or side system without owner direction. No training until the explicit owner authorization and fail-closed gates remain satisfied.
+
+---
+
 # Live reconciliation — 2026-12-01 (CPU/checkpoint evidence and safe-tool CI)
 
 ## Entry, scope and current branch
