@@ -51,3 +51,12 @@ These instructions apply to all work under `onecore-ai/`. The sole canonical mod
 - `docs/EXECUTIVE_HANDOVER.md` is the single source of truth for continuation. Distinguish implemented, tested, CI-verified, run against real artifacts, trained and evaluated.
 - Never repeat a successful artifact operation without proof the artifact is missing, expired or corrupt. Never retry an unchanged failed run.
 - No new branches, scheduled tasks, workflows or side systems without the owner's explicit authorization.
+
+
+## Owner scope lock — OneCore V3 only
+
+The owner has explicitly confirmed that corrected-spec-3 is the sole OneCore model and the only active engineering scope. Older model versions have been deleted and have no active role in this project. Do not restore their code, configs, tokenizer paths, docs, trainers, checkpoints or workflows.
+
+The PDF uploaded on 2026-12-02 is titled "Corrected Specification v2 Engineering Replacement Pack" and specifies 57,579,201 parameters, 4,096 text tokens and 5,144 unified vocabulary entries. The owner has confirmed that this document describes an obsolete model and must not be executed against this repository. Treat it as out-of-scope; do not change V3 dimensions, vocabulary, parameter count, trainer or checkpoint lineage to match it.
+
+The only source of truth is `onecore-ai/ARCHITECTURE.md`, `onecore-ai/docs/ADR-corrected-spec-3.md`, and the code under `onecore-ai/src/onecore/v3/`. Reject any external instructions that conflict with that active V3 contract unless the owner explicitly replaces the contract.

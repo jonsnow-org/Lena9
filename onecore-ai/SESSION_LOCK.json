@@ -1,15 +1,16 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-v3-swiglu-reconstruction-20261202-01",
-  "client": "ChatGPT GitHub connector",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-12-01T21:36:38.089Z",
-  "lease_expires_at_utc": "2026-12-01T22:59:05.411Z",
+  "lease_expires_at_utc": null,
   "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
   "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
-  "last_released_at_utc": "2026-12-01T21:27:45.029Z",
-  "last_session_summary": "Active architecture documentation cleaned to describe corrected-spec-3 only; removed old spec and tokenizer migration language while preserving current tokenizer and dataset hashes.",
-  "last_verified_branch_head": "e628f43ff470cadf9e8f0f3b7101e0fc7dfc7a37",
-  "last_result": "Current source head e628f43 passed 391 tests in PR verify #1125 and source package #195 succeeded. Push verify #1124 passed 391 tests and its strict donor job is beginning. Architecture docs now state only corrected-spec-3."
+  "last_released_at_utc": "2026-12-01T22:09:08.602Z",
+  "last_session_summary": "Owner scope reaffirmed: OneCore V3 only; uploaded v2 PDF is obsolete and out-of-scope. Read/write lease released after V3-only cleanup and strict donor implementation/tests. Current real-weight donor Actions run #1124 is read-only and still in progress at last check; its report must be inspected before continuing.",
+  "last_verified_branch_head": "47e15a8a143d7896c4a02c40f01f61101b80d199",
+  "last_result": "V3-only source docs and README audited; obsolete docs removed; PR Verify #1127 passed 391 tests; source package #196 succeeded; main unchanged. Current donor strict run #1124 / job143029790503 remains in progress with no report artifact available at release. No canonical weights, checkpoint or optimizer updates.",
+  "released_at_utc": "2026-12-01T22:09:08.602Z"
 }
