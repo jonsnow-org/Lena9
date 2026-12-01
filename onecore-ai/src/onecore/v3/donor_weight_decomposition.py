@@ -1212,6 +1212,220 @@ def _evaluate_conjugate_candidates(
         "decision": "MLP transfer gate is a necessary stage only; full OneCore held-out evaluation and owner promotion decision remain required before any weight import",
     }
 
+
+def _sample_rows_evenly(values: torch.Tensor, limit: int) -> torch.Tensor:
+    if values.ndim != 2 or limit < 1:
+        raise ValueError("row sampling requires a matrix and a positive limit")
+    if values.shape[0] <= limit:
+        return values
+    indices = torch.linspace(0, values.shape[0] - 1, steps=limit).round().long().unique()
+    return values.index_select(0, indices)
+
+
+def _solve_regularized_neuron_scales(
+    gram: torch.Tensor,
+    rhs: torch.Tensor,
+    ridge: torch.Tensor,
+    *,
+    max_iterations: int,
+    tolerance: float,
+) -> tuple[torch.Tensor, int, float]:
+    """Solve (G + ridge I) alpha = rhs + ridge 1 by diagonally preconditioned CG."""
+    if gram.ndim != 2 or gram.shape[0] != gram.shape[1] or rhs.shape != (gram.shape[0],):
+        raise ValueError("neuron-scale normal equations have incompatible shapes")
+    if not torch.isfinite(gram).all() or not torch.isfinite(rhs).all():
+        raise ValueError("neuron-scale normal equations must be finite")
+    if not torch.isfinite(ridge) or float(ridge) <= 0:
+        raise ValueError("neuron-scale ridge must be finite and positive")
+    diagonal = gram.diagonal() + ridge
+    if not torch.isfinite(diagonal).all() or torch.any(diagonal <= 0):
+        raise ValueError("neuron-scale normal equations have an invalid diagonal")
+
+    def matvec(vector: torch.Tensor) -> torch.Tensor:
+        return gram @ vector + ridge * vector
+
+    regularized_rhs = rhs + ridge
+    solution = torch.ones_like(rhs)
+    residual = regularized_rhs - matvec(solution)
+    preconditioned = residual / diagonal
+    direction = preconditioned.clone()
+    residual_inner = torch.dot(residual, preconditioned)
+    rhs_norm = torch.linalg.vector_norm(regularized_rhs).clamp_min(1e-20)
+    iterations = 0
+    for iteration in range(1, max_iterations + 1):
+        projected = matvec(direction)
+        denominator = torch.dot(direction, projected)
+        if not torch.isfinite(denominator) or float(denominator) <= 1e-30:
+            break
+        step = residual_inner / denominator
+        solution = solution + step * direction
+        residual = residual - step * projected
+        iterations = iteration
+        if torch.linalg.vector_norm(residual) <= tolerance * rhs_norm:
+            break
+        next_preconditioned = residual / diagonal
+        next_inner = torch.dot(residual, next_preconditioned)
+        if not torch.isfinite(next_inner) or float(residual_inner) <= 0:
+            break
+        direction = next_preconditioned + (next_inner / residual_inner) * direction
+        residual_inner = next_inner
+
+    relative_residual = float(torch.linalg.vector_norm(residual) / rhs_norm)
+    return solution, iterations, relative_residual
+
+
+def fit_pruned_down_projection(
+    gate: torch.Tensor,
+    up: torch.Tensor,
+    down: torch.Tensor,
+    fit_inputs: torch.Tensor,
+    selection_inputs: torch.Tensor,
+    heldout_inputs: torch.Tensor,
+    *,
+    target_hidden: int = TARGET_HIDDEN,
+    ridge_ratios: tuple[float, ...] = (1e-4, 1e-3, 1e-2),
+    max_fit_tokens: int = 512,
+    max_selection_tokens: int = 256,
+    max_iterations: int = 120,
+    tolerance: float = 1e-6,
+    max_abs_scale: float = 4.0,
+) -> tuple[dict[str, Any], tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    """Refit retained down-projection columns against donor outputs using disjoint splits."""
+    gate = gate.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    up = up.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    down = down.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    fit_inputs = fit_inputs.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    selection_inputs = selection_inputs.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    heldout_inputs = heldout_inputs.detach().to(device="cpu", dtype=torch.float32).contiguous()
+    if gate.ndim != 2 or up.shape != gate.shape or down.shape != (gate.shape[1], gate.shape[0]):
+        raise ValueError("donor SwiGLU tensors have incompatible shapes")
+    if isinstance(target_hidden, bool) or not isinstance(target_hidden, int) or not 1 <= target_hidden < gate.shape[0]:
+        raise ValueError("target hidden width must be positive and smaller than donor width")
+    if any(value.ndim != 2 or value.shape[1] != gate.shape[1] or value.shape[0] < 1
+           for value in (fit_inputs, selection_inputs, heldout_inputs)):
+        raise ValueError("fit, selection and held-out inputs must be non-empty [tokens, model_width] matrices")
+    if not all(torch.isfinite(value).all() for value in (gate, up, down, fit_inputs, selection_inputs, heldout_inputs)):
+        raise ValueError("donor weights and reconstruction inputs must be finite")
+    if not ridge_ratios or any(not math.isfinite(float(value)) or float(value) <= 0 for value in ridge_ratios):
+        raise ValueError("ridge ratios must be a non-empty sequence of finite positive values")
+    if max_iterations < 1 or not math.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("conjugate-gradient iteration and tolerance settings are invalid")
+    if not math.isfinite(max_abs_scale) or max_abs_scale <= 0:
+        raise ValueError("maximum absolute neuron scale must be finite and positive")
+
+    keep = select_neurons(activation_scores(gate, up, down, fit_inputs), target_hidden)
+    kept_gate, kept_up, kept_down = gate[keep], up[keep], down[:, keep]
+    fit_rows = _sample_rows_evenly(fit_inputs, max_fit_tokens)
+    selection_rows = _sample_rows_evenly(selection_inputs, max_selection_tokens)
+    fit_features = F.silu(F.linear(fit_rows, kept_gate)) * F.linear(fit_rows, kept_up)
+    fit_reference = swiglu(fit_rows, gate, up, down)
+    selection_features = F.silu(F.linear(selection_rows, kept_gate)) * F.linear(selection_rows, kept_up)
+    selection_reference = swiglu(selection_rows, gate, up, down)
+    baseline_selection = metrics(selection_reference, F.linear(selection_features, kept_down))
+
+    # The neuron-output Gram factorizes as G_ij=<h_i,h_j><down_i,down_j>.
+    # This avoids materializing one full token-by-output tensor per neuron.
+    feature_gram = fit_features.T @ fit_features
+    output_gram = kept_down.T @ kept_down
+    gram = (feature_gram * output_gram).to(torch.float64).contiguous()
+    cross_outputs = fit_features.T @ fit_reference
+    rhs = (kept_down.T * cross_outputs).sum(dim=1).to(torch.float64)
+    ridge_base = gram.diagonal().mean().clamp_min(1e-12)
+
+    candidates: list[dict[str, Any]] = []
+    best: dict[str, Any] | None = None
+    for raw_ratio in ridge_ratios:
+        ratio = float(raw_ratio)
+        ridge = ridge_base * ratio
+        scales, iterations, residual = _solve_regularized_neuron_scales(
+            gram, rhs, ridge, max_iterations=max_iterations, tolerance=tolerance,
+        )
+        clipped = scales.clamp(-max_abs_scale, max_abs_scale)
+        candidate_down = kept_down * clipped.to(dtype=kept_down.dtype).unsqueeze(0)
+        candidate_metrics = metrics(selection_reference, F.linear(selection_features, candidate_down))
+        row = {
+            "ridge_ratio": ratio,
+            "selection_metrics": candidate_metrics,
+            "solver_iterations": iterations,
+            "solver_relative_residual": residual,
+            "scale_min": float(clipped.min()),
+            "scale_max": float(clipped.max()),
+            "scale_mean_absolute_deviation_from_one": float((clipped - 1.0).abs().mean()),
+            "scale_clipped_count": int((clipped != scales).sum()),
+        }
+        candidates.append(row)
+        if residual <= 1e-3 and (
+            best is None
+            or candidate_metrics["relative_output_error"] < best["selection_metrics"]["relative_output_error"]
+        ):
+            best = {"row": row, "scales": clipped}
+
+    heldout_reference = swiglu(heldout_inputs, gate, up, down)
+    heldout_features = F.silu(F.linear(heldout_inputs, kept_gate)) * F.linear(heldout_inputs, kept_up)
+    baseline_heldout = metrics(heldout_reference, F.linear(heldout_features, kept_down))
+    selected_scales = torch.ones((target_hidden,), dtype=torch.float32)
+    selected_ratio: float | None = None
+    selected_selection = baseline_selection
+    selected_heldout = baseline_heldout
+    accepted = False
+    fallback_reason = "no_converged_ridge_candidate"
+    if best is not None:
+        candidate_down = kept_down * best["scales"].to(dtype=kept_down.dtype).unsqueeze(0)
+        candidate_selection = best["row"]["selection_metrics"]
+        candidate_heldout = metrics(heldout_reference, F.linear(heldout_features, candidate_down))
+        selection_improved = (
+            candidate_selection["relative_output_error"] < baseline_selection["relative_output_error"] - 1e-8
+        )
+        final_non_degradation = (
+            candidate_heldout["relative_output_error"] <= baseline_heldout["relative_output_error"] * 1.05 + 1e-8
+        )
+        if selection_improved and final_non_degradation:
+            selected_scales = best["scales"].to(dtype=torch.float32)
+            selected_ratio = float(best["row"]["ridge_ratio"])
+            selected_selection = candidate_selection
+            selected_heldout = candidate_heldout
+            accepted = True
+            fallback_reason = None
+        elif not selection_improved:
+            fallback_reason = "ridge_rescaling_did_not_improve_disjoint_selection_error"
+        else:
+            fallback_reason = "ridge_rescaling_failed_final_heldout_non_degradation_gate"
+
+    selected_down = kept_down * selected_scales.to(dtype=kept_down.dtype).unsqueeze(0)
+    report = {
+        "method": "activation_aware_pruning_with_donor_target_down_column_ridge",
+        "donor_hidden_width": int(gate.shape[0]),
+        "target_hidden_width": int(target_hidden),
+        "fit_tokens_available": int(fit_inputs.shape[0]),
+        "fit_tokens_used": int(fit_rows.shape[0]),
+        "selection_tokens_available": int(selection_inputs.shape[0]),
+        "selection_tokens_used": int(selection_rows.shape[0]),
+        "final_heldout_tokens": int(heldout_inputs.shape[0]),
+        "fit_targets": "original pinned donor SwiGLU MLP outputs only",
+        "selection_targets": "original pinned donor SwiGLU MLP outputs only",
+        "heldout_used_for_fit_or_ridge_selection": False,
+        "ridge_candidates": candidates,
+        "selected_ridge_ratio": selected_ratio,
+        "baseline_selection_metrics": baseline_selection,
+        "selected_selection_metrics": selected_selection,
+        "baseline_final_heldout_metrics": baseline_heldout,
+        "selected_final_heldout_metrics": selected_heldout,
+        "selection_improved": bool(selected_selection["relative_output_error"] < baseline_selection["relative_output_error"] - 1e-8),
+        "final_heldout_non_degradation_gate_passed": bool(
+            selected_heldout["relative_output_error"] <= baseline_heldout["relative_output_error"] * 1.05 + 1e-8
+        ),
+        "accepted": accepted,
+        "fallback_reason": fallback_reason,
+        "applied_scale_min": float(selected_scales.min()),
+        "applied_scale_max": float(selected_scales.max()),
+        "applied_scale_mean_absolute_deviation_from_one": float((selected_scales - 1.0).abs().mean()),
+        "selected_neuron_indices_sha256": hashlib.sha256(keep.contiguous().numpy().tobytes()).hexdigest(),
+        "weights_persisted": False,
+        "optimizer_updates": 0,
+    }
+    return report, (kept_gate.contiguous(), kept_up.contiguous(), selected_down.contiguous())
+
+
 def _study_layer(layer: int, gate: torch.Tensor, up: torch.Tensor, down: torch.Tensor,
                  calibration: torch.Tensor, heldout: torch.Tensor) -> dict[str, Any]:
     gate, up, down = gate.float(), up.float(), down.float()
@@ -1458,16 +1672,20 @@ def _evaluate_calibrated_activation_graft(
     activation_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
     *,
     first_document: int,
+    selection_documents: int = 0,
     candidate_output: str | Path | None = None,
     run_id: str = "",
     probe_revision: str = "",
     probe_document_set_sha256: str = "",
+    calibration_metadata: dict[str, Any] | None = None,
+    method: str = "activation_pruned_donor_swiglu_with_per_block_down_projection_rms_calibration",
 ) -> dict[str, Any]:
-    """Calibrate donor MLP output magnitude on TRAIN calibration docs; test on held-out TRAIN docs."""
-    if first_document < 1 or first_document >= len(documents):
-        raise ValueError("calibration/held-out document split is invalid")
+    """Fit output RMS on calibration TRAIN docs and keep selection/final heldout disjoint."""
+    if first_document < 1 or selection_documents < 0 or first_document + selection_documents >= len(documents):
+        raise ValueError("calibration/selection/held-out document split is invalid")
     calibration_documents = documents[:first_document]
-    heldout_documents = documents[first_document:]
+    selection_rows = documents[first_document:first_document + selection_documents]
+    heldout_documents = documents[first_document + selection_documents:]
 
     baseline_calibration = _run_onecore_text_diagnostic(
         calibration_documents, tokenizer_path, seed, None, include_nll=False
@@ -1496,6 +1714,22 @@ def _evaluate_calibrated_activation_graft(
     heldout_scratch = _run_onecore_text_diagnostic(
         heldout_documents, tokenizer_path, seed, None, include_nll=True
     )
+    selection_diagnostics = None
+    if selection_rows:
+        selection_scratch = _run_onecore_text_diagnostic(
+            selection_rows, tokenizer_path, seed, None, include_nll=True
+        )
+        selection_calibrated = _run_onecore_text_diagnostic(
+            selection_rows, tokenizer_path, seed, scaled_weights, include_nll=True
+        )
+        selection_diagnostics = {
+            "documents": len(selection_rows),
+            "scratch_mean_next_token_nll": selection_scratch["mean_next_token_nll"],
+            "candidate_mean_next_token_nll": selection_calibrated["mean_next_token_nll"],
+            "candidate_finite_logits": selection_calibrated["finite_logits"],
+            "used_for_down_projection_ridge_selection": True,
+            "used_for_onecore_rms_scale_fit": False,
+        }
     heldout_calibrated = _run_onecore_text_diagnostic(
         heldout_documents, tokenizer_path, seed, scaled_weights, include_nll=True
     )
@@ -1518,7 +1752,7 @@ def _evaluate_calibrated_activation_graft(
         and all(0.5 <= value <= 2.0 for value in ratios.values())
     )
     result = {
-        "method": "activation_pruned_donor_swiglu_with_per_block_down_projection_rms_calibration",
+        "method": method,
         "calibration": {
             "source": PROBE_REPO,
             "config": PROBE_CONFIG,
@@ -1528,7 +1762,14 @@ def _evaluate_calibrated_activation_graft(
             "per_block": calibration_rows,
             "scratch_outputs_finite": baseline_calibration["mlp_outputs_finite"],
             "raw_donor_outputs_finite": raw_calibration["mlp_outputs_finite"],
+            **({"down_projection_reconstruction": calibration_metadata} if calibration_metadata is not None else {}),
         },
+        "selection": {
+            "documents": len(selection_rows),
+            "used_for_scale_fit": False,
+            "used_for_final_heldout_evaluation": False,
+        },
+        "selection_diagnostics": selection_diagnostics,
         "heldout": {
             "source": PROBE_REPO,
             "config": PROBE_CONFIG,
@@ -1812,15 +2053,18 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
                 if name not in keys or list(f.get_slice(name).get_shape())!=shape:
                     raise ValueError(f"unexpected donor tensor shape: {name}")
     docs, sample_sha, data_revision=_probe_documents(DOCS)
-    calibration_docs, heldout_docs=docs[:48],docs[48:]
+    calibration_docs, selection_docs, heldout_docs=docs[:36],docs[36:48],docs[48:]
     donor_tokenizer=AutoTokenizer.from_pretrained(DONOR_REPO,revision=DONOR_REVISION,use_fast=True,trust_remote_code=False)
     model=AutoModel.from_pretrained(DONOR_REPO,revision=DONOR_REVISION,torch_dtype=torch.float32,
                                     low_cpu_mem_usage=True,use_safetensors=True,trust_remote_code=False,
                                     attn_implementation="eager").to("cpu")
     cal=_capture_inputs(model,donor_tokenizer,calibration_docs)
+    selection=_capture_inputs(model,donor_tokenizer,selection_docs)
     held=_capture_inputs(model,donor_tokenizer,heldout_docs)
     rows=[]
     pruned_weights={}
+    reconstructed_weights={}
+    reconstruction_reports={}
     graft_variants={"activation_aware":{},"weight_only":{},"random":{}}
     with safe_open(str(weight_path),framework="pt",device="cpu") as f:
         for layer in LAYERS:
@@ -1829,6 +2073,12 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
             up=f.get_tensor(p+"mlp.up_proj.weight").float()
             down=f.get_tensor(p+"mlp.down_proj.weight").float()
             rows.append(_study_layer(layer,gate,up,down,cal[layer],held[layer]))
+            reconstruction_report, reconstructed = fit_pruned_down_projection(
+                gate,up,down,cal[layer],selection[layer],held[layer],
+            )
+            rows[-1]["down_projection_reconstruction"] = reconstruction_report
+            reconstruction_reports[str(layer)] = reconstruction_report
+            reconstructed_weights[LAYERS.index(layer)] = reconstructed
             activation=activation_scores(gate,up,down,cal[layer])
             weights=weight_scores(gate,up,down)
             random_generator=torch.Generator().manual_seed(20261201 + layer)
@@ -1842,7 +2092,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
                     gate[keep].contiguous(),up[keep].contiguous(),down[:,keep].contiguous()
                 )
             pruned_weights[layer]=graft_variants["activation_aware"][LAYERS.index(layer)]
-    del cal, held
+    del cal, selection, held
     import gc
     gc.collect()
     donor_word_inputs, donor_word_outputs, donor_pruned_outputs = _capture_donor_word_inputs(
@@ -1892,9 +2142,16 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
         docs,tokenizer_path,scratch_seed,graft_variants,first_document=48,
     )
     calibrated_graft_report=_evaluate_calibrated_activation_graft(
-        docs,tokenizer_path,scratch_seed,graft_variants["activation_aware"],first_document=48,
-        candidate_output=candidate_output,run_id=run_id,probe_revision=data_revision,
-        probe_document_set_sha256=sample_sha,
+        docs,tokenizer_path,scratch_seed,graft_variants["activation_aware"],
+        first_document=36,selection_documents=12,
+        probe_revision=data_revision,probe_document_set_sha256=sample_sha,
+    )
+    reconstructed_graft_report=_evaluate_calibrated_activation_graft(
+        docs,tokenizer_path,scratch_seed,reconstructed_weights,first_document=36,
+        selection_documents=12,candidate_output=candidate_output,run_id=run_id,
+        probe_revision=data_revision,probe_document_set_sha256=sample_sha,
+        calibration_metadata=reconstruction_reports,
+        method="activation_pruned_donor_swiglu_with_ridge_reconstructed_down_projection_and_per_block_v3_rms_calibration",
     )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
     del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
@@ -1905,13 +2162,14 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
-                      "documents":DOCS,"calibration_documents":48,"heldout_documents":48,
+                      "documents":DOCS,"calibration_documents":36,"selection_documents":12,"heldout_documents":48,
                       "ridge_map_fit_documents":36,"ridge_map_selection_documents":12,"ridge_final_heldout_documents":48,
                       "max_tokens_per_document":MAX_TOKENS,"ordered_document_hash_sha256":sample_sha,"raw_text_saved":False},
         "onecore_target":{"architecture_version":cfg.architecture_version,"config_sha256":cfg.fingerprint,
                           "trainable_parameters":86152897,"text_vocab_size":32000,"unified_vocab_size":33048,
                           "target_swiglu_width":TARGET_HIDDEN,"tokenizer_sha256":expected_sha},
         "selected_layers":rows,
+        "activation_pruned_down_projection_reconstruction":reconstruction_reports,
         "residual_basis_alignment":basis_alignment,
         "shared_cycle_input_output_alignment":shared_cycle_alignment,
         "shared_linear_weight_mapping":linear_map_report,
@@ -1920,6 +2178,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
         "conjugate_weight_transfer_evaluation":conjugate_transfer_report,
         "direct_mlp_graft_evaluation":direct_graft_report,
         "calibrated_direct_mlp_graft_evaluation":calibrated_graft_report,
+        "reconstructed_down_projection_graft_evaluation":reconstructed_graft_report,
         "compatibility":{"donor_attention_heads":16,"onecore_attention_heads":8,
                          "donor_kv_heads":8,"onecore_kv_heads":8,"donor_uses_rope":True,
                          "onecore_uses_learned_absolute_positions":True,"donor_qk_norm":True,

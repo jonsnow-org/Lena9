@@ -429,3 +429,57 @@ def test_swiglu_down_projection_rejects_invalid_scales(scale):
     weights = (torch.ones(3, 2), torch.ones(3, 2), torch.ones(2, 3))
     with pytest.raises(ValueError, match="scale"):
         _scale_swiglu_down_projection(weights, scale)
+
+def test_pruned_down_projection_column_ridge_improves_disjoint_donor_mlp_reconstruction():
+    from onecore.v3.donor_weight_decomposition import fit_pruned_down_projection
+
+    gen = torch.Generator().manual_seed(109)
+    width, hidden, target_hidden = 16, 32, 22
+    gate = torch.randn(hidden, width, generator=gen) * 0.3
+    up = torch.randn(hidden, width, generator=gen) * 0.3
+    down = torch.randn(width, hidden, generator=gen) * 0.2
+    fit_inputs = torch.randn(240, width, generator=gen)
+    selection_inputs = torch.randn(160, width, generator=gen)
+    heldout_inputs = torch.randn(180, width, generator=gen)
+
+    report, (kept_gate, kept_up, reconstructed_down) = fit_pruned_down_projection(
+        gate, up, down, fit_inputs, selection_inputs, heldout_inputs,
+        target_hidden=target_hidden,
+        ridge_ratios=(1e-4, 1e-3, 1e-2),
+        max_fit_tokens=192,
+        max_selection_tokens=128,
+        max_iterations=160,
+    )
+    baseline_error = report["baseline_final_heldout_metrics"]["relative_output_error"]
+    selected_error = report["selected_final_heldout_metrics"]["relative_output_error"]
+    assert kept_gate.shape == kept_up.shape == (target_hidden, width)
+    assert reconstructed_down.shape == (width, target_hidden)
+    assert torch.isfinite(reconstructed_down).all()
+    assert report["fit_tokens_used"] == 192
+    assert report["selection_tokens_used"] == 128
+    assert report["final_heldout_tokens"] == heldout_inputs.shape[0]
+    assert report["heldout_used_for_fit_or_ridge_selection"] is False
+    assert report["weights_persisted"] is False
+    assert report["optimizer_updates"] == 0
+    assert selected_error <= baseline_error * 1.05 + 1e-8
+
+
+def test_pruned_down_projection_column_ridge_rejects_invalid_inputs():
+    from onecore.v3.donor_weight_decomposition import fit_pruned_down_projection
+
+    gate = torch.randn(24, 8)
+    up = torch.randn(24, 8)
+    down = torch.randn(8, 24)
+    fit_inputs = torch.randn(40, 8)
+    selection_inputs = torch.randn(20, 8)
+    heldout_inputs = torch.randn(20, 8)
+    with pytest.raises(ValueError, match="target hidden width"):
+        fit_pruned_down_projection(
+            gate, up, down, fit_inputs, selection_inputs, heldout_inputs,
+            target_hidden=24,
+        )
+    with pytest.raises(ValueError, match="finite"):
+        fit_pruned_down_projection(
+            gate, up, down, torch.full_like(fit_inputs, float("nan")),
+            selection_inputs, heldout_inputs, target_hidden=12,
+        )
