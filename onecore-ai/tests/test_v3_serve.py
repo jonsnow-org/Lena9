@@ -131,11 +131,11 @@ def test_creator_app_builder_reserves_output_tokens_inside_context_window():
 
     class LongDescriptionRuntime(FakeRuntime):
         # A smaller synthetic context forces the prompt-budget branch deterministically.
-        config = type("Config", (), {"max_sequence_length": 256})()
+        config = type("Config", (), {"max_sequence_length": 400})()
         tokenizer = FakeTokenizer()
         def generate_text(self, prompt, **kwargs):
             self.calls.append((prompt, kwargs))
-            assert len(self.tokenizer.encode(prompt, add_special_tokens=False).ids) + 1 + kwargs["max_new_tokens"] <= 256
+            assert len(self.tokenizer.encode(prompt, add_special_tokens=False).ids) + 1 + kwargs["max_new_tokens"] <= 400
             return '{"title":"Long app","items":[{"title":"Item"}]}'
 
     runtime = LongDescriptionRuntime()
@@ -145,4 +145,4 @@ def test_creator_app_builder_reserves_output_tokens_inside_context_window():
     })
     assert result["model"] == "onecore-v3"
     assert result["description_truncated"] is True
-    assert runtime.calls[0][1]["max_context_tokens"] == 256
+    assert runtime.calls[0][1]["max_context_tokens"] == 400
