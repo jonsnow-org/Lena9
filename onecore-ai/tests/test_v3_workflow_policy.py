@@ -166,3 +166,22 @@ def test_corpus_restore_uses_the_pinned_source_snapshot_not_a_historical_model_r
     pinned = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
     active = yaml.safe_load((PROJECT / "data/sources.yaml").read_text(encoding="utf-8"))
     assert len(pinned.get("sources") or []) >= len(active.get("sources") or [])
+
+def test_donor_candidate_checkpoint_audit_installs_its_python_runtime_dependencies():
+    workflow = (WORKFLOWS / "onecore-ci.yml").read_text(encoding="utf-8")
+    start = workflow.index("  v3-donor-candidate-checkpoint-audit:")
+    end = workflow.index("\n  v3-heldout-evaluation:", start)
+    audit = workflow[start:end]
+
+    assert "- name: Set up Python" in audit
+    assert 'python-version: "3.11"' in audit
+    assert "python -m pip install torch --index-url https://download.pytorch.org/whl/cpu" in audit
+    assert 'python -m pip install -e "onecore-ai[dev,corpus-restore]"' in audit
+    assert 'import numpy, torch' in audit
+    assert audit.index("Install CPU-only PyTorch and OneCore audit dependencies") < audit.index(
+        "Resolve and verify the completed donor run"
+    )
+    assert audit.index("Verify checkpoint-audit runtime dependencies") < audit.index(
+        "Audit candidate checkpoint save and restore at step zero"
+    )
+
