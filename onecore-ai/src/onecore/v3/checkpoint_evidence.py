@@ -25,6 +25,14 @@ EXPECTED_CORPUS_ARTIFACT_ID = 14892594659
 EXPECTED_ASSET_HASHES = 20607
 EXPECTED_EXTERNAL_RECORDS = 654088
 EXPECTED_COVERAGE = {"train": 607625, "validation": 23137, "test": 23326}
+EXPECTED_MANIFEST_BUNDLE_SHA256 = "aa4e835b895c6f6b135fd1798ac8cc10026bd21078cd53ef7327715bb4753af0"
+EXPECTED_CONVERSION_REPORT_SHA256 = "5976ad7f5e3149a31bd1da67308bf228cf0afb31ba970e00481dda04b1f73941"
+EXPECTED_SPLIT_SHA256 = {
+    "train": "d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205",
+    "validation": "33a4a2ec1ec0ecd1651158b913fac61ec913c543720b827fde7e2a453e385a9b",
+    "test": "0e0fb0c04a7c0da7c14d195e3883c85259b2638cf3b0b6dbefe14fb7d33a0c22",
+}
+EXPECTED_SOURCE_CURSOR_COUNT = 22
 
 
 def _get_json(url: str, token: str) -> dict[str, Any]:
@@ -167,6 +175,14 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
     run_id = metadata.get("run_id")
     if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
         raise ValueError("verified checkpoint audit metadata has an invalid run id")
+    if metadata.get("artifact_name") != f"{ARTIFACT_PREFIX}{run_id}":
+        raise ValueError("verified checkpoint audit artifact name is not bound to the selected run")
+    artifact_id = metadata.get("artifact_id")
+    artifact_digest = metadata.get("artifact_digest")
+    if isinstance(artifact_id, bool) or not isinstance(artifact_id, int) or artifact_id <= 0:
+        raise ValueError("verified checkpoint audit artifact id is invalid")
+    if not isinstance(artifact_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact_digest):
+        raise ValueError("verified checkpoint audit artifact digest is invalid")
 
     expected_report = {
         "status": "passed",
@@ -194,12 +210,16 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
 
     if report.get("config_sha256") != V3Config().fingerprint:
         raise ValueError("checkpoint audit config fingerprint does not match corrected-spec-3")
+    if report.get("manifest_sha256") != EXPECTED_MANIFEST_BUNDLE_SHA256:
+        raise ValueError("checkpoint audit manifest bundle SHA-256 does not match the pinned corpus")
+    if report.get("conversion_report_sha256") != EXPECTED_CONVERSION_REPORT_SHA256:
+        raise ValueError("checkpoint audit conversion report SHA-256 does not match the pinned corpus")
     for field in ("checkpoint_sha256", "manifest_sha256", "conversion_report_sha256", "tokenizer_sha256"):
         value = report.get(field)
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
             raise ValueError(f"checkpoint audit report has an invalid {field}")
     if report.get("tokenizer_sha256") != EXPECTED_TOKENIZER_SHA256:
-        raise ValueError("checkpoint audit tokenizer does not match the pinned corrected-spec tokenizer")
+        raise ValueError("checkpoint audit report tokenizer_sha256 does not match the pinned corrected-spec tokenizer")
     if report.get("tokenizer_artifact_sha256") != EXPECTED_TOKENIZER_SHA256:
         raise ValueError("checkpoint audit tokenizer artifact digest does not match the pinned tokenizer")
     if report.get("tokenizer_evidence") != {
@@ -229,6 +249,8 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
             raise ValueError(f"checkpoint audit {split} manifest byte size is invalid")
         if not isinstance(item.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"]):
             raise ValueError(f"checkpoint audit {split} manifest digest is invalid")
+        if item["sha256"] != EXPECTED_SPLIT_SHA256[split]:
+            raise ValueError(f"checkpoint audit {split} manifest SHA-256 does not match the pinned corpus")
 
     lineage = report.get("parent_lineage")
     if (
@@ -240,10 +262,36 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         raise ValueError("checkpoint audit parent lineage is not bound to the selected step-zero run")
     source_cursor_count = report.get("source_cursor_count")
     checkpoint_bytes = report.get("checkpoint_bytes")
-    if isinstance(source_cursor_count, bool) or not isinstance(source_cursor_count, int) or source_cursor_count < 5:
-        raise ValueError("checkpoint audit source cursor count is invalid")
+    if isinstance(source_cursor_count, bool) or source_cursor_count != EXPECTED_SOURCE_CURSOR_COUNT:
+        raise ValueError("checkpoint audit source cursor count does not match the pinned corpus")
     if isinstance(checkpoint_bytes, bool) or not isinstance(checkpoint_bytes, int) or checkpoint_bytes <= 0:
         raise ValueError("checkpoint audit checkpoint byte count is invalid")
+
+
+def verify_training_gate_alignment(
+    resource_report: dict[str, Any], checkpoint_report: dict[str, Any],
+) -> None:
+    """Require the CPU benchmark and step-zero audit to describe the same model and corpus."""
+    if not isinstance(resource_report, dict) or not isinstance(checkpoint_report, dict):
+        raise ValueError("resource and checkpoint gate reports must be JSON objects")
+    resource_model = resource_report.get("model_report")
+    loader = resource_report.get("data_loader_benchmark")
+    manifests = checkpoint_report.get("manifest_files")
+    if not isinstance(resource_model, dict) or not isinstance(loader, dict) or not isinstance(manifests, dict):
+        raise ValueError("resource/checkpoint reports are missing model, loader or manifest evidence")
+    comparisons = {
+        "config_sha256": (resource_report.get("config_sha256"), checkpoint_report.get("config_sha256")),
+        "manifest bundle SHA-256": (resource_report.get("manifest_bundle_sha256"), checkpoint_report.get("manifest_sha256")),
+        "conversion report SHA-256": (resource_report.get("conversion_report_sha256"), checkpoint_report.get("conversion_report_sha256")),
+        "train manifest SHA-256": (resource_report.get("train_manifest_sha256"), manifests.get("train", {}).get("sha256")),
+        "tokenizer SHA-256": (loader.get("tokenizer_sha256"), checkpoint_report.get("tokenizer_sha256")),
+        "architecture version": (resource_model.get("architecture_version"), checkpoint_report.get("architecture_version")),
+    }
+    for label, (resource_value, checkpoint_value) in comparisons.items():
+        if not resource_value or resource_value != checkpoint_value:
+            raise ValueError(f"resource and checkpoint gate evidence disagree on {label}")
+    if resource_report.get("optimizer_updates") != 0 or loader.get("optimizer_updates") != 0:
+        raise ValueError("resource gate must remain a zero-optimizer-update benchmark")
 
 
 def main(argv: list[str] | None = None) -> int:

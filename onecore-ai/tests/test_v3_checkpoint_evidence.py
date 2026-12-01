@@ -191,6 +191,73 @@ def test_checkpoint_audit_report_rejects_changed_split_coverage_and_lineage():
         checkpoint_evidence.verify_checkpoint_audit_report(report, _metadata())
 
 
+def test_training_gate_alignment_accepts_exact_same_v3_config_and_corpus():
+    checkpoint = _report()
+    resource = {
+        "config_sha256": checkpoint["config_sha256"],
+        "manifest_bundle_sha256": checkpoint["manifest_sha256"],
+        "conversion_report_sha256": checkpoint["conversion_report_sha256"],
+        "train_manifest_sha256": checkpoint["manifest_files"]["train"]["sha256"],
+        "model_report": {"architecture_version": checkpoint["architecture_version"]},
+        "data_loader_benchmark": {
+            "tokenizer_sha256": checkpoint["tokenizer_sha256"],
+            "optimizer_updates": 0,
+        },
+        "optimizer_updates": 0,
+    }
+    checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+
+
+@pytest.mark.parametrize("field", [
+    "config_sha256", "manifest_bundle_sha256", "conversion_report_sha256",
+    "train_manifest_sha256",
+])
+def test_training_gate_alignment_rejects_mismatched_provenance(field):
+    checkpoint = _report()
+    resource = {
+        "config_sha256": checkpoint["config_sha256"],
+        "manifest_bundle_sha256": checkpoint["manifest_sha256"],
+        "conversion_report_sha256": checkpoint["conversion_report_sha256"],
+        "train_manifest_sha256": checkpoint["manifest_files"]["train"]["sha256"],
+        "model_report": {"architecture_version": checkpoint["architecture_version"]},
+        "data_loader_benchmark": {
+            "tokenizer_sha256": checkpoint["tokenizer_sha256"],
+            "optimizer_updates": 0,
+        },
+        "optimizer_updates": 0,
+    }
+    resource[field] = "0" * 64
+    with pytest.raises(ValueError, match="disagree"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+
+
+def test_training_gate_alignment_rejects_tokenizer_architecture_or_optimizer_mismatch():
+    checkpoint = _report()
+    resource = {
+        "config_sha256": checkpoint["config_sha256"],
+        "manifest_bundle_sha256": checkpoint["manifest_sha256"],
+        "conversion_report_sha256": checkpoint["conversion_report_sha256"],
+        "train_manifest_sha256": checkpoint["manifest_files"]["train"]["sha256"],
+        "model_report": {"architecture_version": checkpoint["architecture_version"]},
+        "data_loader_benchmark": {
+            "tokenizer_sha256": checkpoint["tokenizer_sha256"],
+            "optimizer_updates": 0,
+        },
+        "optimizer_updates": 0,
+    }
+    resource["data_loader_benchmark"]["tokenizer_sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="tokenizer SHA"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+    resource["data_loader_benchmark"]["tokenizer_sha256"] = checkpoint["tokenizer_sha256"]
+    resource["model_report"]["architecture_version"] = "onecore-v2"
+    with pytest.raises(ValueError, match="architecture version"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+    resource["model_report"]["architecture_version"] = checkpoint["architecture_version"]
+    resource["optimizer_updates"] = 1
+    with pytest.raises(ValueError, match="zero-optimizer"):
+        checkpoint_evidence.verify_training_gate_alignment(resource, checkpoint)
+
+
 def test_checkpoint_audit_report_rejects_wrong_repository_or_run_metadata():
     metadata = _metadata()
     metadata["repository"] = "other/repo"

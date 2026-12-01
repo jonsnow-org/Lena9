@@ -402,3 +402,9 @@ This entry supersedes the earlier note that Verify runs #897/#898 were still in 
 - Canonical random-start step-zero audit evidence: run **#1050** (`46706567140`), artifact **15520340659**, digest `sha256:876ceaa946fe7aded5ada34fcf0ee5a7cb5d109fff4b21b2ffe9e89313d47eee`. Report: global_step=0, optimizer_updates=0, scheduler LambdaLR, all five cursors at zero, quality_certified=false.
 - This canonical audit is separate from the donor-derived MLP candidate checkpoint. The training request remains random initialization; donor candidate weights are not silently used as training start.
 - Corrected-spec-3 CPU resource benchmark also passed on run **#1088** (`46719713787`), artifact **15527179327**, digest `sha256:aa62f6b0d6726e851dabe61e924653f376efa35817148bf515c34698fe8f3e34`: CPU-only, 4 threads, observed process-tree peak 4,586,991,616 bytes (~4.27 GiB), conservative bound 5,196,058,624 bytes (~4.84 GiB), loader 17.09 five-family micro-batches/s, optimizer_updates=0.
+
+## Engineering correction — training-gate provenance alignment — 2026-12-01
+
+- CI on checkpoint-evidence wiring caught one test assertion mismatch (the validator correctly rejected a changed tokenizer hash, but the test expected a different error substring). The error message now names `tokenizer_sha256`; no product code or model weights were affected.
+- Tightened the checkpoint gate to pin the exact manifest bundle, train/validation/test manifest hashes, conversion report hash and 22 source cursors.
+- The training workflow now verifies the resource report's own run binding (run ID, repository, branch, SHA and explicit push tag), then cross-binds resource and checkpoint reports to the same config, corpus manifest bundle, train split, conversion report, tokenizer and architecture. It still has `&& false`.

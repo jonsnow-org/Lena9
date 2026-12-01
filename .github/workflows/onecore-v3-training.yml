@@ -170,7 +170,7 @@ jobs:
           import hashlib, json, os, shutil, sys
           from pathlib import Path
           sys.path.insert(0, "onecore-ai/src")
-          from onecore.v3.resource_evidence import verify_resource_benchmark_report_integrity
+          from onecore.v3.resource_evidence import verify_resource_benchmark_report_integrity, verify_resource_benchmark_report_binding
           root = Path(os.environ["RUNNER_TEMP"])
           reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
           metadata_path = root / "onecore-v3-resource-artifact.json"
@@ -179,6 +179,7 @@ jobs:
           metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
           report_path = reports[0]
           report = json.loads(report_path.read_text(encoding="utf-8"))
+          verify_resource_benchmark_report_binding(report, metadata)
           verify_resource_benchmark_report_integrity(report)
           if report.get("status") != "measured" or report.get("optimizer_updates") != 0:
               raise SystemExit("resource report is not a measured zero-optimizer-update CPU benchmark")
@@ -225,7 +226,7 @@ jobs:
           python - <<'PY'
           import json, os, shutil
           from pathlib import Path
-          from onecore.v3.checkpoint_evidence import verify_checkpoint_audit_report
+          from onecore.v3.checkpoint_evidence import verify_checkpoint_audit_report, verify_training_gate_alignment
           root = Path(os.environ["RUNNER_TEMP"])
           metadata_path = root / "onecore-v3-checkpoint-audit-artifact.json"
           reports = list((root / "onecore-v3-checkpoint-audit").rglob("onecore-v3-checkpoint-audit.json"))
@@ -233,7 +234,12 @@ jobs:
               raise SystemExit(f"expected one verified checkpoint audit report and metadata, found {reports}")
           metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
           report = json.loads(reports[0].read_text(encoding="utf-8"))
+          resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
+          if len(resource_reports) != 1:
+              raise SystemExit(f"expected one resource benchmark report for cross-binding, found {resource_reports}")
+          resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
           verify_checkpoint_audit_report(report, metadata)
+          verify_training_gate_alignment(resource_report, report)
           state_dir = Path("onecore-ai/run-state/v3")
           state_dir.mkdir(parents=True, exist_ok=True)
           shutil.copy2(metadata_path, state_dir / "checkpoint-audit-artifact.json")
