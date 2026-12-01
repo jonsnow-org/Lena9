@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-v3-safety-hardening-20261201-02",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T07:18:00Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "208a8d952408f3011c9cf22bdb5a4422892267e3",
-  "planned_scope": "Reconcile manual CPU failure #943, successful tagged-push CPU evidence #948, step-zero audit #970 and current CI; update handover only. No model/data/training changes.",
+  "started_at_utc": "2026-12-01T09:41:14.363Z",
+  "lease_expires_at_utc": "2026-12-01T10:36:14.363Z",
+  "base_head_sha": "0cb29a3867e660a14a693b6a6a2658b759558114",
+  "planned_scope": "Review and harden only the canonical V3 inference safe-tool runtime and associated tests if a concrete reproducible gap is found. No training, optimizer updates, checkpoint, tokenizer, corpus or workflow guard changes. Update handover and release lease.",
   "last_released_at_utc": "2026-12-01T07:28:00Z",
-  "last_session_summary": "Verified #943 remains failed; #948 is a valid tagged-push measured CPU report; #970 is a passing step-zero audit only. Confirmed current multimodal/discriminator fixes and 264-test CI. Updated handover and released lease.",
-  "last_verified_branch_head": "208a8d952408f3011c9cf22bdb5a4422892267e3",
-  "last_result": "success"
+  "last_session_summary": "Verified CPU benchmark #948 and corrected-spec-3 real-artifact step-zero checkpoint audit #970; latest Verify #992/#993 passed.",
+  "last_verified_branch_head": "0cb29a3867e660a14a693b6a6a2658b759558114",
+  "last_result": "Scoped session started for V3 safe inference review; no model training."
 }
