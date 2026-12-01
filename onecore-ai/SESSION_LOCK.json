@@ -1,15 +1,11 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-optional-discriminator-regression-20261201-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T07:11:00Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "02b15d922cbb400177ad4849b677112c21054f26",
-  "planned_scope": "Correct stale safe-tool status wording in onecore-ai/docs/training-operations.md and release this documentation-only lease. No code, training, CPU benchmark, corpus, tokenizer, weights, workflow, main or V2 changes.",
-  "last_released_at_utc": "2026-12-01T07:11:30Z",
-  "last_session_summary": "Corrected the training-operations gate and current-state wording to match the CI-verified disabled-by-default safe tool runtime. No code or data changes.",
-  "last_verified_branch_head": "02b15d922cbb400177ad4849b677112c21054f26",
-  "last_result": "success"
+  "started_at_utc": "2026-12-01T07:18:00Z",
+  "lease_expires_at_utc": "2026-12-01T08:18:00Z",
+  "base_head_sha": "f8a70b136555d2c979fddeb3447209d6ae809ee1",
+  "planned_scope": "Add one regression assertion that the joint CPU resource worker handles OneCoreV3Objective instances without optional discriminator attributes. Update the OneCore handover with verified run #943/#948/#970 evidence and final CI results. No training, CPU dispatch, corpus, tokenizer, weights, model architecture, workflow, main or V2 changes."
 }
