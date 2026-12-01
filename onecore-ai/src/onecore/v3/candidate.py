@@ -16,6 +16,13 @@ import torch
 
 FORMAT_VERSION = 1
 CANDIDATE_KIND = "onecore-v3-donor-derived-mlp-initialization"
+PINNED_DONOR_REPO_ID = "Qwen/Qwen3-0.6B-Base"
+PINNED_DONOR_REVISION = "da87bfb608c14b7cf20ba1ce41287e8de496c0cd"
+PINNED_DONOR_WEIGHT_SHA256 = "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba"
+PINNED_DONOR_LAYERS = (3, 10, 17, 24)
+PINNED_PROBE_REPO_ID = "HuggingFaceFW/fineweb-2"
+PINNED_PROBE_CONFIG = "arb_Arab"
+PINNED_PROBE_SPLIT = "train"
 
 
 def sha256_file(path: str | Path) -> str:
@@ -102,6 +109,22 @@ def save_calibrated_mlp_candidate(
     probe_document_set_sha256 = _require_sha256(probe_document_set_sha256, "probe_document_set_sha256")
     if not run_id or not str(run_id).strip():
         raise ValueError("candidate run_id must be non-empty")
+    if (
+        donor_repo_id != PINNED_DONOR_REPO_ID
+        or donor_revision != PINNED_DONOR_REVISION
+        or donor_weight_sha256 != PINNED_DONOR_WEIGHT_SHA256
+        or tuple(donor_layers) != PINNED_DONOR_LAYERS
+    ):
+        raise ValueError("candidate donor lineage does not match the pinned Qwen3 source")
+    if (
+        probe_repo_id != PINNED_PROBE_REPO_ID
+        or probe_config != PINNED_PROBE_CONFIG
+        or probe_split != PINNED_PROBE_SPLIT
+        or not isinstance(probe_revision, str)
+        or len(probe_revision) != 40
+        or any(char not in "0123456789abcdef" for char in probe_revision)
+    ):
+        raise ValueError("candidate probe lineage does not match the pinned Arabic TRAIN source")
     if not method or not donor_repo_id or not donor_revision or not probe_repo_id:
         raise ValueError("candidate donor/probe/method provenance is incomplete")
     if evaluation.get("preliminary_graft_screen_passed") is not True:
@@ -251,9 +274,41 @@ def load_calibrated_mlp_candidate(
     if set(raw_weights) != {str(i) for i in range(config.unique_blocks)}:
         raise ValueError("candidate has unknown or duplicate MLP blocks")
     donor = metadata.get("donor", {})
-    if not isinstance(donor, dict) or not donor.get("repo_id") or not donor.get("revision"):
+    if not isinstance(donor, dict):
         raise ValueError("candidate donor lineage is incomplete")
+    if (
+        donor.get("repo_id") != PINNED_DONOR_REPO_ID
+        or donor.get("revision") != PINNED_DONOR_REVISION
+        or donor.get("weight_sha256") != PINNED_DONOR_WEIGHT_SHA256
+        or donor.get("selected_layers") != list(PINNED_DONOR_LAYERS)
+    ):
+        raise ValueError("candidate donor lineage does not match the pinned Qwen3 source")
     _require_sha256(donor.get("weight_sha256"), "metadata.donor.weight_sha256")
+    probe = metadata.get("probe", {})
+    if (
+        not isinstance(probe, dict)
+        or probe.get("repo_id") != PINNED_PROBE_REPO_ID
+        or probe.get("config") != PINNED_PROBE_CONFIG
+        or probe.get("split") != PINNED_PROBE_SPLIT
+        or not isinstance(probe.get("revision"), str)
+        or len(probe.get("revision")) != 40
+        or any(char not in "0123456789abcdef" for char in probe.get("revision"))
+    ):
+        raise ValueError("candidate probe lineage does not match the pinned Arabic TRAIN source")
+    calibration = metadata.get("calibration", {})
+    heldout = metadata.get("heldout_evaluation", {})
+    evaluation = metadata.get("evaluation", {})
+    if (
+        not isinstance(calibration, dict)
+        or calibration.get("heldout_documents_used_for_scale_fit") is not False
+        or not isinstance(heldout, dict)
+        or heldout.get("used_for_scale_fit") is not False
+        or not isinstance(evaluation, dict)
+        or evaluation.get("preliminary_graft_screen_passed") is not True
+        or evaluation.get("finite_and_bounded_activation_screen_passed") is not True
+        or evaluation.get("five_percent_nll_non_degradation_screen_passed") is not True
+    ):
+        raise ValueError("candidate does not contain a valid held-out calibration and screen report")
     return result, metadata
 
 
