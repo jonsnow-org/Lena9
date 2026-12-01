@@ -889,24 +889,50 @@ def _fit_shared_conjugate_maps(
             selection_metrics = _linear_transform_metrics(x_selection, y_selection, input_map)
             singular = torch.linalg.svdvals(input_map.double())
             condition = float(singular.max() / singular.min().clamp_min(1e-15))
-            if not torch.isfinite(singular).all() or float(singular.min()) <= 1e-10 or condition > 1e10:
-                raise RuntimeError(
-                    f"conjugate input map is non-invertible or ill-conditioned for block {block}, "
-                    f"ridge={ratio}, condition={condition}"
-                )
+            invalid_reason = None
+            if not torch.isfinite(singular).all():
+                invalid_reason = "non_finite_singular_values"
+            elif float(singular.min()) <= 1e-10:
+                invalid_reason = "minimum_singular_value_below_1e-10"
+            elif condition > 1e10:
+                invalid_reason = "condition_number_above_1e10"
+            if invalid_reason is not None:
+                ratio_rows.append({
+                    "ridge_ratio": ratio,
+                    "candidate_valid": False,
+                    "invalid_reason": invalid_reason,
+                    "input_map_fit": fit_metrics,
+                    "input_map_selection": selection_metrics,
+                    "input_map_condition_number": condition,
+                    "minimum_singular_value": float(singular.min()) if torch.isfinite(singular).all() else None,
+                    "candidate_weights_persisted": False,
+                })
+                continue
             identity = torch.eye(input_map.shape[0], dtype=torch.float64)
             inverse_map = torch.linalg.solve(input_map.double(), identity).float()
             identity_error = float((input_map.double() @ inverse_map.double() - identity).norm())
             if not math.isfinite(identity_error) or identity_error > 1e-3:
-                raise RuntimeError(f"inverse-map residual is too high for block {block}: {identity_error}")
+                ratio_rows.append({
+                    "ridge_ratio": ratio,
+                    "candidate_valid": False,
+                    "invalid_reason": "inverse_residual_above_1e-3",
+                    "input_map_fit": fit_metrics,
+                    "input_map_selection": selection_metrics,
+                    "input_map_condition_number": condition,
+                    "inverse_identity_residual_frobenius": identity_error,
+                    "candidate_weights_persisted": False,
+                })
+                continue
             mapped = transform_swiglu_weights(donor_gate, donor_up, donor_down, input_map, inverse_map)
             candidates_by_ratio[ratio][block] = tuple(value.contiguous() for value in mapped)
             inverse_maps_by_ratio[ratio][block] = inverse_map.contiguous()
             ratio_rows.append({
                 "ridge_ratio": ratio,
+                "candidate_valid": True,
                 "input_map_fit": fit_metrics,
                 "input_map_selection": selection_metrics,
                 "input_map_condition_number": condition,
+                "minimum_singular_value": float(singular.min()),
                 "inverse_identity_residual_frobenius": identity_error,
                 "input_map_sha256": hashlib.sha256(input_map.contiguous().numpy().tobytes()).hexdigest(),
                 "inverse_map_sha256": hashlib.sha256(inverse_map.contiguous().numpy().tobytes()).hexdigest(),
@@ -928,19 +954,30 @@ def _fit_shared_conjugate_maps(
             "selection_word_spans": int(x_selection.shape[0]),
             "ridge_candidates": ratio_rows,
         })
+    valid_ratios = [
+        ratio for ratio in ratios
+        if set(candidates_by_ratio[ratio]) == set(range(4))
+        and set(inverse_maps_by_ratio[ratio]) == set(range(4))
+    ]
+    if not valid_ratios:
+        raise RuntimeError("no ridge ratio produced invertible shared conjugate maps for all four OneCore blocks")
+    filtered_candidates = {ratio: candidates_by_ratio[ratio] for ratio in valid_ratios}
+    filtered_inverses = {ratio: inverse_maps_by_ratio[ratio] for ratio in valid_ratios}
     return {
         "method": "shared_residual_coordinate_conjugacy_onecore_to_donor_C_and_donor_to_onecore_C_inverse",
         "map_fit_documents": map_fit_documents,
         "hyperparameter_selection_documents": selection_documents,
         "final_heldout_documents": count - map_fit_documents - selection_documents,
-        "ridge_ratios": list(ratios),
+        "ridge_ratios_requested": list(ratios),
+        "ridge_ratios_valid_for_all_blocks": valid_ratios,
+        "invalid_candidates_are_skipped_and_recorded_not_fatal": True,
         "one_shared_map_per_unique_block_across_all_three_recurrent_cycles": True,
         "output_map_is_exact_inverse_of_input_map": True,
         "maps_fit_only_on_calibration_documents": True,
         "final_heldout_documents_used_for_fit_or_selection": False,
         "candidate_weights_saved_or_loaded_into_onecore": False,
         "blocks": report_rows,
-    }, candidates_by_ratio, inverse_maps_by_ratio
+    }, filtered_candidates, filtered_inverses
 
 
 def _evaluate_conjugate_candidates(

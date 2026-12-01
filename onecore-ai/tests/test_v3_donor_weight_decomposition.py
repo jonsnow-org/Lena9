@@ -295,3 +295,41 @@ def test_shared_conjugate_map_fits_one_map_for_three_cycles_without_final_heldou
         for block in range(4):
             assert candidates[ratio][block][0].shape==(hidden,width)
             assert torch.isfinite(inverses[ratio][block]).all()
+
+
+def test_conjugate_map_skips_ill_conditioned_low_ridge_and_keeps_valid_high_ridge():
+    from onecore.v3.donor_weight_decomposition import _fit_shared_conjugate_maps
+    gen=torch.Generator().manual_seed(83)
+    width,hidden,docs_n=8,12,3
+    layers=(3,10,17,24)
+    donor_inputs=[{} for _ in range(docs_n)]
+    one_inputs=[{} for _ in range(docs_n)]
+    pruned={}
+    coordinate=torch.diag(torch.tensor([1.,1.,1.,1.,1.,1.,1.,1e-12]))
+    for layer,block in zip(layers,range(4)):
+        gate=torch.randn(hidden,width,generator=gen)*0.05
+        up=torch.randn(hidden,width,generator=gen)*0.05
+        down=torch.randn(width,hidden,generator=gen)*0.05
+        pruned[layer]=(gate,up,down)
+        for doc_index,n_spans in enumerate((300,150,150)):
+            donor_inputs[doc_index][layer]={}
+            for cycle in range(3):
+                one_inputs[doc_index].setdefault(block,{})[cycle]={}
+            for token in range(n_spans):
+                span=(doc_index,token)
+                x_one=torch.randn(width,generator=gen)
+                donor_inputs[doc_index][layer][span]=x_one@coordinate
+                for cycle in range(3):
+                    one_inputs[doc_index][block][cycle][span]=x_one
+    report,candidates,inverses=_fit_shared_conjugate_maps(
+        donor_inputs,one_inputs,pruned,map_fit_documents=1,selection_documents=1,
+        ridge_ratios=(1e-12,1e-1),
+    )
+    assert report["invalid_candidates_are_skipped_and_recorded_not_fatal"] is True
+    assert report["ridge_ratios_valid_for_all_blocks"] == [0.1]
+    assert tuple(candidates)==(0.1,) and tuple(inverses)==(0.1,)
+    assert all(
+        row["candidate_valid"] is False
+        for block in report["blocks"] for row in block["ridge_candidates"]
+        if row["ridge_ratio"]==1e-12
+    )

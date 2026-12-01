@@ -4,12 +4,12 @@
   "holder": "ChatGPT",
   "session_id": "onecore-qwen-conjugate-transfer-20261201-04",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T15:04:37.728Z",
-  "lease_expires_at_utc": "2026-12-01T15:59:37.728Z",
+  "started_at_utc": "2026-12-01T15:12:24.468Z",
+  "lease_expires_at_utc": "2026-12-01T16:07:24.468Z",
   "base_head_sha": "b79a59f36fdb05ecc284198b07f50aed9219b70d",
   "planned_scope": "Owner explicitly requests the pipeline donor weights -> decomposition -> OneCore metrics -> integrate only on passing gates. Test a mathematically consistent shared residual-coordinate conjugacy: fit OneCore-to-donor input map C across the three tied cycles; use C inverse as output map; activation-prune donor SwiGLU 3072->2730; compose candidate MLP tensors in memory and compare against donor-pruned MLP output transformed into the OneCore basis on disjoint Arabic TRAIN documents. No candidate weight persistence or OneCore checkpoint/model mutation unless all transfer gates pass and a separately audited promotion step is approved. No donor logits/generated text/distillation; attention remains excluded for RoPE/QK/head mismatch.",
   "last_released_at_utc": "2026-12-01T12:28:58.308Z",
   "last_session_summary": "Ridge output-map route was tested in real Qwen3 run #1028 and failed direct-transfer gate (mean final-heldout error 0.75409, cosine 0.66274). No graft or OneCore state change.",
   "last_verified_branch_head": "b79a59f36fdb05ecc284198b07f50aed9219b70d",
-  "last_result": "Conjugate transfer implementation and algebra/split regression tests staged; awaiting Verify and real donor evaluation."
+  "last_result": "Real donor run #1036 identified an ill-conditioned low-alpha candidate (condition 4.92e11) causing whole-sweep abort before metrics. Correcting candidate handling: record/skip non-invertible ratios and continue with valid shared ratios; adding regression test."
 }
