@@ -529,7 +529,7 @@ jobs:
           if "[run-v3-donor-decomposition]" not in commit_message:
               raise SystemExit("source run commit is not the tagged donor decomposition run")
           artifacts = get(f"/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
-          expected_name = f"onecore-v3-donor-candidate-{run_id}"
+          expected_name = f"onecore-v3-donor-decomposition-{run_id}"
           matches = [item for item in artifacts if item.get("name") == expected_name]
           if len(matches) != 1:
               raise SystemExit(f"expected exactly one candidate artifact {expected_name!r}")
