@@ -5,11 +5,11 @@
   "session_id": "onecore-v3-swiglu-reconstruction-20261202-01",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T21:36:38.089Z",
-  "lease_expires_at_utc": "2026-12-01T22:53:52.059Z",
+  "lease_expires_at_utc": "2026-12-01T22:55:02.569Z",
   "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
   "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T21:27:45.029Z",
-  "last_session_summary": "Strict donor reconstruction uses fit/selection/final-heldout isolation and validates 36+12+48 provenance. A follow-up safety fix preserves full decomposition evidence and explicit blocked reasons when candidate export is blocked; workflow uploads report even without a candidate. Added integration test and launching new tagged run.",
-  "last_verified_branch_head": "7bdc0573b6edb92c89d5b7c5902282229090a829",
-  "last_result": "Added non-throwing candidate export gates that retain reports on failure, optional candidate artifact upload, and integration test. Prior strict verification #1117 passed 389 tests. Current strict donor run #1118 is still executing, but the new tagged rerun will test this report-retention fix. No canonical model weights or optimizer state modified."
+  "last_session_summary": "Strict V3 donor methodology and evidence retention have regression coverage for both blocked gates and candidate serialization failure after partial write; partial files are deleted and reports are retained. New tagged run pending after code/workflow changes.",
+  "last_verified_branch_head": "7dedec8611b4ca6e08dab1e2cd5c58dcaf381ee7",
+  "last_result": "Strict CI #1117 passed 389 tests before evidence-retention fixes. The donor workflow now preserves decomposition reports on gate-blocked candidates and removes partial candidate files on serialization failure. New tagged run will validate the added integration tests and execute the fixed donor experiment. No canonical weights or optimizer update."
 }

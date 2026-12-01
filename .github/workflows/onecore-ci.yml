@@ -798,7 +798,7 @@ jobs:
             (cd "${{ runner.temp }}" && sha256sum onecore-v3-donor-candidate.pt > onecore-v3-donor-candidate.sha256)
             echo "Candidate export: passed all independent reconstruction and graft screens." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Candidate export: blocked. The complete decomposition report is retained above; inspect candidate_export_blocked_reasons." >> "$GITHUB_STEP_SUMMARY"
+            echo "Candidate export unavailable (blocked or serialization failure). Inspect candidate_export_blocked_reasons and candidate_export_error in the retained report." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Upload donor decomposition evidence (candidate is optional)
         if: always()

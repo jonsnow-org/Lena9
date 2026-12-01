@@ -562,3 +562,56 @@ def test_failed_candidate_gate_preserves_decomposition_report_without_export(mon
     assert "donor_mlp_reconstruction_screen_passed" in result["candidate_export_blocked_reasons"]
     assert "candidate_artifact" not in result
     assert not output.exists()
+
+
+
+def test_candidate_serialization_failure_removes_partial_file_and_preserves_report(monkeypatch, tmp_path):
+    from onecore.v3 import candidate as candidate_module
+    from onecore.v3 import donor_weight_decomposition as module
+
+    def fake_diagnostic(documents, tokenizer_path, seed, weights, include_nll):
+        is_candidate = weights is not None
+        return {
+            "mlp_output_rms_by_block": {str(i): 1.0 for i in range(4)},
+            "mlp_outputs_finite": True,
+            "finite_logits": True,
+            "expected_hook_calls_per_block": 3,
+            "mlp_hook_calls_by_block": {str(i): 3 for i in range(4)},
+            "mean_next_token_nll": 1.95 if is_candidate else 2.0,
+            "heldout_prediction_tokens": 100,
+        }
+
+    def fail_after_partial_write(path, **kwargs):
+        from pathlib import Path
+        Path(path).write_bytes(b"partial-candidate")
+        raise RuntimeError("simulated lineage write failure")
+
+    monkeypatch.setattr(module, "_run_onecore_text_diagnostic", fake_diagnostic)
+    monkeypatch.setattr(candidate_module, "save_calibrated_mlp_candidate", fail_after_partial_write)
+    tokenizer = tmp_path / "tokenizer.json"
+    tokenizer.write_text("test-tokenizer", encoding="utf-8")
+    output = tmp_path / "candidate.pt"
+    tensors = (torch.ones(2, 2), torch.ones(2, 2), torch.ones(2, 2))
+    weights = {block: tensors for block in range(4)}
+    all_layers_pass = {
+        str(block): {
+            "accepted_on_selection_split": True,
+            "final_heldout_non_degradation_gate_passed": True,
+        }
+        for block in range(4)
+    }
+    result = module._evaluate_calibrated_activation_graft(
+        ["fit document", "selection document", "heldout document"],
+        tokenizer,
+        123,
+        weights,
+        first_document=1,
+        selection_documents=1,
+        candidate_output=output,
+        calibration_metadata=all_layers_pass,
+        method="strict-test-fixture",
+    )
+    assert result["preliminary_graft_screen_passed"] is True
+    assert result["candidate_exported"] is False
+    assert "simulated lineage write failure" in result["candidate_export_error"]
+    assert not output.exists()

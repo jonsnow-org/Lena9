@@ -1865,8 +1865,13 @@ def _evaluate_calibrated_activation_graft(
                 result["candidate_exported"] = True
             except Exception as exc:
                 # Preserve the complete scientific report even when candidate
-                # serialization or lineage validation fails.
+                # serialization or lineage validation fails. Never upload a
+                # partial tensor file from a failed atomic export.
                 result["candidate_export_error"] = f"{type(exc).__name__}: {exc}"
+                try:
+                    Path(candidate_output).unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    result["candidate_export_cleanup_error"] = f"{type(cleanup_exc).__name__}: {cleanup_exc}"
 
     return result
 
