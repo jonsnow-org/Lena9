@@ -46,7 +46,7 @@ The lease is a repository coordination convention, not GitHub-enforced branch pr
 - Do not create or revive a second architecture, branch, model package, training workflow, notebook trainer or duplicate request.
 - T-LDM is native to the same shared Transformer and tied text output head. Do not implement it as a separate service or model.
 - Generic provenance/data utilities and the pinned source-corpus artifact are not model implementations; preserve them when the canonical loader depends on them.
-- Keep all OneCore code/doc changes within `onecore-ai/`, except the canonical workflows under `.github/workflows/`.
+- Keep OneCore source, tests, configs and docs within `onecore-ai/`. The only GitHub-side exceptions are canonical OneCore workflows under `.github/workflows/` and the narrowly scoped retirement by deletion of `.github/actions/onecore-acquire/action.yml` plus `.github/actions/onecore-train/action.yml`, together with their legacy OneCore bootstrap/training workflows. Such retirement is allowed only when canonical CI explicitly asserts that no legacy action/workflow path remains. No unrelated GitHub Actions, workflows or application directories may be modified.
 - Do not change `main` directly. Merge the canonical branch through a reviewed pull request only after verification.
 
 ## E. Integrity and do-not-repeat rules

@@ -19,6 +19,8 @@ The repository owner's current contract is `onecore-v3-corrected-spec-3`:
 
 Corrected-spec-3 supersedes the historical corrected-spec-2 contract (4,096 text tokens, 5,144 unified IDs and 57,579,201 parameters). This is an architecture and checkpoint-lineage change, not a tokenizer-only change. See `docs/ADR-corrected-spec-3.md`.
 
+Historical records are preserved at `docs/corrected-spec-v2.md` and `docs/ARCHITECTURE_EVOLUTION_REFERENCE.md` for traceability only. Both are marked as superseded archives; neither is an active model requirement. The current source of truth is this README, `ARCHITECTURE.md` and the corrected-spec-3 ADR.
+
 ## Tokenizer and data provenance
 
 The active tokenizer is being adopted without refitting from the immutable historical 32K artifact:
