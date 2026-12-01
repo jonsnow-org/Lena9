@@ -474,20 +474,32 @@ def _fit_shared_linear_weight_maps(
     onecore_outputs,
     pruned_weights,
     *,
-    calibration_documents: int,
-    ridge_ratio: float = 1e-3,
-) -> tuple[dict[str, Any], dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]]:
-    """Fit tied input/output coordinate maps over all 3 cycles and build memory-only candidates."""
+    map_fit_documents: int = 36,
+    selection_documents: int = 12,
+    ridge_ratios: tuple[float, ...] = (1e-5, 1e-4, 1e-3, 1e-2, 1e-1),
+) -> tuple[dict[str, Any], dict[float, dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]]]:
+    """Fit memory-only SwiGLU candidates on fit docs; reserve separate selection and final-heldout docs."""
     count = len(donor_inputs)
     if not (
         count == len(donor_pruned_outputs) == len(onecore_inputs) == len(onecore_outputs)
-        and 0 < calibration_documents < count
+        and isinstance(map_fit_documents, int) and not isinstance(map_fit_documents, bool)
+        and isinstance(selection_documents, int) and not isinstance(selection_documents, bool)
+        and map_fit_documents > 0 and selection_documents > 0
+        and map_fit_documents + selection_documents < count
     ):
-        raise ValueError("linear-map probe collections or calibration split are inconsistent")
-    reports, candidates = [], {}
+        raise ValueError("ridge map fit/selection/final-heldout document splits are inconsistent")
+    ratios = tuple(float(value) for value in ridge_ratios)
+    if not ratios or len(set(ratios)) != len(ratios) or any(not 0.0 < value <= 1.0 for value in ratios):
+        raise ValueError("ridge_ratios must be unique values in (0, 1]")
+    reports = []
+    candidates_by_ratio: dict[float, dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]] = {
+        ratio: {} for ratio in ratios
+    }
     for layer, block in zip(LAYERS, range(4)):
         fit_x1, fit_xd, fit_yd, fit_y1 = [], [], [], []
-        test_x1, test_xd, test_yd, test_y1 = [], [], [], []
+        selection_x1, selection_xd, selection_yd, selection_y1 = [], [], [], []
+        fit_end = map_fit_documents
+        selection_end = map_fit_documents + selection_documents
         for doc_index in range(count):
             donor_in = donor_inputs[doc_index].get(layer, {})
             donor_out = donor_pruned_outputs[doc_index].get(layer, {})
@@ -495,80 +507,116 @@ def _fit_shared_linear_weight_maps(
                 one_in = onecore_inputs[doc_index].get(block, {}).get(cycle, {})
                 one_out = onecore_outputs[doc_index].get(block, {}).get(cycle, {})
                 spans = sorted(set(donor_in).intersection(donor_out, one_in, one_out))
-                buckets = (fit_x1, fit_xd, fit_yd, fit_y1) if doc_index < calibration_documents else (
-                    test_x1, test_xd, test_yd, test_y1
-                )
+                if doc_index < fit_end:
+                    buckets = (fit_x1, fit_xd, fit_yd, fit_y1)
+                elif doc_index < selection_end:
+                    buckets = (selection_x1, selection_xd, selection_yd, selection_y1)
+                else:
+                    continue  # Final held-out docs are never used for fitting or hyperparameter selection.
                 for span in spans:
                     buckets[0].append(one_in[span])
                     buckets[1].append(donor_in[span])
                     buckets[2].append(donor_out[span])
                     buckets[3].append(one_out[span])
-        if any(len(values) < 256 for values in (fit_x1, fit_xd, fit_yd, fit_y1)) or any(
-            len(values) < 128 for values in (test_x1, test_xd, test_yd, test_y1)
-        ):
-            raise RuntimeError(f"insufficient paired word spans for ridge transfer on donor layer {layer}")
+        if any(len(values) < 256 for values in (fit_x1, fit_xd, fit_yd, fit_y1)):
+            raise RuntimeError(f"insufficient map-fit word spans for donor layer {layer}")
+        if any(len(values) < 128 for values in (selection_x1, selection_xd, selection_yd, selection_y1)):
+            raise RuntimeError(f"insufficient ridge-selection word spans for donor layer {layer}")
         x1_fit, xd_fit, yd_fit, y1_fit = (
             torch.stack(values).float() for values in (fit_x1, fit_xd, fit_yd, fit_y1)
         )
-        x1_test, xd_test, yd_test, y1_test = (
-            torch.stack(values).float() for values in (test_x1, test_xd, test_yd, test_y1)
+        x1_selection, xd_selection, yd_selection, y1_selection = (
+            torch.stack(values).float()
+            for values in (selection_x1, selection_xd, selection_yd, selection_y1)
         )
-        input_map, input_fit = ridge_linear_map(x1_fit, xd_fit, ridge_ratio=ridge_ratio)
-        output_map, output_fit = ridge_linear_map(yd_fit, y1_fit, ridge_ratio=ridge_ratio)
-        in_test = _linear_transform_metrics(x1_test, xd_test, input_map)
-        out_test = _linear_transform_metrics(yd_test, y1_test, output_map)
         donor_gate, donor_up, donor_down = pruned_weights[layer]
-        mapped_gate, mapped_up, mapped_down = transform_swiglu_weights(
-            donor_gate, donor_up, donor_down, input_map, output_map
-        )
-        candidates[block] = (mapped_gate, mapped_up, mapped_down)
+        ratio_reports = []
+        for ratio in ratios:
+            input_map, input_fit = ridge_linear_map(x1_fit, xd_fit, ridge_ratio=ratio)
+            output_map, output_fit = ridge_linear_map(yd_fit, y1_fit, ridge_ratio=ratio)
+            input_selection = _linear_transform_metrics(x1_selection, xd_selection, input_map)
+            output_selection = _linear_transform_metrics(yd_selection, y1_selection, output_map)
+            mapped_gate, mapped_up, mapped_down = transform_swiglu_weights(
+                donor_gate, donor_up, donor_down, input_map, output_map
+            )
+            candidates_by_ratio[ratio][block] = (
+                mapped_gate.contiguous(), mapped_up.contiguous(), mapped_down.contiguous()
+            )
+            ratio_reports.append({
+                "ridge_ratio": ratio,
+                "input_map": {"fit": input_fit, "selection": input_selection},
+                "output_map": {"fit": output_fit, "selection": output_selection},
+                "candidate_shapes": {
+                    "gate": list(mapped_gate.shape),
+                    "up": list(mapped_up.shape),
+                    "down": list(mapped_down.shape),
+                },
+                "candidate_tensor_sha256": {
+                    "gate": hashlib.sha256(mapped_gate.contiguous().numpy().tobytes()).hexdigest(),
+                    "up": hashlib.sha256(mapped_up.contiguous().numpy().tobytes()).hexdigest(),
+                    "down": hashlib.sha256(mapped_down.contiguous().numpy().tobytes()).hexdigest(),
+                },
+                "candidate_weights_persisted": False,
+            })
         reports.append({
             "donor_layer": layer,
             "onecore_unique_block": block,
             "cycles_tied": 3,
-            "calibration_word_spans": int(x1_fit.shape[0]),
-            "heldout_word_spans": int(x1_test.shape[0]),
-            "ridge_ratio": ridge_ratio,
-            "input_map": {"fit": input_fit, "heldout": in_test},
-            "output_map": {"fit": output_fit, "heldout": out_test},
-            "candidate_shapes": {
-                "gate": list(mapped_gate.shape),
-                "up": list(mapped_up.shape),
-                "down": list(mapped_down.shape),
-            },
-            "candidate_tensor_sha256": {
-                "gate": hashlib.sha256(mapped_gate.contiguous().numpy().tobytes()).hexdigest(),
-                "up": hashlib.sha256(mapped_up.contiguous().numpy().tobytes()).hexdigest(),
-                "down": hashlib.sha256(mapped_down.contiguous().numpy().tobytes()).hexdigest(),
-            },
-            "candidate_weights_persisted": False,
+            "map_fit_word_spans": int(x1_fit.shape[0]),
+            "selection_word_spans": int(x1_selection.shape[0]),
+            "ridge_candidates": ratio_reports,
         })
     return {
         "method": "shared_three_cycle_ridge_input_and_output_coordinate_maps",
-        "calibration_documents": calibration_documents,
-        "heldout_documents": count - calibration_documents,
-        "ridge_ratio": ridge_ratio,
+        "map_fit_documents": map_fit_documents,
+        "hyperparameter_selection_documents": selection_documents,
+        "final_heldout_documents": count - map_fit_documents - selection_documents,
+        "ridge_ratios": list(ratios),
         "maps_are_analytic_least_squares_not_optimizer_training": True,
+        "final_heldout_documents_used_for_fit_or_selection": False,
         "candidate_weights_saved_or_loaded_into_onecore": False,
         "blocks": reports,
-    }, candidates
+    }, candidates_by_ratio
+
+
+def select_best_ridge_ratio(selection_errors: dict[float, float]) -> float:
+    """Choose a regularization value using selection-split errors only."""
+    if not selection_errors:
+        raise ValueError("selection_errors cannot be empty")
+    normalized: dict[float, float] = {}
+    for ratio, error in selection_errors.items():
+        ratio = float(ratio)
+        error = float(error)
+        if not 0.0 < ratio <= 1.0 or not math.isfinite(error) or error < 0.0:
+            raise ValueError("ridge selection requires valid ratios and finite non-negative errors")
+        normalized[ratio] = error
+    return min(normalized, key=lambda ratio: (normalized[ratio], ratio))
 
 
 def _evaluate_candidate_mlp_tokenwise(
     documents: list[str],
     tokenizer_path: str | Path,
     seed: int,
-    candidate_weights: dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
+    candidate_weights_by_ratio: dict[float, dict[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]],
     *,
     first_document: int,
+    selection_documents: int,
 ) -> dict[str, Any]:
-    """Compare memory-only candidate MLPs to a scratch OneCore MLP on exact held-out tokens."""
+    """Evaluate every memory-only candidate on selection and final-heldout tokens in one scratch-OneCore pass."""
     from tokenizers import Tokenizer
     from .config import V3Config
 
     cfg = V3Config()
     if not cfg.is_canonical:
         raise ValueError("candidate evaluation requires canonical corrected-spec-3")
+    ratios = tuple(sorted(float(value) for value in candidate_weights_by_ratio))
+    if not ratios or selection_documents < 1:
+        raise ValueError("candidate sweep and selection-document count must be non-empty")
+    if first_document < 0 or first_document + selection_documents >= len(documents):
+        raise ValueError("selection and final-heldout ranges are outside the probe documents")
+    blocks = sorted(candidate_weights_by_ratio[ratios[0]])
+    if not blocks or any(set(candidate_weights_by_ratio[ratio]) != set(blocks) for ratio in ratios):
+        raise ValueError("every ridge candidate must provide the same OneCore block set")
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
     selected_documents = documents[first_document:]
     encoded = [tokenizer.encode(text, add_special_tokens=False) for text in selected_documents]
@@ -578,15 +626,22 @@ def _evaluate_candidate_mlp_tokenwise(
         raise ValueError("candidate evaluation encountered an empty OneCore token sequence")
     torch.manual_seed(seed)
     model = cfg.build_model().cpu().eval()
-    accumulators = {
-        block: {
-            cycle: {
-                "diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
-                "dot": 0.0, "token_cosine_sum": 0.0, "tokens": 0,
-            }
-            for cycle in range(cfg.recurrent_cycles)
+
+    def empty_stats():
+        return {
+            "diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
+            "dot": 0.0, "token_cosine_sum": 0.0, "tokens": 0,
         }
-        for block in candidate_weights
+
+    accumulators = {
+        split: {
+            ratio: {
+                block: {cycle: empty_stats() for cycle in range(cfg.recurrent_cycles)}
+                for block in blocks
+            }
+            for ratio in ratios
+        }
+        for split in ("selection", "final_heldout")
     }
     for start in range(0, len(ids), BATCH):
         local_indices = list(range(start, min(start + BATCH, len(ids))))
@@ -594,46 +649,50 @@ def _evaluate_candidate_mlp_tokenwise(
         batch = torch.zeros((len(local_indices), max(lengths)), dtype=torch.long)
         for row, local_index in enumerate(local_indices):
             batch[row, :lengths[row]] = torch.tensor(ids[local_index], dtype=torch.long)
-        calls = {block: 0 for block in candidate_weights}
-        pending: dict[int, torch.Tensor] = {}
+        calls = {block: 0 for block in blocks}
+        pending: dict[int, dict[float, torch.Tensor]] = {}
         handles = []
 
         def pre_hook_for(block_index: int):
-            gate, up, down = candidate_weights[block_index]
             def hook(_module: Any, args: tuple[torch.Tensor, ...]) -> None:
                 cycle = calls[block_index]
                 calls[block_index] += 1
                 if cycle >= cfg.recurrent_cycles:
                     raise RuntimeError("candidate MLP observed more recurrent cycles than configured")
                 hidden = args[0].detach().float()
-                pending[block_index] = swiglu(hidden, gate, up, down)
+                pending[block_index] = {
+                    ratio: swiglu(hidden, *candidate_weights_by_ratio[ratio][block_index])
+                    for ratio in ratios
+                }
             return hook
 
         def output_hook_for(block_index: int):
             def hook(_module: Any, _args: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
                 cycle = calls[block_index] - 1
-                candidate = pending.pop(block_index, None)
-                if candidate is None or not 0 <= cycle < cfg.recurrent_cycles:
+                candidate_outputs = pending.pop(block_index, None)
+                if candidate_outputs is None or not 0 <= cycle < cfg.recurrent_cycles:
                     raise RuntimeError("candidate/reference MLP hook ordering is inconsistent")
-                if not isinstance(output, torch.Tensor) or output.shape != candidate.shape:
+                if not isinstance(output, torch.Tensor) or any(
+                    prediction.shape != output.shape for prediction in candidate_outputs.values()
+                ):
                     raise RuntimeError("candidate MLP output shape differs from OneCore reference")
                 reference = output.detach().float()
-                prediction = candidate.detach().float()
-                stats = accumulators[block_index][cycle]
-                for row, length in enumerate(lengths):
+                for row, (local_index, length) in enumerate(zip(local_indices, lengths)):
+                    split = "selection" if local_index < selection_documents else "final_heldout"
                     ref_row = reference[row, :length]
-                    pred_row = prediction[row, :length]
-                    diff = ref_row - pred_row
-                    stats["diff_sq"] += float(diff.square().sum())
-                    stats["reference_sq"] += float(ref_row.square().sum())
-                    stats["candidate_sq"] += float(pred_row.square().sum())
-                    stats["dot"] += float((ref_row * pred_row).sum())
-                    cosine = F.cosine_similarity(ref_row, pred_row, dim=-1)
-                    stats["token_cosine_sum"] += float(cosine.sum())
-                    stats["tokens"] += int(length)
+                    for ratio, candidate in candidate_outputs.items():
+                        pred_row = candidate[row, :length].detach().float()
+                        diff = ref_row - pred_row
+                        stats = accumulators[split][ratio][block_index][cycle]
+                        stats["diff_sq"] += float(diff.square().sum())
+                        stats["reference_sq"] += float(ref_row.square().sum())
+                        stats["candidate_sq"] += float(pred_row.square().sum())
+                        stats["dot"] += float((ref_row * pred_row).sum())
+                        stats["token_cosine_sum"] += float(F.cosine_similarity(ref_row, pred_row, dim=-1).sum())
+                        stats["tokens"] += int(length)
             return hook
 
-        for block_index in candidate_weights:
+        for block_index in blocks:
             module = model.blocks[block_index].mlp
             handles.append(module.register_forward_pre_hook(pre_hook_for(block_index)))
             handles.append(module.register_forward_hook(output_hook_for(block_index)))
@@ -646,132 +705,91 @@ def _evaluate_candidate_mlp_tokenwise(
         if any(calls[block] != cfg.recurrent_cycles for block in calls):
             raise RuntimeError("OneCore candidate evaluation did not visit every recurrent cycle")
 
-    reports = []
-    for block, cycles in accumulators.items():
+    def summarize_cycles(cycles: dict[int, dict[str, float]]) -> dict[str, Any]:
         per_cycle = []
-        total = {"diff_sq": 0.0, "reference_sq": 0.0, "candidate_sq": 0.0,
-                 "dot": 0.0, "token_cosine_sum": 0.0, "tokens": 0}
+        total = empty_stats()
         for cycle, stats in cycles.items():
             total = {key: total[key] + stats[key] for key in total}
-            ref_norm, cand_norm = math.sqrt(stats["reference_sq"]), math.sqrt(stats["candidate_sq"])
+            ref_norm = math.sqrt(stats["reference_sq"])
+            cand_norm = math.sqrt(stats["candidate_sq"])
             per_cycle.append({
-                "cycle": cycle,
-                "tokens": stats["tokens"],
+                "cycle": cycle, "tokens": stats["tokens"],
                 "relative_output_error": math.sqrt(stats["diff_sq"]) / max(ref_norm, 1e-12),
                 "flattened_cosine_similarity": stats["dot"] / max(ref_norm * cand_norm, 1e-12),
                 "mean_token_cosine_similarity": stats["token_cosine_sum"] / max(stats["tokens"], 1),
                 "reference_rms": math.sqrt(stats["reference_sq"] / max(stats["tokens"] * cfg.width, 1)),
                 "candidate_rms": math.sqrt(stats["candidate_sq"] / max(stats["tokens"] * cfg.width, 1)),
             })
-        ref_norm, cand_norm = math.sqrt(total["reference_sq"]), math.sqrt(total["candidate_sq"])
-        reports.append({
-            "onecore_unique_block": block,
-            "heldout_documents": len(selected_documents),
-            "cycles_tied": cfg.recurrent_cycles,
-            "heldout_tokens_all_cycles": total["tokens"],
+        ref_norm = math.sqrt(total["reference_sq"])
+        cand_norm = math.sqrt(total["candidate_sq"])
+        return {
             "aggregate": {
                 "relative_output_error": math.sqrt(total["diff_sq"]) / max(ref_norm, 1e-12),
                 "flattened_cosine_similarity": total["dot"] / max(ref_norm * cand_norm, 1e-12),
                 "mean_token_cosine_similarity": total["token_cosine_sum"] / max(total["tokens"], 1),
                 "reference_rms": math.sqrt(total["reference_sq"] / max(total["tokens"] * cfg.width, 1)),
                 "candidate_rms": math.sqrt(total["candidate_sq"] / max(total["tokens"] * cfg.width, 1)),
+                "tokens_all_cycles": total["tokens"],
             },
             "per_cycle": per_cycle,
-        })
+        }
+
+    sweep_results = {}
+    for ratio in ratios:
+        sweep_results[ratio] = {
+            split: {
+                block: summarize_cycles(accumulators[split][ratio][block])
+                for block in blocks
+            }
+            for split in ("selection", "final_heldout")
+        }
+    chosen_by_block = {}
+    for block in blocks:
+        selection_errors = {
+            ratio: sweep_results[ratio]["selection"][block]["aggregate"]["relative_output_error"]
+            for ratio in ratios
+        }
+        selected_ratio = select_best_ridge_ratio(selection_errors)
+        chosen_by_block[block] = {
+            "selected_ridge_ratio": selected_ratio,
+            "selection_relative_output_errors": {
+                str(ratio): selection_errors[ratio] for ratio in ratios
+            },
+            "selection_metrics": sweep_results[selected_ratio]["selection"][block],
+            "final_heldout_metrics": sweep_results[selected_ratio]["final_heldout"][block],
+        }
     del model
     return {
-        "method": "exact_token_level_candidate_swiglu_vs_scratch_onecore_mlp_output",
-        "evaluation_split": "heldout_documents_from_external_train_probe",
+        "method": "exact_token_level_memory_only_swiglu_candidates_on_disjoint_selection_and_final_heldout_documents",
+        "map_fit_documents": first_document,
+        "hyperparameter_selection_documents": selection_documents,
+        "final_heldout_documents": len(documents) - first_document - selection_documents,
+        "ridge_ratios": list(ratios),
         "candidate_weights_are_memory_only": True,
         "onecore_checkpoint_loaded_or_written": False,
         "onecore_weights_updated": False,
         "optimizer_updates": 0,
-        "blocks": reports,
+        "hyperparameters_selected_from_final_heldout": False,
+        "sweep": [
+            {
+                "ridge_ratio": ratio,
+                "selection_blocks": [
+                    {"onecore_unique_block": block, **sweep_results[ratio]["selection"][block]}
+                    for block in blocks
+                ],
+                "final_heldout_blocks": [
+                    {"onecore_unique_block": block, **sweep_results[ratio]["final_heldout"][block]}
+                    for block in blocks
+                ],
+            }
+            for ratio in ratios
+        ],
+        "selected_per_block": [
+            {"onecore_unique_block": block, **chosen_by_block[block]}
+            for block in blocks
+        ],
     }
 
-def _probe_documents(count: int) -> tuple[list[str], str, str]:
-    from datasets import load_dataset
-    from huggingface_hub import HfApi
-    revision = str(HfApi().dataset_info(PROBE_REPO).sha)
-    stream = load_dataset(PROBE_REPO, name=PROBE_CONFIG, split=PROBE_SPLIT,
-                          streaming=True, revision=revision)
-    docs, seen = [], set()
-    for row in stream:
-        raw = row.get("text")
-        if not isinstance(raw, str) or len(raw.strip()) < 200: continue
-        value = raw.strip()[:6000]
-        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
-        if digest in seen: continue
-        seen.add(digest); docs.append(value)
-        if len(docs) == count: break
-    if len(docs) != count: raise RuntimeError(f"only {len(docs)} unique Arabic docs; expected {count}")
-    sample_sha = hashlib.sha256("\n".join(hashlib.sha256(x.encode()).hexdigest() for x in docs).encode()).hexdigest()
-    return docs, sample_sha, revision
-
-def _study_layer(layer: int, gate: torch.Tensor, up: torch.Tensor, down: torch.Tensor,
-                 calibration: torch.Tensor, heldout: torch.Tensor) -> dict[str, Any]:
-    gate, up, down = gate.float(), up.float(), down.float()
-    calibration, heldout = calibration.float(), heldout.float()
-    reference = swiglu(heldout, gate, up, down)
-    ws = weight_scores(gate, up, down)
-    acts = activation_scores(gate, up, down, calibration)
-    keep_w, keep_a = select_neurons(ws, TARGET_HIDDEN), select_neurons(acts, TARGET_HIDDEN)
-    gen = torch.Generator().manual_seed(20261201 + layer)
-    keep_r = torch.randperm(gate.shape[0], generator=gen)[:TARGET_HIDDEN].sort().values
-
-    def prune(keep):
-        output = swiglu(heldout, gate[keep], up[keep], down[:, keep])
-        return metrics(reference, output) | {
-            "retained_weight_score_mass": float(ws[keep].sum()/ws.sum().clamp_min(1e-20)),
-            "retained_activation_score_mass": float(acts[keep].sum()/acts.sum().clamp_min(1e-20)),
-        }
-
-    stacked = torch.cat((gate, up), dim=0)
-    left, singular, right = torch.linalg.svd(stacked, full_matrices=False)
-    energy = singular.square()
-    cumulative = torch.cumsum(energy, 0)/energy.sum().clamp_min(1e-20)
-    def rank_for(p):
-        return int(torch.searchsorted(cumulative, torch.tensor(p, dtype=cumulative.dtype)).item()) + 1
-    spectrum = {
-        "matrix_shape": list(stacked.shape), "singular_values": int(singular.numel()),
-        "rank_for_90pct_energy": rank_for(.90), "rank_for_95pct_energy": rank_for(.95),
-        "rank_for_99pct_energy": rank_for(.99),
-        "top_16_energy_fraction": float(cumulative[min(15,cumulative.numel()-1)].clamp(0,1)),
-    }
-    svd_rows, split = [], gate.shape[0]
-    base_norm = stacked.norm().clamp_min(1e-12)
-    for rank in SVD_RANKS:
-        approx = (left[:,:rank]*singular[:rank].unsqueeze(0)) @ right[:rank]
-        g, u = approx[:split], approx[split:]
-        candidate = swiglu(heldout, g, u, down)
-        item = {
-            "rank": rank,
-            "retained_spectral_energy": float((energy[:rank].sum()/energy.sum().clamp_min(1e-20)).clamp(0,1)),
-            "relative_stacked_weight_error": float((stacked-approx).norm()/base_norm),
-        } | metrics(reference,candidate)
-        h = F.silu(F.linear(calibration,g))*F.linear(calibration,u)
-        score = h.square().mean(0).sqrt()*down.norm(dim=0)
-        keep = select_neurons(score,TARGET_HIDDEN)
-        item["combined_with_2730_neuron_pruning"] = metrics(reference,swiglu(heldout,g[keep],u[keep],down[:,keep]))
-        svd_rows.append(item)
-
-    return {
-        "donor_layer": layer, "mapped_unique_block_index": LAYERS.index(layer),
-        "calibration_tokens": int(calibration.shape[0]), "heldout_tokens": int(heldout.shape[0]),
-        "donor_hidden_width": int(gate.shape[0]), "target_hidden_width": TARGET_HIDDEN,
-        "target_shapes": {"gate":[TARGET_HIDDEN,int(gate.shape[1])],
-                          "up":[TARGET_HIDDEN,int(up.shape[1])],
-                          "down":[int(down.shape[0]),TARGET_HIDDEN]},
-        "weight_only_pruning": prune(keep_w),
-        "activation_aware_pruning": prune(keep_a),
-        "random_pruning_baseline": prune(keep_r),
-        "joint_gate_up_svd": {"spectrum":spectrum,"ranks":svd_rows},
-        "donor_tensor_sha256": {
-            "gate":hashlib.sha256(gate.contiguous().numpy().tobytes()).hexdigest(),
-            "up":hashlib.sha256(up.contiguous().numpy().tobytes()).hexdigest(),
-            "down":hashlib.sha256(down.contiguous().numpy().tobytes()).hexdigest(),
-        },
-    }
 
 def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
@@ -843,15 +861,16 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
         donor_word_inputs,donor_word_outputs,onecore_word_inputs,onecore_word_outputs,
         calibration_documents=48,
     )
-    linear_map_report,candidate_weights=_fit_shared_linear_weight_maps(
+    linear_map_report,candidate_weights_by_ratio=_fit_shared_linear_weight_maps(
         donor_word_inputs,donor_pruned_outputs,onecore_word_inputs,onecore_word_outputs,
-        pruned_weights,calibration_documents=48,ridge_ratio=1e-3,
+        pruned_weights,map_fit_documents=36,selection_documents=12,
     )
     tokenwise_candidate_report=_evaluate_candidate_mlp_tokenwise(
-        docs,tokenizer_path,scratch_seed,candidate_weights,first_document=48,
+        docs,tokenizer_path,scratch_seed,candidate_weights_by_ratio,
+        first_document=36,selection_documents=12,
     )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
-    del onecore_word_inputs, onecore_word_outputs, candidate_weights, pruned_weights
+    del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
     gc.collect()
     return {
         "format_version":3,"status":"completed_real_weight_decomposition",
@@ -859,6 +878,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
                  "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
                       "documents":DOCS,"calibration_documents":48,"heldout_documents":48,
+                      "ridge_map_fit_documents":36,"ridge_map_selection_documents":12,"ridge_final_heldout_documents":48,
                       "max_tokens_per_document":MAX_TOKENS,"ordered_document_hash_sha256":sample_sha,"raw_text_saved":False},
         "onecore_target":{"architecture_version":cfg.architecture_version,"config_sha256":cfg.fingerprint,
                           "trainable_parameters":86152897,"text_vocab_size":32000,"unified_vocab_size":33048,
@@ -878,7 +898,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str) -> dict[str
                     "onecore_checkpoint_loaded_or_written":False,"onecore_weights_modified":False,
                     "optimizer_updates":0,"tokenizer_or_corpus_modified":False,"donor_weights_saved":False,
                     "validation_or_test_rows_used":0},
-        "decision":"research_only_not_approved_for_grafting; shared ridge maps and memory-only transformed SwiGLU candidates are evaluated at token level against scratch OneCore and do not certify whole-model quality",
+        "decision":"research_only_not_approved_for_grafting; ridge regularization is selected on a disjoint selection slice and measured on a separate final held-out slice; MLP-level transfer does not certify whole-model quality",
     }
 
 def main(argv=None):

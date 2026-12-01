@@ -141,3 +141,72 @@ def test_coordinate_transformed_swiglu_weights_preserve_expected_shapes_and_mapp
     assert torch.allclose(actual,expected,atol=2e-5,rtol=2e-5)
     assert mapped[0].shape==(hidden,width) and mapped[1].shape==(hidden,width)
     assert mapped[2].shape==(width,hidden)
+
+
+def test_ridge_ratio_selection_uses_only_explicit_selection_errors():
+    from onecore.v3.donor_weight_decomposition import select_best_ridge_ratio
+    # A different held-out score is intentionally not accepted as an argument.
+    assert select_best_ridge_ratio({1e-5: 0.31, 1e-4: 0.20, 1e-3: 0.12, 1e-2: 0.18}) == 1e-3
+
+def test_ridge_ratio_selection_rejects_empty_invalid_and_nonfinite_values():
+    from onecore.v3.donor_weight_decomposition import select_best_ridge_ratio
+    with pytest.raises(ValueError):
+        select_best_ridge_ratio({})
+    with pytest.raises(ValueError):
+        select_best_ridge_ratio({0.0: 0.2})
+    with pytest.raises(ValueError):
+        select_best_ridge_ratio({1e-3: float("nan")})
+    with pytest.raises(ValueError):
+        select_best_ridge_ratio({1e-3: -0.1})
+
+def test_ridge_map_sweep_keeps_fit_selection_and_final_heldout_disjoint():
+    from onecore.v3.donor_weight_decomposition import (
+        _fit_shared_linear_weight_maps, swiglu,
+    )
+    gen=torch.Generator().manual_seed(67)
+    width, hidden, docs_n = 8, 12, 3
+    layers=(3,10,17,24)
+    donor_inputs=[{} for _ in range(docs_n)]
+    donor_outputs=[{} for _ in range(docs_n)]
+    one_inputs=[{} for _ in range(docs_n)]
+    one_outputs=[{} for _ in range(docs_n)]
+    pruned={}
+    for layer,block in zip(layers,range(4)):
+        gate=torch.randn(hidden,width,generator=gen)*0.1
+        up=torch.randn(hidden,width,generator=gen)*0.1
+        down=torch.randn(width,hidden,generator=gen)*0.1
+        pruned[layer]=(gate,up,down)
+        raw_in=torch.randn(width,width,generator=gen)
+        c,_=torch.linalg.qr(raw_in)
+        raw_out=torch.randn(width,width,generator=gen)
+        b,_=torch.linalg.qr(raw_out)
+        for doc_index,n_spans in enumerate((300,150,150)):
+            donor_inputs[doc_index][layer]={}
+            donor_outputs[doc_index][layer]={}
+            for cycle in range(3):
+                one_inputs[doc_index].setdefault(block,{})[cycle]={}
+                one_outputs[doc_index].setdefault(block,{})[cycle]={}
+            for token in range(n_spans):
+                span=(doc_index,token)
+                x_donor=torch.randn(width,generator=gen)
+                y_donor=swiglu(x_donor.unsqueeze(0),gate,up,down).squeeze(0)
+                donor_inputs[doc_index][layer][span]=x_donor
+                donor_outputs[doc_index][layer][span]=y_donor
+                x_one=x_donor @ c.T
+                y_one=y_donor @ b
+                for cycle in range(3):
+                    one_inputs[doc_index][block][cycle][span]=x_one + torch.randn(width,generator=gen)*1e-4
+                    one_outputs[doc_index][block][cycle][span]=y_one + torch.randn(width,generator=gen)*1e-4
+    report,candidates=_fit_shared_linear_weight_maps(
+        donor_inputs,donor_outputs,one_inputs,one_outputs,pruned,
+        map_fit_documents=1,selection_documents=1,ridge_ratios=(1e-5,1e-3,1e-1),
+    )
+    assert report["map_fit_documents"]==1
+    assert report["hyperparameter_selection_documents"]==1
+    assert report["final_heldout_documents"]==1
+    assert report["final_heldout_documents_used_for_fit_or_selection"] is False
+    assert tuple(sorted(candidates))==(1e-5,1e-3,1e-1)
+    assert all(set(candidates[r])==set(range(4)) for r in candidates)
+    assert all(len(block["ridge_candidates"])==3 for block in report["blocks"])
+    assert all(block["map_fit_word_spans"]==900 for block in report["blocks"])
+    assert all(block["selection_word_spans"]==450 for block in report["blocks"])
