@@ -162,8 +162,10 @@ jobs:
         id: resource-report
         run: |
           python - <<'PY'
-          import hashlib, json, os, shutil
+          import hashlib, json, os, shutil, sys
           from pathlib import Path
+          sys.path.insert(0, "onecore-ai/src")
+          from onecore.v3.resource_evidence import verify_resource_benchmark_report_integrity
           root = Path(os.environ["RUNNER_TEMP"])
           reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
           metadata_path = root / "onecore-v3-resource-artifact.json"
@@ -172,6 +174,7 @@ jobs:
           metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
           report_path = reports[0]
           report = json.loads(report_path.read_text(encoding="utf-8"))
+          verify_resource_benchmark_report_integrity(report)
           if report.get("status") != "measured" or report.get("optimizer_updates") != 0:
               raise SystemExit("resource report is not a measured zero-optimizer-update CPU benchmark")
           expected_name = f"onecore-v3-resource-benchmark-{metadata.get('run_id')}"

@@ -262,3 +262,93 @@ def test_resource_evidence_rejects_report_identity_mismatch(field, value, messag
         resource_evidence.verify_resource_benchmark_report_binding(
             report, _verified_metadata()
         )
+
+
+
+def _measured_report_fixture():
+    families = ("text", "tool", "image", "audio", "video")
+    return {
+        "format_version": 1,
+        "status": "measured",
+        "benchmark_kind": "cpu_v3_joint_loader_plus_per_family_diagnostics_and_joint_objective_without_optimizer_step",
+        "optimizer_updates": 0,
+        "optimizer_state_allocated": True,
+        "cpu": {"cuda_available": False, "threads": 4},
+        "config_sha256": "c" * 64,
+        "model_report": {
+            "architecture_version": "onecore-v3-corrected-spec-3",
+            "trainable_parameters": 86_152_897,
+            "config_sha256": "c" * 64,
+            "quality_certified": False,
+            "promotion_status": "blocked_pending_measured_heldout_evaluation_and_approved_thresholds",
+        },
+        "manifest_gate": {"passed": True},
+        "manifest_bundle_sha256": "a" * 64,
+        "train_manifest_sha256": "b" * 64,
+        "benchmarks": [
+            {
+                "family": family,
+                "status": "success",
+                "optimizer_step_executed": False,
+                "iterations": 5,
+                "measured_iterations": 5,
+                "peak_rss_bytes": 1000,
+                "process_tree_peak_rss_bytes_observed": 1200,
+                "inference_units_per_second": 1.5,
+                "forward_backward_units_per_second": 0.75,
+            }
+            for family in families
+        ],
+        "data_loader_benchmark": {
+            "status": "success",
+            "optimizer_updates": 0,
+            "checkpoint_writes": 0,
+            "checkpointable": False,
+            "cuda_available": False,
+            "measured_joint_steps": 20,
+            "five_family_micro_batches_per_second": 10.0,
+        },
+        "joint_training_memory": {
+            "status": "success",
+            "optimizer_updates": 0,
+            "optimizer_step_executed": False,
+            "optimizer_state_allocated": True,
+            "optimizer_state_bytes": 1000,
+            "parameter_count": 86_152_897,
+            "family_results": {family: {} for family in families},
+        },
+        "memory_accounting": {
+            "parent_process_peak_rss_bytes": 1000,
+            "max_worker_process_peak_rss_bytes": 2000,
+            "observed_process_tree_peak_rss_bytes": 2500,
+            "conservative_process_tree_rss_upper_bound_bytes": 3000,
+        },
+    }
+
+
+def test_resource_report_integrity_accepts_only_successful_five_family_zero_update_measurements():
+    report = _measured_report_fixture()
+    resource_evidence.verify_resource_benchmark_report_integrity(report)
+
+
+@pytest.mark.parametrize(
+    "mutation,message",
+    [
+        (lambda r: r.update(status="failed"), "not a completed measured report"),
+        (lambda r: r.update(optimizer_updates=1), "zero optimizer updates"),
+        (lambda r: r["benchmarks"].pop(), "too few per-family"),
+        (lambda r: r["benchmarks"][0].update(status="failed"), "case 0 did not succeed"),
+        (lambda r: r["benchmarks"][0].update(optimizer_step_executed=True), "executed an optimizer step"),
+        (lambda r: r["data_loader_benchmark"].update(status="failed"), "data-loader measurement did not pass"),
+        (lambda r: r["joint_training_memory"].update(optimizer_step_executed=True), "joint five-family"),
+        (lambda r: r["model_report"].update(trainable_parameters=57_579_201), "does not match"),
+        (lambda r: r["cpu"].update(cuda_available=True), "CPU-only runtime"),
+        (lambda r: r["memory_accounting"].update(conservative_process_tree_rss_upper_bound_bytes=1), "below the measured observed peak"),
+    ],
+)
+def test_resource_report_integrity_rejects_partial_or_unsafe_measurements(mutation, message):
+    report = _measured_report_fixture()
+    mutation(report)
+    with pytest.raises(ValueError, match=message):
+        resource_evidence.verify_resource_benchmark_report_integrity(report)
+

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -213,6 +214,134 @@ def verify_resource_benchmark_report_binding(
         raise ValueError("resource benchmark report ref does not match the canonical V3 branch")
     if report.get("github_sha") != head_sha:
         raise ValueError("resource benchmark report commit SHA does not match verified artifact metadata")
+
+
+
+def verify_resource_benchmark_report_integrity(report: dict[str, Any]) -> None:
+    """Fail closed unless every required real-corpus CPU measurement actually succeeded."""
+    if not isinstance(report, dict):
+        raise ValueError("resource benchmark report must be a JSON object")
+    if report.get("format_version") != 1 or report.get("status") != "measured":
+        raise ValueError("resource benchmark report is not a completed measured report")
+    if report.get("benchmark_kind") != (
+        "cpu_v3_joint_loader_plus_per_family_diagnostics_and_joint_objective_without_optimizer_step"
+    ):
+        raise ValueError("resource benchmark report has an unexpected benchmark kind")
+    if report.get("optimizer_updates") != 0 or report.get("optimizer_state_allocated") is not True:
+        raise ValueError("resource benchmark must allocate AdamW state but perform zero optimizer updates")
+
+    cpu = report.get("cpu")
+    if (
+        not isinstance(cpu, dict)
+        or cpu.get("cuda_available") is not False
+        or isinstance(cpu.get("threads"), bool)
+        or not isinstance(cpu.get("threads"), int)
+        or cpu["threads"] < 1
+    ):
+        raise ValueError("resource benchmark must contain a valid CPU-only runtime record")
+
+    model = report.get("model_report")
+    if (
+        not isinstance(model, dict)
+        or model.get("architecture_version") != "onecore-v3-corrected-spec-3"
+        or model.get("trainable_parameters") != 86_152_897
+        or model.get("quality_certified") is not False
+        or model.get("promotion_status") != "blocked_pending_measured_heldout_evaluation_and_approved_thresholds"
+    ):
+        raise ValueError("resource benchmark model report does not match the untrained canonical corrected-spec-3 model")
+    config_sha = report.get("config_sha256")
+    if (
+        not isinstance(config_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", config_sha)
+        or model.get("config_sha256") != config_sha
+    ):
+        raise ValueError("resource benchmark config fingerprint is missing or inconsistent")
+
+    manifest_gate = report.get("manifest_gate")
+    if not isinstance(manifest_gate, dict) or manifest_gate.get("passed") is not True:
+        raise ValueError("resource benchmark did not pass the immutable real-corpus manifest gate")
+    for field in ("manifest_bundle_sha256", "train_manifest_sha256"):
+        value = report.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError(f"resource benchmark is missing a valid {field}")
+
+    expected_families = {"text", "tool", "image", "audio", "video"}
+    cases = report.get("benchmarks")
+    if not isinstance(cases, list) or len(cases) < len(expected_families):
+        raise ValueError("resource benchmark has too few per-family measurement cases")
+    observed_families: set[str] = set()
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict) or case.get("status") != "success":
+            raise ValueError(f"resource benchmark per-family case {index} did not succeed")
+        family = case.get("family")
+        if family not in expected_families:
+            raise ValueError(f"resource benchmark case {index} has an unknown family")
+        observed_families.add(family)
+        if case.get("optimizer_step_executed") is not False:
+            raise ValueError(f"resource benchmark case {index} executed an optimizer step")
+        iterations = case.get("iterations")
+        measured = case.get("measured_iterations")
+        if (
+            isinstance(iterations, bool) or not isinstance(iterations, int)
+            or iterations < 5 or measured != iterations
+        ):
+            raise ValueError(f"resource benchmark case {index} lacks the required measured iterations")
+        for field in ("peak_rss_bytes", "process_tree_peak_rss_bytes_observed"):
+            value = case.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"resource benchmark case {index} has invalid {field}")
+        for field in ("inference_units_per_second", "forward_backward_units_per_second"):
+            value = case.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"resource benchmark case {index} has invalid {field}")
+    if observed_families != expected_families:
+        missing = sorted(expected_families - observed_families)
+        raise ValueError(f"resource benchmark omitted required families: {missing}")
+
+    loader = report.get("data_loader_benchmark")
+    if (
+        not isinstance(loader, dict)
+        or loader.get("status") != "success"
+        or loader.get("optimizer_updates") != 0
+        or loader.get("checkpoint_writes") != 0
+        or loader.get("checkpointable") is not False
+        or loader.get("cuda_available") is not False
+        or loader.get("measured_joint_steps", 0) < 1
+        or loader.get("five_family_micro_batches_per_second", 0) <= 0
+    ):
+        raise ValueError("resource benchmark production five-family data-loader measurement did not pass")
+
+    joint = report.get("joint_training_memory")
+    joint_families = joint.get("family_results") if isinstance(joint, dict) else None
+    if (
+        not isinstance(joint, dict)
+        or joint.get("status") != "success"
+        or joint.get("optimizer_updates") != 0
+        or joint.get("optimizer_step_executed") is not False
+        or joint.get("optimizer_state_allocated") is not True
+        or joint.get("optimizer_state_bytes", 0) <= 0
+        or joint.get("parameter_count") != 86_152_897
+        or not isinstance(joint_families, dict)
+        or set(joint_families) != expected_families
+    ):
+        raise ValueError("resource benchmark joint five-family objective/AdamW-state measurement did not pass")
+
+    memory = report.get("memory_accounting")
+    if not isinstance(memory, dict):
+        raise ValueError("resource benchmark is missing process-tree memory accounting")
+    memory_values = {}
+    for field in (
+        "parent_process_peak_rss_bytes",
+        "max_worker_process_peak_rss_bytes",
+        "observed_process_tree_peak_rss_bytes",
+        "conservative_process_tree_rss_upper_bound_bytes",
+    ):
+        value = memory.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"resource benchmark has invalid memory metric: {field}")
+        memory_values[field] = value
+    if memory_values["conservative_process_tree_rss_upper_bound_bytes"] < memory_values["observed_process_tree_peak_rss_bytes"]:
+        raise ValueError("conservative process-tree memory bound is below the measured observed peak")
 
 
 def main(argv: list[str] | None = None) -> int:
