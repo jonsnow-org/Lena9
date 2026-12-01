@@ -116,3 +116,142 @@ def test_step_zero_checkpoint_uses_the_trainers_shared_lambda_scheduler(tmp_path
             _learning_rate_multiplier(step, warmup_steps=200, total_steps=20000),
             rel=0, abs=1e-12,
         )
+
+
+def test_checkpoint_audit_applies_and_retains_validated_initial_mlp_candidate(tmp_path):
+    import torch
+
+    config = _config()
+    manifest_sha = "d" * 64
+    weights = {
+        0: (
+            torch.full((config.hidden_size, config.width), 0.25),
+            torch.full((config.hidden_size, config.width), 0.5),
+            torch.full((config.width, config.hidden_size), 0.75),
+        )
+    }
+    result = audit_checkpoint_round_trip(
+        config=config,
+        tokenizer_json=_tokenizer_json(config.text_vocab_size),
+        manifest_sha256=manifest_sha,
+        data_state=_data_state(manifest_sha),
+        output_directory=tmp_path,
+        run_id="donor-candidate-audit-test",
+        initial_mlp_weights=weights,
+        initialization_lineage={"kind": "test-fixture", "candidate_sha256": "e" * 64},
+        retain_checkpoint=True,
+    )
+    assert result["status"] == "passed"
+    assert result["global_step"] == 0
+    assert result["optimizer_updates"] == 0
+    assert result["checkpoint_file_retained"] is True
+    assert (tmp_path / "checkpoint-audit-step-000000.pt").is_file()
+    assert result["initialization_evidence"]["parameter_count_unchanged"] is True
+    assert result["parent_lineage"]["initialization"]["kind"] == "test-fixture"
+
+
+def test_candidate_artifact_round_trip_verifies_file_and_tensor_hashes(tmp_path):
+    import torch
+    from onecore.v3.candidate import save_calibrated_mlp_candidate, load_calibrated_mlp_candidate
+
+    class FixtureConfig:
+        width = 8
+        hidden_size = 12
+        unique_blocks = 2
+        architecture_version = "onecore-v3-test-fixture"
+        fingerprint = "f" * 64
+        is_canonical = True
+
+    config = FixtureConfig()
+    weights = {
+        block: (
+            torch.full((12, 8), 0.1 + block),
+            torch.full((12, 8), 0.2 + block),
+            torch.full((8, 12), 0.3 + block),
+        ) for block in range(2)
+    }
+    calibration = {
+        "documents": 2,
+        "heldout_documents_used_for_scale_fit": False,
+        "per_block": {str(i): {"down_projection_scale": 0.1} for i in range(2)},
+    }
+    heldout = {"documents": 2, "used_for_scale_fit": False}
+    evaluation = {
+        "preliminary_graft_screen_passed": True,
+        "whole_model_quality_gate_passed": False,
+    }
+    output = tmp_path / "candidate.pt"
+    saved = save_calibrated_mlp_candidate(
+        output,
+        weights=weights,
+        config=config,
+        tokenizer_sha256="a" * 64,
+        donor_repo_id="Qwen/Qwen3-0.6B-Base",
+        donor_revision="b" * 40,
+        donor_weight_sha256="c" * 64,
+        donor_layers=(3, 10),
+        probe_repo_id="HuggingFaceFW/fineweb-2",
+        probe_config="arb_Arab",
+        probe_split="train",
+        probe_revision="d" * 40,
+        probe_document_set_sha256="e" * 64,
+        run_id="candidate-test-run",
+        method="test-only",
+        calibration=calibration,
+        heldout=heldout,
+        evaluation=evaluation,
+    )
+    loaded, metadata = load_calibrated_mlp_candidate(
+        output,
+        expected_candidate_sha256=saved["sha256"],
+        config=config,
+        expected_tokenizer_sha256="a" * 64,
+    )
+    assert metadata["approved_for_training"] is False
+    assert metadata["donor"]["revision"] == "b" * 40
+    assert torch.equal(loaded[1][2], weights[1][2])
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        load_calibrated_mlp_candidate(
+            output,
+            expected_candidate_sha256="0" * 64,
+            config=config,
+            expected_tokenizer_sha256="a" * 64,
+        )
+
+
+def test_candidate_artifact_rejects_heldout_calibration_leakage(tmp_path):
+    import torch
+    from onecore.v3.candidate import save_calibrated_mlp_candidate
+
+    class FixtureConfig:
+        width = 8
+        hidden_size = 12
+        unique_blocks = 1
+        architecture_version = "onecore-v3-test-fixture"
+        fingerprint = "f" * 64
+        is_canonical = True
+
+    with pytest.raises(ValueError, match="held-out documents"):
+        save_calibrated_mlp_candidate(
+            tmp_path / "bad.pt",
+            weights={0: (torch.ones(12, 8), torch.ones(12, 8), torch.ones(8, 12))},
+            config=FixtureConfig(),
+            tokenizer_sha256="a" * 64,
+            donor_repo_id="Qwen/Qwen3-0.6B-Base",
+            donor_revision="b" * 40,
+            donor_weight_sha256="c" * 64,
+            donor_layers=(3,),
+            probe_repo_id="HuggingFaceFW/fineweb-2",
+            probe_config="arb_Arab",
+            probe_split="train",
+            probe_revision="d" * 40,
+            probe_document_set_sha256="e" * 64,
+            run_id="candidate-bad-test",
+            method="test-only",
+            calibration={"documents": 1, "heldout_documents_used_for_scale_fit": True,
+                         "per_block": {"0": {"down_projection_scale": 0.1}}},
+            heldout={"documents": 1, "used_for_scale_fit": False},
+            evaluation={"preliminary_graft_screen_passed": True,
+                        "whole_model_quality_gate_passed": False},
+        )

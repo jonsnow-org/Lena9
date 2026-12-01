@@ -1557,6 +1557,8 @@ def _evaluate_calibrated_activation_graft(
             raise RuntimeError("calibrated donor MLP failed the preliminary held-out export gate")
         from .candidate import save_calibrated_mlp_candidate
 
+        from .config import V3Config
+
         config = V3Config()
         exported = save_calibrated_mlp_candidate(
             candidate_output,

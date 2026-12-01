@@ -20,6 +20,7 @@ from .remote_assets import GitHubArtifactAssetProvider, extract_v3_manifest_bund
 from .tokenizer import sha256_file, verify_v3_tokenizer
 from .core import OneCoreV3
 from .scheduler import build_v3_scheduler
+from .candidate import apply_calibrated_mlp_candidate, load_calibrated_mlp_candidate
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -73,6 +74,9 @@ def audit_checkpoint_round_trip(
     data_state: Mapping[str, Any],
     output_directory: str | Path,
     run_id: str,
+    initial_mlp_weights: Mapping[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
+    initialization_lineage: Mapping[str, Any] | None = None,
+    retain_checkpoint: bool = False,
 ) -> dict[str, Any]:
     """Save/restore one bound V3 checkpoint at step zero; never call optimizer.step."""
     if not isinstance(config, V3Config):
@@ -97,6 +101,11 @@ def audit_checkpoint_round_trip(
         pass
 
     model: OneCoreV3 = config.build_model().cpu()
+    initialization_evidence = None
+    if initial_mlp_weights is not None:
+        initialization_evidence = apply_calibrated_mlp_candidate(model, initial_mlp_weights)
+    if initialization_lineage is not None and initial_mlp_weights is None:
+        raise ValueError("initialization lineage requires validated candidate MLP weights")
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=3e-4,
@@ -124,6 +133,7 @@ def audit_checkpoint_round_trip(
             "run_id": run_id,
             "session": 1,
             "parent_checkpoint_sha256": None,
+            "initialization": dict(initialization_lineage or {}),
         },
     )
     if saved["global_step"] != 0 or optimizer.state:
@@ -177,7 +187,8 @@ def audit_checkpoint_round_trip(
     if any(int(value.get("rows_consumed", -1)) != 0 for value in family_state.values()):
         raise AssertionError("step-zero checkpoint contains advanced family cursors")
 
-    checkpoint_path.unlink()
+    if not retain_checkpoint:
+        checkpoint_path.unlink()
     return {
         "status": "passed",
         "audit_kind": "real_artifact_step_zero_checkpoint_save_restore",
@@ -197,7 +208,9 @@ def audit_checkpoint_round_trip(
         "python_numpy_torch_rng_restored": True,
         "model_optimizer_scheduler_restored": True,
         "parent_lineage": payload["lineage"],
-        "checkpoint_file_retained": False,
+        "checkpoint_file_retained": bool(retain_checkpoint),
+        "checkpoint_file_name": checkpoint_path.name if retain_checkpoint else None,
+        "initialization_evidence": initialization_evidence,
         "quality_certified": False,
         "limitations": [
             "This audit binds the real immutable corpus manifests, asset SHA map and verified tokenizer, but starts at global_step=0.",
@@ -220,6 +233,9 @@ def audit_real_artifacts(
     output_path: str | Path,
     work_directory: str | Path,
     run_id: str,
+    candidate_weights_path: str | Path | None = None,
+    expected_candidate_weights_sha256: str | None = None,
+    retain_checkpoint: bool = False,
 ) -> dict[str, Any]:
     token_path = Path(tokenizer_path).resolve()
     report_path = Path(conversion_report_path).resolve()
@@ -284,6 +300,17 @@ def audit_real_artifacts(
         if loader.current_step != 0:
             raise AssertionError("new real-artifact loader did not start at cursor step zero")
         initial_data_state = loader.state_dict()
+        candidate_weights = None
+        candidate_metadata: dict[str, Any] = {}
+        if candidate_weights_path is not None or expected_candidate_weights_sha256 is not None:
+            if candidate_weights_path is None or expected_candidate_weights_sha256 is None:
+                raise ValueError("candidate path and expected SHA-256 must be supplied together")
+            candidate_weights, candidate_metadata = load_calibrated_mlp_candidate(
+                candidate_weights_path,
+                expected_candidate_sha256=expected_candidate_weights_sha256,
+                config=config,
+                expected_tokenizer_sha256=expected_tokenizer_sha256,
+            )
         result = audit_checkpoint_round_trip(
             config=config,
             tokenizer_json=token_path.read_bytes(),
@@ -291,7 +318,31 @@ def audit_real_artifacts(
             data_state=initial_data_state,
             output_directory=work / "checkpoint",
             run_id=run_id,
+            initial_mlp_weights=candidate_weights,
+            initialization_lineage=(
+                {
+                    "kind": "donor_derived_calibrated_mlp",
+                    "candidate_sha256": expected_candidate_weights_sha256,
+                    "candidate_run_id": candidate_metadata.get("run_id"),
+                    "donor": candidate_metadata.get("donor"),
+                    "probe": candidate_metadata.get("probe"),
+                    "method": candidate_metadata.get("method"),
+                    "tensor_sha256": candidate_metadata.get("tensor_sha256"),
+                    "calibration": candidate_metadata.get("calibration"),
+                    "heldout_evaluation": candidate_metadata.get("heldout_evaluation"),
+                    "evaluation": candidate_metadata.get("evaluation"),
+                    "whole_model_quality_certified": False,
+                    "approved_for_training": False,
+                } if candidate_weights is not None else None
+            ),
+            retain_checkpoint=retain_checkpoint,
         )
+        if candidate_weights is not None:
+            result["initialization_kind"] = "donor_derived_calibrated_mlp"
+            result["candidate_weights_sha256"] = expected_candidate_weights_sha256
+            result["candidate_tensor_sha256"] = candidate_metadata.get("tensor_sha256")
+            result["donor_lineage"] = candidate_metadata.get("donor")
+            result["preliminary_graft_screen_passed"] = candidate_metadata.get("evaluation", {}).get("preliminary_graft_screen_passed")
         restored_state = result["family_cursors"]
         if set(restored_state) != {"text", "tool", "image", "audio", "video"}:
             raise AssertionError("checkpoint audit omitted a family cursor")
@@ -345,6 +396,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--work-directory", required=True)
     parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "manual-audit"))
+    parser.add_argument("--candidate-weights")
+    parser.add_argument("--candidate-weights-sha256")
+    parser.add_argument("--retain-checkpoint", action="store_true")
     args = parser.parse_args(argv)
     if not args.github_token:
         parser.error("GITHUB_TOKEN is required to read pinned V3 artifacts")
@@ -359,6 +413,9 @@ def main(argv: list[str] | None = None) -> int:
         output_path=args.output,
         work_directory=args.work_directory,
         run_id=args.run_id,
+        candidate_weights_path=args.candidate_weights,
+        expected_candidate_weights_sha256=args.candidate_weights_sha256,
+        retain_checkpoint=args.retain_checkpoint,
     )
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

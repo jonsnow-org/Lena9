@@ -469,6 +469,92 @@ jobs:
           retention-days: 90
 
 
+  v3-donor-candidate-checkpoint-audit:
+    name: Save and restore a donor-derived OneCore step-zero candidate checkpoint
+    needs: [verify, v3-donor-weight-decomposition]
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]') && needs.verify.result == 'success' && needs.v3-donor-weight-decomposition.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PYTHONPATH: onecore-ai/src
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout candidate-audit code
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: onecore-ai/pyproject.toml
+      - name: Install CPU-only PyTorch and artifact dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e "onecore-ai[corpus-restore]"
+      - name: Download donor candidate from this workflow run
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-donor-candidate-${{ github.run_id }}
+          run-id: ${{ github.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-donor-candidate
+      - name: Verify candidate digest manifest
+        id: candidate
+        run: |
+          set -euo pipefail
+          cd "${{ runner.temp }}/onecore-v3-donor-candidate"
+          sha256sum --check onecore-v3-donor-candidate.sha256
+          DIGEST="$(cut -d' ' -f1 onecore-v3-donor-candidate.sha256)"
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          echo "sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Download the adopted corrected-spec tokenizer
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-tokenizer-32000-adopted-45336933362
+          run-id: 46135570153
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-tokenizer
+      - name: Download the pinned V3 corpus and conversion evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-conversion-report-45325008221
+          run-id: 45325008221
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-conversion-report
+      - name: Audit candidate checkpoint save and restore at step zero
+        run: |
+          python -m onecore.v3.checkpoint_audit \
+            --repo "${{ github.repository }}" \
+            --corpus-artifact-id 14892594659 \
+            --tokenizer "${{ runner.temp }}/onecore-v3-tokenizer/onecore-tokenizer-text32000-adopted-20261128.json" \
+            --tokenizer-sha256 569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76 \
+            --conversion-report "${{ runner.temp }}/onecore-v3-conversion-report/onecore-v3-conversion-report.json" \
+            --conversion-report-sha256 5976ad7f5e3149a31bd1da67308bf228cf0afb31ba970e00481dda04b1f73941 \
+            --candidate-weights "${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.pt" \
+            --candidate-weights-sha256 "${{ steps.candidate.outputs.sha256 }}" \
+            --retain-checkpoint \
+            --output "${{ runner.temp }}/onecore-v3-donor-candidate-audit.json" \
+            --work-directory "${{ runner.temp }}/onecore-v3-donor-candidate-audit-work"
+          cat "${{ runner.temp }}/onecore-v3-donor-candidate-audit.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload step-zero candidate checkpoint and immutable lineage evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onecore-v3-donor-initialization-checkpoint-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.pt
+            ${{ runner.temp }}/onecore-v3-donor-candidate-audit-work/checkpoint/checkpoint-audit-step-000000.pt
+            ${{ runner.temp }}/onecore-v3-donor-candidate-audit.json
+          if-no-files-found: error
+          retention-days: 90
+
+
   v3-heldout-evaluation:
     name: Evaluate completed V3 checkpoint on held-out external data
     needs: verify

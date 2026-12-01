@@ -5,11 +5,11 @@
   "session_id": "onecore-finalize-graft-and-telegram-20261201-05",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T17:38:47.137Z",
-  "lease_expires_at_utc": "2026-12-01T18:59:47.978Z",
+  "lease_expires_at_utc": "2026-12-01T19:01:05.838Z",
   "base_head_sha": "8d13813dd5ee8b9bd6307bb825693e3cdabda7c7",
   "planned_scope": "Complete approved donor-derived MLP initialization safely: fix shared LambdaLR scheduler parity, export calibrated candidate only after held-out screens, audit and retain a real-artifact step-zero candidate checkpoint with immutable provenance. Then implement isolated Telegram routing for @Cerator00bot in Ttbik without changing its mini-app or other model routes. No more than the explicitly authorized initial five optimizer updates after all gates; do not claim readiness without real held-out evaluation.",
   "last_released_at_utc": "2026-12-01T16:36:30.972Z",
   "last_session_summary": "Qwen3 donor MLP study completed: raw direct graft rejected for excessive activation magnitude; per-block RMS calibration passed the preliminary held-out screen. Scheduler parity fix added because checkpoint audit was using StepLR while trainer uses LambdaLR. No donor weights were persisted, no checkpoint promoted, no optimizer updates.",
   "last_verified_branch_head": "b677f2c9d3ef85042b96a9e97bc1a2b22a9f4834",
-  "last_result": "Implemented a provenance-checked donor MLP candidate serialization path, gated on the separate 48-document held-out preliminary screen; now adding its round-trip checkpoint audit and resource benchmark."
+  "last_result": "Candidate payload export and strict artifact loader are implemented. Added candidate-aware step-zero checkpoint audit retaining a donor-lineage checkpoint; CI will validate candidate export plus save/restore before any training gate."
 }
