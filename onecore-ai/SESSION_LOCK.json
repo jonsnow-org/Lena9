@@ -4,12 +4,12 @@
   "holder": "ChatGPT",
   "session_id": "onecore-ridge-sweep-20261201-03",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T12:07:57.574Z",
-  "lease_expires_at_utc": "2026-12-01T13:02:57.574Z",
-  "base_head_sha": "473ac2801a2722801033a57a95da7b2a5cbc0949",
+  "started_at_utc": "2026-12-01T12:11:46.312Z",
+  "lease_expires_at_utc": "2026-12-01T13:06:46.312Z",
+  "base_head_sha": "781ce14a3fb26359383dfa81aeacefff99f0dd23",
   "planned_scope": "Continue canonical OneCore V3 donor-decomposition experiment using pinned Qwen3 weights and existing immutable Arabic TRAIN probes. Sweep scale-aware ridge ratios for donor input/output coordinate maps, compare composed memory-only activation-pruned SwiGLU candidates at exact held-out OneCore tokens; report metrics only. Do not import/persist weights, mutate OneCore checkpoint/optimizer/training/tokenizer/corpus, use donor logits/generated text/distillation, merge main or alter architecture.",
   "last_released_at_utc": "2026-12-01T09:48:03.321Z",
   "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
-  "last_verified_branch_head": "473ac2801a2722801033a57a95da7b2a5cbc0949",
-  "last_result": "Ridge sweep run #1024 failed after restoring the probe loader: runtime NameError _study_layer because function had also been removed during refactor. Restored _study_layer verbatim from previously verified real-weight implementation and added runtime-pipeline callable regression. Failure occurred before artifact/report; no OneCore model mutation."
+  "last_verified_branch_head": "781ce14a3fb26359383dfa81aeacefff99f0dd23",
+  "last_result": "Restored both missing runtime helpers (_probe_documents and _study_layer); callable-pipeline regression added. Push Verify #1026 and PR Verify #1027 succeeded on head 781ce14a3fb26359383dfa81aeacefff99f0dd23. Full suite, one-model/training guard and FineWeb-2 cursor resume passed. Ready to rerun real donor sweep on this exact code."
 }
