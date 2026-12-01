@@ -146,3 +146,49 @@ def test_creator_app_builder_reserves_output_tokens_inside_context_window():
     assert result["model"] == "onecore-v3"
     assert result["description_truncated"] is True
     assert runtime.calls[0][1]["max_context_tokens"] == 400
+
+
+def test_creator_app_builder_accepts_only_exact_user_supplied_https_urls():
+    from onecore.v3.app_builder import build_app_config, _extract_user_supplied_https_urls
+
+    supplied = "اعرض منتجاتنا هنا: https://shop.example/products?ref=owner"
+    urls = _extract_user_supplied_https_urls(supplied + "،")
+    assert urls == frozenset({"https://shop.example/products?ref=owner"})
+
+    class UrlTokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return type("Encoding", (), {"ids": text.split()})()
+        def decode(self, ids):
+            return " ".join(ids)
+
+    class UrlRuntime(FakeRuntime):
+        config = type("Config", (), {"max_sequence_length": 512})()
+        tokenizer = UrlTokenizer()
+        def generate_text(self, prompt, **kwargs):
+            return '{"title":"روابط المتجر","items":[{"title":"المنتجات","url":"https://shop.example/products?ref=owner"}]}'
+
+    runtime = UrlRuntime()
+    result = build_app_config(runtime, {"template":"links","description":supplied})
+    assert result["config"]["items"][0]["url"] == "https://shop.example/products?ref=owner"
+
+
+def test_creator_app_builder_rejects_a_model_invented_https_url():
+    from onecore.v3.app_builder import AppBuilderOutputError, build_app_config
+
+    class UrlTokenizer:
+        def encode(self, text, add_special_tokens=False):
+            return type("Encoding", (), {"ids": text.split()})()
+        def decode(self, ids):
+            return " ".join(ids)
+
+    class InventedUrlRuntime(FakeRuntime):
+        config = type("Config", (), {"max_sequence_length": 512})()
+        tokenizer = UrlTokenizer()
+        def generate_text(self, prompt, **kwargs):
+            return '{"title":"متجر","items":[{"title":"الموقع","url":"https://invented.example/"}]}'
+
+    with pytest.raises(AppBuilderOutputError, match="not supplied by the user"):
+        build_app_config(
+            InventedUrlRuntime(),
+            {"template":"store","description":"متجر عطور باسم ريحان بدون روابط"},
+        )

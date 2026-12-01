@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
@@ -29,6 +30,25 @@ def validate_app_builder_request(value: Any) -> dict[str, str]:
     return {"description": description.strip(), "template": template}
 
 
+
+
+def _extract_user_supplied_https_urls(description: str) -> frozenset[str]:
+    """Return exact HTTPS URLs present in the user's full description."""
+    urls: set[str] = set()
+    for match in re.finditer(r"https://[^\s<>{}\[\]\"']+", description, flags=re.IGNORECASE):
+        candidate = match.group(0).rstrip(".,;:!?،؛)]}»›")
+        if not candidate:
+            continue
+        parsed = urlsplit(candidate)
+        if (
+            parsed.scheme.lower() == "https"
+            and parsed.hostname
+            and parsed.username is None
+            and parsed.password is None
+        ):
+            urls.add(candidate)
+    return frozenset(urls)
+
 def _parse_model_json(text: str) -> dict[str, Any]:
     candidate = text.strip()
     if candidate.startswith("```"):
@@ -44,7 +64,12 @@ def _parse_model_json(text: str) -> dict[str, Any]:
     return value
 
 
-def validate_app_builder_output(value: Any, *, template: str) -> dict[str, Any]:
+def validate_app_builder_output(
+    value: Any,
+    *,
+    template: str,
+    allowed_urls: set[str] | frozenset[str] | None = None,
+) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise AppBuilderOutputError("OneCore app configuration must be a JSON object")
     allowed_top = {"title", "tagline", "items"}
@@ -85,7 +110,10 @@ def validate_app_builder_output(value: Any, *, template: str) -> dict[str, Any]:
             parsed = urlsplit(url.strip())
             if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password:
                 raise AppBuilderOutputError(f"app item {index} URL must be a safe HTTPS URL")
-            safe["url"] = url.strip()
+            supplied_url = url.strip()
+            if allowed_urls is not None and supplied_url not in allowed_urls:
+                raise AppBuilderOutputError(f"app item {index} URL was not supplied by the user")
+            safe["url"] = supplied_url
         if template == "links" and "url" not in safe:
             raise AppBuilderOutputError(f"app item {index} requires a valid HTTPS URL")
         if template == "quiz":
@@ -153,7 +181,11 @@ def build_app_config(runtime: OneCoreV3Inference, value: Any) -> dict[str, Any]:
         max_context_tokens=context_limit,
     )
     parsed = _parse_model_json(generated)
-    config = validate_app_builder_output(parsed, template=template)
+    config = validate_app_builder_output(
+        parsed,
+        template=template,
+        allowed_urls=_extract_user_supplied_https_urls(request["description"]),
+    )
     return {
         "model": "onecore-v3",
         "template": template,
