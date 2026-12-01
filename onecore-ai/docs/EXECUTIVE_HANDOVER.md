@@ -1,3 +1,43 @@
+# Live reconciliation — 2026-12-01 (CPU/checkpoint evidence and safe-tool CI)
+
+## Entry, scope and current branch
+- Entry branch HEAD was f8a70b136555d2c979fddeb3447209d6ae809ee1; the last implementation-code head remains c535b25ff418fac517c428974af685ebc949a6df. The intervening branch commits were documentation/lock reconciliation; no model or benchmark code changed after the implementation head.
+- This session acquired the shared lease by compare-and-swap in commit 208a8d952408f3011c9cf22bdb5a4422892267e3. No other active OneCore run was present before the lease.
+- The exact #943 failure modes are already fixed in the current code and covered by tests: _diagnostic_reconstruction_loss compares image/video output in decoder-native configured image dimensions and audio output in log-mel space; _joint_worker uses getattr for optional discriminator fields. The joint-worker test fixture intentionally has no image_discriminator or audio_discriminator attributes, and the modality diagnostic tests cover image/audio/video shape handling. No additional source edit was warranted.
+- Only files under onecore-ai/ were changed in this session (handover and lock only). No workflow, data, tokenizer, weights, checkpoint, main or V2 change was made.
+
+## Manual CPU run and repaired failure modes
+- The latest workflow_dispatch in the reviewed branch history is manual CPU run #943, ID 46483673791, on commit 58fb45729816198621a902080e306609425cbc29. It completed with failure and its report status is blocked, not measured.
+- Failure artifact ZIP SHA-256: 968becb9cbcd70cbc8f9d956a95af61b39d5675d65e0d66bcc8c439f76d2e662; contained report JSON SHA-256: 0eafef92b509f86ed73b7a84d4e88cb8e5449dea8c10024e2837263a67623fff.
+- The loader-only measurement completed, and the text/tool diagnostic cases passed. Image, audio and video diagnostic cases failed on incompatible target shapes. The joint objective then failed because the old benchmark code accessed a missing optional image_discriminator attribute. The report still records zero optimizer updates and no checkpoint writes. This run must remain classified as failed evidence.
+- Those code defects were subsequently corrected and regression-tested in the current code head. The later #948 measured run below exercises the corrected multimodal paths. No repeat of #943 was performed.
+
+## Successful tagged-push CPU resource measurement
+- Run #948, ID 46487955275, completed successfully on commit d1de020afe8683008013fdd2d131f7b2cd020d11 with event push; its commit carries the explicit [run-v3-resource-benchmark] tag. Artifact 15412697164 is present and unexpired.
+- Verified report ZIP SHA-256: c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea. Contained JSON SHA-256: cb1c171f1caf8a80adb65e468344e67f99da30c69693b8e19a2e27c27e1811f4.
+- The report status is measured, bound to corrected-spec-3 config SHA ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451 and train-manifest SHA d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205. It ran with four CPU threads and CUDA unavailable.
+- Production-loader result: 4.09712 joint steps/s, p95 0.275688 s, process-tree peak 873,979,904 bytes. Joint five-family objective plus AdamW-state allocation: model-process peak RSS 4,260,311,040 bytes, observed process-tree peak 4,568,768,512 bytes, conservative bound 5,175,058,432 bytes, AdamW state allocated 689,223,364 bytes.
+- The benchmark performed zero optimizer updates, did not call optimizer.step, and wrote no checkpoint. It is resource evidence only, not training or quality evidence.
+- resource_evidence.py explicitly accepts either a workflow_dispatch run or a push whose head commit contains the exact resource tag. Therefore #948 is valid tagged-push resource evidence under the current verifier. There is still no successful manual-dispatch CPU run; #943 is the latest manual attempt and failed. No CPU benchmark was run or requested in this session.
+
+## Corrected-spec-3 step-zero checkpoint audit
+- Real-artifact audit #970, ID 46541596041, completed successfully; artifact 15437381306 is present and unexpired. ZIP SHA-256: 0dbaaad2096afc73c7f79f00e723fc48c5dc130c8d973fdd39cd4672c440fd6f.
+- It is bound to corrected-spec-3 config SHA ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451 and the pinned real corpus/tokenizer evidence. It used the trainer's LambdaLR schedule (200 warmup / 20,000 total steps), learning rate 0.0003 and weight decay 0.1.
+- The temporary checkpoint was 347,585,491 bytes, SHA-256 ec2d0e153614c862ef7c59b0a2c9e4d7d930cf4f53150d067000be52aac27559. Model/optimizer/scheduler and Python/NumPy/Torch RNG round-trips passed; loader cursor round-trip passed; 20,607 media asset hashes were validated and zero media bytes were downloaded.
+- This remains a step-zero audit only: global_step=0, optimizer_updates=0, optimizer_state_entries=0, checkpoint_file_retained=false, quality_certified=false. No persistent trained checkpoint or populated optimizer continuation exists.
+
+## Current verification, training and governance status
+- Push Verify #988 / run 46596595370 and PR Verify #989 / run 46596600840 both passed 264 tests on branch head f8a70b136555d2c979fddeb3447209d6ae809ee1.
+- After lease acquisition, Push Verify #990 / run 46598064729 and PR Verify #991 / run 46598073782 both passed 264 tests on lease commit 208a8d952408f3011c9cf22bdb5a4422892267e3 (22.71s and 29.93s). Architecture/FLOPs, compilation, one-model/training-guard and FineWeb-2 cursor-resume checks passed. In #990/#991, CPU, step-zero audit, corpus restore and held-out jobs were skipped; they are not passes.
+- The latest 100 branch runs contain no training-workflow run. There is no non-zero-step checkpoint, no post-update resume proof and no held-out evaluation. The training workflow remains fail-closed with && false; no optimizer update or training was started.
+- Safe inference tools are implemented in the current code: only calculator and unit conversion are allowlisted, execution is disabled by default and CLI execution requires explicit opt-in. This is an execution-safety feature, not evidence of learned tool-use quality.
+- Synthetic-data boundary: the pinned conversion report records zero synthetic rows added, 1,302 non-external rows skipped and 37 historical source rows not found. Local-source classification remains fail-closed. No corpus was rebuilt or modified.
+- Data rights remain unresolved: 58 source definitions, 48 enabled, 10 disabled and 10 access-restricted; no license/rights/commercial-approval fields or tracked human-review evidence exists. The historical/current stack_v2_code enabled-state mismatch remains unresolved, and aggregate conversion counts cannot prove its per-source inclusion. No source is approved for commercial use; hashes and URLs are not permission evidence.
+- PR #12 remains open/unmerged and has no submitted human review. Its existing comparison against main contains eight .github/actions/ / .github/workflows/ paths outside onecore-ai/; none was changed here. main remains 10c4f01663bd65e30335bfe7b4ed3cdfe6584815. Do not merge until the scope discrepancy and human review are resolved.
+- The final commit for this reconciliation releases the scoped lease atomically with this handover update. The pre-release branch head was 208a8d952408f3011c9cf22bdb5a4422892267e3. No training, benchmark dispatch, corpus restore, tokenizer refit, checkpoint promotion or held-out evaluation occurred.
+
+---
+
 # Session update — 2026-12-01: safe inference tools and readiness re-check
 
 ## Code changes completed
@@ -90,7 +130,7 @@
 - The unrequested donor audit did execute in run #964 / ID `46532006713`, artifact **15432821147**. It downloaded Qwen3-0.6B donor weights for a separate read-only comparison and did not approve grafting; no OneCore weights were changed. The module/job/test have now been removed. Preserve the artifact as historical evidence; do not rerun or use donor weights.
 
 ### CPU and media-distribution gate — verified from the existing artifact
-- Real CPU benchmark: run #948 / ID `46487955275`, artifact **15412697164**, report ZIP SHA-256 `c7022a5b2c13bcd0ec94d10d10d07497dc8f4d111f7e7b2b4e1e9eec99b847b8`.
+- Real CPU benchmark: run #948 / ID `46487955275`, artifact **15412697164**, report ZIP SHA-256 `c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea`.
 - Four CPU threads, no CUDA; 20 joint steps / 100 family micro-batches; joint loader throughput **4.09712 steps/s**, p95 joint step **0.27569 s**; process-tree peak RSS **4,568,768,512 bytes**, conservative bound **5,175,058,432 bytes**; measured joint objective plus AdamW-state allocation peak **4,260,311,040 bytes**. Zero optimizer updates.
 - The report's manifest gate accepted **654,088 external records**. Train/validation/test counts are recorded in the data-lineage section below; the existing provenance caveat remains.
 - Distribution report scanned all external train rows: images **900** (median 1024×768, max 1024×1024); audio **1,100** (duration median 8.287 s, p95 17.246 s, max 36.96 s; source sample rate median 16 kHz, p95/max 48 kHz; training rate 24 kHz); video **100** (frame-count median 98.5, p95 356, max 1,454; duration median 3.755 s, p95 12.14 s, max 48.52 s; dimensions median 1920×1080, max 3840×2160; FPS median 25, p95 40, max 60).
