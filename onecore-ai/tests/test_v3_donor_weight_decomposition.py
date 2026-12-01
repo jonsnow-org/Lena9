@@ -210,3 +210,14 @@ def test_ridge_map_sweep_keeps_fit_selection_and_final_heldout_disjoint():
     assert all(len(block["ridge_candidates"])==3 for block in report["blocks"])
     assert all(block["map_fit_word_spans"]==900 for block in report["blocks"])
     assert all(block["selection_word_spans"]==450 for block in report["blocks"])
+
+
+def test_probe_manifest_hash_is_deterministic_and_content_bound():
+    from onecore.v3.donor_weight_decomposition import _probe_manifest_sha256
+    docs=["عينة عربية أولى","عينة عربية ثانية"]
+    digest=_probe_manifest_sha256(docs)
+    assert digest==_probe_manifest_sha256(list(docs))
+    assert digest!=_probe_manifest_sha256(list(reversed(docs)))
+    assert digest!=_probe_manifest_sha256(["عينة عربية أولى","نص مختلف"])
+    with pytest.raises(ValueError):
+        _probe_manifest_sha256([])

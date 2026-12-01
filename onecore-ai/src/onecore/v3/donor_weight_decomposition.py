@@ -72,6 +72,42 @@ def joint_gate_up_svd(gate: torch.Tensor, up: torch.Tensor, rank: int):
         "relative_stacked_weight_error": float((stacked-approx).norm()/stacked.norm().clamp_min(1e-12)),
     }
 
+def _probe_manifest_sha256(documents: list[str]) -> str:
+    if not documents or any(not isinstance(value, str) or not value for value in documents):
+        raise ValueError("probe documents must be a non-empty list of non-empty strings")
+    return hashlib.sha256(
+        "\n".join(hashlib.sha256(value.encode("utf-8")).hexdigest() for value in documents).encode("ascii")
+    ).hexdigest()
+
+
+def _probe_documents(count: int) -> tuple[list[str], str, str]:
+    from datasets import load_dataset
+    from huggingface_hub import HfApi
+
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError("probe document count must be a positive integer")
+    revision = str(HfApi().dataset_info(PROBE_REPO).sha)
+    stream = load_dataset(
+        PROBE_REPO, name=PROBE_CONFIG, split=PROBE_SPLIT,
+        streaming=True, revision=revision,
+    )
+    docs, seen = [], set()
+    for row in stream:
+        raw = row.get("text")
+        if not isinstance(raw, str) or len(raw.strip()) < 200:
+            continue
+        value = raw.strip()[:6000]
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        if digest in seen:
+            continue
+        seen.add(digest)
+        docs.append(value)
+        if len(docs) == count:
+            break
+    if len(docs) != count:
+        raise RuntimeError(f"only {len(docs)} unique Arabic docs; expected {count}")
+    return docs, _probe_manifest_sha256(docs), revision
+
 def _capture_inputs(model: Any, tokenizer: Any, docs: list[str]) -> dict[int, torch.Tensor]:
     core = getattr(model, "model", model)
     if not hasattr(core, "layers") or len(core.layers) != 28:

@@ -4,12 +4,12 @@
   "holder": "ChatGPT",
   "session_id": "onecore-ridge-sweep-20261201-03",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T11:50:51.857Z",
-  "lease_expires_at_utc": "2026-12-01T12:45:51.857Z",
-  "base_head_sha": "2eddd8a132701071efb4341246a8f0c304f77b7f",
+  "started_at_utc": "2026-12-01T11:56:28.922Z",
+  "lease_expires_at_utc": "2026-12-01T12:51:28.922Z",
+  "base_head_sha": "4f47c9163a89dbf86edf504cd1424093b313127c",
   "planned_scope": "Continue canonical OneCore V3 donor-decomposition experiment using pinned Qwen3 weights and existing immutable Arabic TRAIN probes. Sweep scale-aware ridge ratios for donor input/output coordinate maps, compare composed memory-only activation-pruned SwiGLU candidates at exact held-out OneCore tokens; report metrics only. Do not import/persist weights, mutate OneCore checkpoint/optimizer/training/tokenizer/corpus, use donor logits/generated text/distillation, merge main or alter architecture.",
   "last_released_at_utc": "2026-12-01T09:48:03.321Z",
   "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
-  "last_verified_branch_head": "2eddd8a132701071efb4341246a8f0c304f77b7f",
-  "last_result": "Run #1016 failed candidate graft gate on exact held-out OneCore MLP tokens. Adding a 5-point Ridge regularization sweep with fit=36 docs, selection=12 docs, final heldout=48 docs; selection cannot see final heldout."
+  "last_verified_branch_head": "4f47c9163a89dbf86edf504cd1424093b313127c",
+  "last_result": "Ridge sweep job #1020 failed immediately before loading donor weights: _probe_documents was accidentally removed while replacing the adjacent helper block. Restored pinned streaming loader and added deterministic manifest-hash regression test. No donor download occurred in the failed run; no artifact or OneCore changes."
 }
