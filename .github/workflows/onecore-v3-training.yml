@@ -10,6 +10,11 @@ on:
         required: false
         default: ""
         type: string
+      checkpoint_audit_run_id:
+        description: "Successful tagged OneCore CI run containing the real-artifact corrected-spec-3 step-zero checkpoint audit"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -51,7 +56,7 @@ jobs:
   train:
     name: Train OneCore V3 from the pinned external corpus
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && false  # Keep blocked until resource and checkpoint audits are approved.
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && false  # Keep blocked until both measured gates and owner approval are explicit.
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -194,6 +199,54 @@ jobs:
               "artifact_digest": metadata.get("artifact_digest"),
               "benchmark_run_id": metadata.get("run_id"),
               "benchmark_head_sha": metadata.get("head_sha"),
+          })
+          PY
+      - name: Verify selected real-artifact step-zero checkpoint audit run and artifact
+        id: checkpoint-audit-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECKPOINT_AUDIT_RUN_ID: ${{ inputs.checkpoint_audit_run_id }}
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python -m onecore.v3.checkpoint_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-checkpoint-audit-artifact.json"
+      - name: Download the verified corrected-spec-3 checkpoint audit artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ steps.checkpoint-audit-evidence.outputs.artifact_name }}
+          run-id: ${{ inputs.checkpoint_audit_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-checkpoint-audit
+      - name: Verify step-zero checkpoint audit report and provenance
+        env:
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+          from onecore.v3.checkpoint_evidence import verify_checkpoint_audit_report
+          root = Path(os.environ["RUNNER_TEMP"])
+          metadata_path = root / "onecore-v3-checkpoint-audit-artifact.json"
+          reports = list((root / "onecore-v3-checkpoint-audit").rglob("onecore-v3-checkpoint-audit.json"))
+          if not metadata_path.is_file() or len(reports) != 1:
+              raise SystemExit(f"expected one verified checkpoint audit report and metadata, found {reports}")
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          report = json.loads(reports[0].read_text(encoding="utf-8"))
+          verify_checkpoint_audit_report(report, metadata)
+          state_dir = Path("onecore-ai/run-state/v3")
+          state_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(metadata_path, state_dir / "checkpoint-audit-artifact.json")
+          shutil.copy2(reports[0], state_dir / "checkpoint-audit-report.json")
+          print({
+              "checkpoint_audit_run_id": metadata["run_id"],
+              "checkpoint_audit_artifact_id": metadata["artifact_id"],
+              "checkpoint_sha256": report["checkpoint_sha256"],
+              "config_sha256": report["config_sha256"],
+              "manifest_sha256": report["manifest_sha256"],
+              "global_step": report["global_step"],
+              "optimizer_updates": report["optimizer_updates"],
+              "scheduler_type": report["scheduler_type"],
           })
           PY
       - name: Verify the immutable corrected-spec tokenizer run and artifact
@@ -369,6 +422,8 @@ jobs:
             onecore-ai/run-state/v3/tokenizer.evidence.json
             onecore-ai/run-state/v3/train_result.json
             onecore-ai/run-state/v3/resource-evidence-artifact.json
+            onecore-ai/run-state/v3/checkpoint-audit-artifact.json
+            onecore-ai/run-state/v3/checkpoint-audit-report.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish training result summary

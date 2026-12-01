@@ -5,11 +5,11 @@
   "session_id": "onecore-checkpoint-gate-and-telegram-20261201-06",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T19:08:15.721Z",
-  "lease_expires_at_utc": "2026-12-01T20:03:15.721Z",
+  "lease_expires_at_utc": "2026-12-01T20:04:23.259Z",
   "base_head_sha": "a21e5d1c46a9c7bb1c8c1c89fadd14d9ff30a5cf",
   "planned_scope": "Wire the already-passing corrected-spec-3 step-zero checkpoint audit artifact into the training workflow as a mandatory fail-closed gate; keep && false and make no optimizer updates without explicit owner authorization. Then prepare isolated integration for @Cerator00bot only; do not touch Nova or Sham.",
   "last_released_at_utc": "2026-12-01T19:06:24.623Z",
   "last_session_summary": "OneCore corrected-spec-3 resource benchmark #1070 passed (CPU-only, all five families, observed process-tree peak 4.397 GiB, conservative bound 4.860 GiB); candidate checkpoint #1066 save/restore passed at step zero with donor lineage; latest PR Verify #1093 passed 321 tests including strict resource-evidence and Creator Hub exact-URL validation. Training remains fail-closed; no optimizer updates, no Telegram integration, no main merge.",
-  "last_verified_branch_head": "a21e5d1c46a9c7bb1c8c1c89fadd14d9ff30a5cf",
-  "last_result": "Acquired writer lease to close the missing checkpoint-audit verification edge; no model weights or Telegram services changed."
+  "last_verified_branch_head": "4c7a0b1c1e490478f45d7eefd93bca0a049f9d7f",
+  "last_result": "Added fail-closed checkpoint-audit artifact verification to the training workflow; training remains guarded and no optimizer updates occurred."
 }
