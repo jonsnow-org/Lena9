@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": null,
-  "lease_expires_at_utc": null,
-  "base_head_sha": "fe20cd75580daca27353a8210a82d65fbe7ae87a",
-  "planned_scope": "Completed PR #12 review and documentation corrections on the existing canonical V3 branch. Do not modify main, start training or connect Telegram without the remaining approvals and gates.",
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-v3-swiglu-reconstruction-20261202-01",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T21:36:38.089Z",
+  "lease_expires_at_utc": "2026-12-01T22:31:38.089Z",
+  "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
+  "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T21:27:45.029Z",
-  "last_session_summary": "PR #12 reviewed as a 144-file V1/V2-to-V3 consolidation. Restored superseded V2 documents as historical archives; clarified narrow removal of obsolete OneCore V1/V2 workflows/actions in engineering instructions; refreshed README, handover and PR description. Push Verify #1106 and PR Verify #1107 passed 385 tests each; source package #186 succeeded. Main and model weights unchanged; training guard remains && false.",
-  "last_verified_branch_head": "fe20cd75580daca27353a8210a82d65fbe7ae87a",
-  "last_result": "Released lease after final verified code/docs HEAD fe20cd75580daca27353a8210a82d65fbe7ae87a. PR #12 open, clean and mergeable; not merged because existing owner instruction forbids main changes without explicit permission and no human review is recorded. No optimizer updates, no quality certification and no commercial rights clearance."
+  "last_session_summary": "New writer lease acquired for the next V3-only donor SwiGLU decomposition experiment. Prior candidate and decomposition artifact were retrieved and inspected; previous scalar-calibrated graft was only a preliminary 0.256% held-out NLL improvement and is not promoted.",
+  "last_verified_branch_head": "d50084c12124db671f7a1a10497b897470c2387e",
+  "last_result": "Active lease acquired by compare-and-swap from exact branch HEAD d50084c12124db671f7a1a10497b897470c2387e. Scope is research-only V3 MLP reconstruction; no training or canonical weights update."
 }
