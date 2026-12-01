@@ -99,9 +99,10 @@ def test_payload_size_and_type_are_bounded():
 
 
 def test_tool_generation_instructions_match_the_allowlisted_unit_catalog():
-    assert "Allowed tools: calculator and unit_convert." in TOOL_CALL_INSTRUCTIONS
-    assert "length: m, km, cm, mm, mi, ft, in" in TOOL_CALL_INSTRUCTIONS
-    assert "mass: kg, g, mg, lb" in TOOL_CALL_INSTRUCTIONS
-    assert "time: s, min, h, day" in TOOL_CALL_INSTRUCTIONS
-    assert "Source and target units must be in the same dimension." in TOOL_CALL_INSTRUCTIONS
-    assert "an exponent must be an integer in [-12, 12]" in TOOL_CALL_INSTRUCTIONS
+    assert "calculator(expression)" in TOOL_CALL_INSTRUCTIONS
+    assert "unit_convert(value,from_unit,to_unit)" in TOOL_CALL_INSTRUCTIONS
+    assert "length[m,km,cm,mm,mi,ft,in]" in TOOL_CALL_INSTRUCTIONS
+    assert "mass[kg,g,mg,lb]" in TOOL_CALL_INSTRUCTIONS
+    assert "time[s,min,h,day]" in TOOL_CALL_INSTRUCTIONS
+    assert "same dimension" in TOOL_CALL_INSTRUCTIONS
+    assert len(TOOL_CALL_INSTRUCTIONS) < 300

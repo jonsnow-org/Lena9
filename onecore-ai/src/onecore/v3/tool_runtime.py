@@ -152,19 +152,13 @@ def _build_tool_call_instructions() -> str:
     grouped: dict[str, list[str]] = {}
     for unit, (dimension, _factor) in _UNIT_FACTORS.items():
         grouped.setdefault(dimension, []).append(unit)
-    catalog = "; ".join(
-        f"{dimension}: {', '.join(units)}" for dimension, units in grouped.items()
+    catalog = ",".join(
+        f"{dimension}[{','.join(units)}]" for dimension, units in grouped.items()
     )
     return (
-        "Return one JSON object only with exactly the keys name and arguments. "
-        "Allowed tools: calculator and unit_convert. "
-        "calculator arguments must be {expression:string}; expression supports numeric "
-        "literals, parentheses and only +, -, *, /, //, %, **; no names or function calls; "
-        "an exponent must be an integer in [-12, 12]. "
-        "unit_convert arguments must be {value:number,from_unit:string,to_unit:string}. "
-        f"Supported unit catalog by dimension: {catalog}. "
-        "Source and target units must be in the same dimension. "
-        "Do not add keys, comments or Markdown."
+        "JSON name,arguments only. calculator(expression): numbers,()+-*///%**; "
+        "exponent integer -12..12. unit_convert(value,from_unit,to_unit): "
+        f"{catalog}; same dimension; no extra keys."
     )
 
 
