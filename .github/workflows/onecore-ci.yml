@@ -738,7 +738,7 @@ jobs:
             --candidate-output "${{ runner.temp }}/onecore-v3-donor-candidate.pt" \
             --run-id "${{ github.run_id }}"
           cat "${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json" >> "$GITHUB_STEP_SUMMARY"
-          sha256sum "${{ runner.temp }}/onecore-v3-donor-candidate.pt" > "${{ runner.temp }}/onecore-v3-donor-candidate.sha256"
+          (cd "${{ runner.temp }}" && sha256sum onecore-v3-donor-candidate.pt > onecore-v3-donor-candidate.sha256)
       - name: Upload calibrated MLP candidate and evidence
         if: success()
         uses: actions/upload-artifact@v4

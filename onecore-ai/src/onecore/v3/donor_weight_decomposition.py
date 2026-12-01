@@ -1776,7 +1776,7 @@ def _evaluate_direct_mlp_grafts(
         "distillation": False,
     }
 
-def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidate_output: str | Path | None = None, run_id: str = \"\") -> dict[str, Any]:
+def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidate_output: str | Path | None = None, run_id: str = "") -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
     from safetensors import safe_open
     from tokenizers import Tokenizer
