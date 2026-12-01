@@ -5,11 +5,11 @@
   "session_id": "onecore-v3-swiglu-reconstruction-20261202-01",
   "client": "ChatGPT GitHub connector",
   "started_at_utc": "2026-12-01T21:36:38.089Z",
-  "lease_expires_at_utc": "2026-12-01T22:31:38.089Z",
+  "lease_expires_at_utc": "2026-12-01T22:51:04.687Z",
   "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
   "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T21:27:45.029Z",
-  "last_session_summary": "OneCore V3-only donor SwiGLU decomposition is now strictly separated: fit split determines coefficients, selection split chooses ridge strength, final held-out split only measures and gates export. Removed superseded spec documents, passed 389 CI tests, and prepared the corrected tagged real-weight run.",
-  "last_verified_branch_head": "24b953c4969c78b90e7e2dc40526327366c68365",
-  "last_result": "Strict held-out isolation commit 24b953c4969c78b90e7e2dc40526327366c68365 passed Push Verify #1117 (389 tests) and Source Package #191. The earlier e12 diagnostic run is excluded from promotion. Next commit triggers corrected real-weight decomposition; no optimizer updates or canonical checkpoint changes."
+  "last_session_summary": "Reviewed the completed e12 diagnostic artifact #15543771935. It showed local MLP reconstruction improvements for layers 3/10/17, but layer24 fell back and the exported candidate's metadata omitted the 12 selection docs; the old code also used final-heldout for accept/fallback. Candidate excluded from promotion. Strict implementation 24b953c isolates fit/selection/final-heldout and records all 96 doc counts; its tagged real-weight run #1118 is active.",
+  "last_verified_branch_head": "1f7ea0891be1312218ebad878bb04e686ee22a4f",
+  "last_result": "Diagnostic e12 candidate is excluded. Strict tagged run #1118 Actions 46753824834 passed the verify stage and is executing pinned real-weight donor decomposition. Branch head 1f7ea0891be1312218ebad878bb04e686ee22a4f. 389-test strict CI #1117 and source package #192 pass. No canonical weights or optimizer updates."
 }
