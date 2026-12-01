@@ -428,7 +428,7 @@ def ridge_linear_map(
     regularized = gram + torch.eye(gram.shape[0], dtype=gram.dtype, device=gram.device) * ridge
     mapping = torch.linalg.solve(regularized, cross).to(dtype=torch.float32)
     fit_prediction = source.float() @ mapping
-    fit_metrics = output_metrics(target.float(), fit_prediction)
+    fit_metrics = metrics(target.float(), fit_prediction)
     return mapping, {
         "ridge_ratio": float(ridge_ratio),
         "ridge_lambda": float(ridge),
@@ -464,7 +464,7 @@ def transform_swiglu_weights(
 
 
 def _linear_transform_metrics(source: torch.Tensor, target: torch.Tensor, mapping: torch.Tensor) -> dict[str, float]:
-    return output_metrics(target.float(), source.float() @ mapping.float())
+    return metrics(target.float(), source.float() @ mapping.float())
 
 
 def _fit_shared_linear_weight_maps(
