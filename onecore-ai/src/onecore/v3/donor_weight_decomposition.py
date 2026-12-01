@@ -1356,7 +1356,7 @@ def fit_pruned_down_projection(
         candidates.append(row)
         if residual <= 1e-3 and (
             best is None
-            or candidate_metrics["relative_output_error"] < best["selection_metrics"]["relative_output_error"]
+            or candidate_metrics["relative_output_error"] < best["row"]["selection_metrics"]["relative_output_error"]
         ):
             best = {"row": row, "scales": clipped}
 
@@ -1369,6 +1369,8 @@ def fit_pruned_down_projection(
     selected_heldout = baseline_heldout
     accepted = False
     fallback_reason = "no_converged_ridge_candidate"
+    best_ridge_candidate_heldout_metrics = None
+    best_ridge_candidate_heldout_non_degradation = None
     if best is not None:
         candidate_down = kept_down * best["scales"].to(dtype=kept_down.dtype).unsqueeze(0)
         candidate_selection = best["row"]["selection_metrics"]
@@ -1376,9 +1378,11 @@ def fit_pruned_down_projection(
         selection_improved = (
             candidate_selection["relative_output_error"] < baseline_selection["relative_output_error"] - 1e-8
         )
+        best_ridge_candidate_heldout_metrics = candidate_heldout
         final_non_degradation = (
             candidate_heldout["relative_output_error"] <= baseline_heldout["relative_output_error"] * 1.05 + 1e-8
         )
+        best_ridge_candidate_heldout_non_degradation = bool(final_non_degradation)
         if selection_improved and final_non_degradation:
             selected_scales = best["scales"].to(dtype=torch.float32)
             selected_ratio = float(best["row"]["ridge_ratio"])
@@ -1409,6 +1413,8 @@ def fit_pruned_down_projection(
         "baseline_selection_metrics": baseline_selection,
         "selected_selection_metrics": selected_selection,
         "baseline_final_heldout_metrics": baseline_heldout,
+        "best_ridge_candidate_final_heldout_metrics": best_ridge_candidate_heldout_metrics,
+        "best_ridge_candidate_final_heldout_non_degradation_gate_passed": best_ridge_candidate_heldout_non_degradation,
         "selected_final_heldout_metrics": selected_heldout,
         "selection_improved": bool(selected_selection["relative_output_error"] < baseline_selection["relative_output_error"] - 1e-8),
         "final_heldout_non_degradation_gate_passed": bool(
@@ -1727,7 +1733,7 @@ def _evaluate_calibrated_activation_graft(
             "scratch_mean_next_token_nll": selection_scratch["mean_next_token_nll"],
             "candidate_mean_next_token_nll": selection_calibrated["mean_next_token_nll"],
             "candidate_finite_logits": selection_calibrated["finite_logits"],
-            "used_for_down_projection_ridge_selection": True,
+            "used_for_down_projection_ridge_selection": calibration_metadata is not None,
             "used_for_onecore_rms_scale_fit": False,
         }
     heldout_calibrated = _run_onecore_text_diagnostic(
@@ -2154,7 +2160,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
         method="activation_pruned_donor_swiglu_with_ridge_reconstructed_down_projection_and_per_block_v3_rms_calibration",
     )
     del donor_word_inputs, donor_word_outputs, donor_pruned_outputs
-    del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights
+    del onecore_word_inputs, onecore_word_outputs, candidate_weights_by_ratio, pruned_weights, reconstructed_weights
     del conjugate_weights_by_ratio, inverse_maps_by_ratio, graft_variants
     gc.collect()
     return {
@@ -2189,7 +2195,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
                     "onecore_checkpoint_loaded_or_written":False,"onecore_weights_modified":False,
                     "optimizer_updates":0,"tokenizer_or_corpus_modified":False,"donor_weights_saved":False,
                     "validation_or_test_rows_used":0},
-        "decision":"research_only_no_checkpoint_promotion; direct MLP grafts are evaluated in memory on final held-out Arabic TRAIN documents; checkpoint promotion requires independent trained-model evaluation and explicit provenance review",
+        "decision":"research_only_no_checkpoint_promotion; V3 SwiGLU candidates are decomposed and evaluated in memory against pinned donor MLP outputs and OneCore corrected-spec-3 held-out Arabic TRAIN documents; no canonical checkpoint or optimizer state is modified",
     }
 
 def main(argv=None):

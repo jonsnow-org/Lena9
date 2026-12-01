@@ -430,7 +430,7 @@ def test_swiglu_down_projection_rejects_invalid_scales(scale):
     with pytest.raises(ValueError, match="scale"):
         _scale_swiglu_down_projection(weights, scale)
 
-def test_pruned_down_projection_column_ridge_improves_disjoint_donor_mlp_reconstruction():
+def test_pruned_down_projection_column_ridge_is_guarded_on_disjoint_donor_mlp_reconstruction():
     from onecore.v3.donor_weight_decomposition import fit_pruned_down_projection
 
     gen = torch.Generator().manual_seed(109)
@@ -483,3 +483,19 @@ def test_pruned_down_projection_column_ridge_rejects_invalid_inputs():
             gate, up, down, torch.full_like(fit_inputs, float("nan")),
             selection_inputs, heldout_inputs, target_hidden=12,
         )
+
+def test_regularized_neuron_scale_solver_recovers_a_known_solution():
+    from onecore.v3.donor_weight_decomposition import _solve_regularized_neuron_scales
+
+    gen = torch.Generator().manual_seed(127)
+    design = torch.randn(44, 44, generator=gen, dtype=torch.float64)
+    gram = design.T @ design
+    truth = torch.linspace(0.55, 1.45, 44, dtype=torch.float64)
+    ridge = torch.tensor(0.025, dtype=torch.float64)
+    rhs = (gram + ridge * torch.eye(44, dtype=torch.float64)) @ truth - ridge
+    fitted, iterations, residual = _solve_regularized_neuron_scales(
+        gram, rhs, ridge, max_iterations=120, tolerance=1e-10
+    )
+    assert torch.allclose(fitted, truth, atol=1e-7, rtol=1e-7)
+    assert iterations > 0
+    assert residual <= 1e-9

@@ -9,7 +9,7 @@ These instructions apply to all work under `onecore-ai/`. The sole canonical mod
 - Repository: `jonsnow-org/Lena9`.
 - The only active engineering branch is `research/onecore-v3-implementation`.
 - The only model source is `src/onecore/v3/`; do not create another model directory or another active branch.
-- Keep OneCore source, tests, configs and docs under `onecore-ai/`. The only GitHub-side exceptions are: (a) canonical OneCore workflows under `.github/workflows/`; and (b) retirement by deletion of the two obsolete OneCore V1/V2 composite actions `.github/actions/onecore-acquire/action.yml` and `.github/actions/onecore-train/action.yml`, but only when their legacy bootstrap/training workflows are also retired and canonical CI explicitly asserts those paths remain absent. Do not modify unrelated GitHub Actions, workflows or application directories.
+- Keep OneCore source, tests, configs and docs under `onecore-ai/`. The only GitHub-side exceptions are: (a) canonical OneCore workflows under `.github/workflows/`; and (b) retirement by deletion of the two obsolete OneCore acquisition/training composite actions `.github/actions/onecore-acquire/action.yml` and `.github/actions/onecore-train/action.yml`, but only when their legacy bootstrap/training workflows are also retired and canonical CI explicitly asserts those paths remain absent. Do not modify unrelated GitHub Actions, workflows or application directories.
 - Do not write directly to `main`; deliver a reviewed pull request after branch verification.
 - Do not modify Ttbik, Sham or unrelated application directories.
 
