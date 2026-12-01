@@ -470,9 +470,9 @@ jobs:
 
 
   v3-donor-candidate-checkpoint-audit:
-    name: Save and restore a donor-derived OneCore step-zero candidate checkpoint
-    needs: [verify, v3-donor-weight-decomposition]
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]') && needs.verify.result == 'success' && needs.v3-donor-weight-decomposition.result == 'success'
+    name: Save and restore donor-derived step-zero candidate from a completed donor run
+    needs: verify
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-candidate-checkpoint-audit:')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -483,26 +483,83 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ github.ref }}
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: onecore-ai/pyproject.toml
-      - name: Install CPU-only PyTorch and artifact dependencies
+      - name: Resolve and verify the completed donor run and candidate artifact
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e "onecore-ai[corpus-restore]"
-      - name: Download donor candidate from this workflow run
+          python - <<'PY'
+          import json, os, re
+          from urllib.request import Request, urlopen
+
+          event = json.load(open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8"))
+          message = event.get("head_commit", {}).get("message", "")
+          match = re.search(r"\[run-v3-candidate-checkpoint-audit:(\d+)\]", message)
+          if not match:
+              raise SystemExit("commit message must include [run-v3-candidate-checkpoint-audit:<run_id>]")
+          run_id = int(match.group(1))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def get(path):
+              request = Request(f"https://api.github.com/repos/{repo}{path}", headers=headers)
+              with urlopen(request, timeout=45) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          run = get(f"/actions/runs/{run_id}")
+          expected = {
+              "workflow_id": 419034892,
+              "path": ".github/workflows/onecore-ci.yml",
+              "head_branch": "research/onecore-v3-implementation",
+              "event": "push",
+              "status": "completed",
+              "conclusion": "success",
+          }
+          actual = {key: run.get(key) for key in expected}
+          if run.get("id") != run_id or actual != expected:
+              raise SystemExit(f"donor run is not an exact successful canonical OneCore push: {actual}")
+          commit = get(f"/commits/{run['head_sha']}")
+          commit_message = commit.get("commit", {}).get("message", "")
+          if "[run-v3-donor-decomposition]" not in commit_message:
+              raise SystemExit("source run commit is not the tagged donor decomposition run")
+          artifacts = get(f"/actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
+          expected_name = f"onecore-v3-donor-candidate-{run_id}"
+          matches = [item for item in artifacts if item.get("name") == expected_name]
+          if len(matches) != 1:
+              raise SystemExit(f"expected exactly one candidate artifact {expected_name!r}")
+          artifact = matches[0]
+          if artifact.get("expired") is not False or int(artifact.get("size_in_bytes", 0)) <= 0:
+              raise SystemExit("donor candidate artifact is expired or empty")
+          if not str(artifact.get("digest", "")).startswith("sha256:"):
+              raise SystemExit("donor candidate artifact has no SHA-256 digest")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"run_id={run_id}\n")
+              output.write(f"artifact_id={artifact['id']}\n")
+              output.write(f"artifact_name={artifact['name']}\n")
+              output.write(f"artifact_digest={artifact['digest']}\n")
+          print({
+              "donor_run_id": run_id,
+              "donor_head_sha": run["head_sha"],
+              "candidate_artifact_id": artifact["id"],
+              "candidate_artifact_digest": artifact["digest"],
+              "candidate_artifact_size_bytes": artifact["size_in_bytes"],
+          })
+          PY
+      - name: Download the candidate artifact from the completed donor run
         uses: actions/download-artifact@v7
         with:
-          name: onecore-v3-donor-candidate-${{ github.run_id }}
-          run-id: ${{ github.run_id }}
+          name: ${{ steps.source.outputs.artifact_name }}
+          run-id: ${{ steps.source.outputs.run_id }}
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/onecore-v3-donor-candidate
-      - name: Verify candidate digest manifest
+      - name: Verify candidate file checksum
         id: candidate
         run: |
           set -euo pipefail
@@ -519,7 +576,7 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/onecore-v3-tokenizer
-      - name: Download the pinned V3 corpus and conversion evidence
+      - name: Download the pinned V3 corpus conversion evidence
         uses: actions/download-artifact@v7
         with:
           name: onecore-v3-conversion-report-45325008221
@@ -546,14 +603,13 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: onecore-v3-donor-initialization-checkpoint-${{ github.run_id }}
+          name: onecore-v3-donor-initialization-checkpoint-${{ steps.source.outputs.run_id }}
           path: |
             ${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.pt
             ${{ runner.temp }}/onecore-v3-donor-candidate-audit-work/checkpoint/checkpoint-audit-step-000000.pt
             ${{ runner.temp }}/onecore-v3-donor-candidate-audit.json
           if-no-files-found: error
           retention-days: 90
-
 
   v3-heldout-evaluation:
     name: Evaluate completed V3 checkpoint on held-out external data
