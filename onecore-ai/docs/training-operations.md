@@ -58,13 +58,17 @@ One joint optimizer update accumulates one micro-batch per family in this order:
 
 ## Required gates before any optimizer update
 
-1. A real-corpus CPU benchmark must measure process-tree peak RSS, production loader throughput, per-family forward/backward timings and joint objective/AdamW allocation for the exact corrected-spec-3 config, corpus and tokenizer hashes.
-2. A real-artifact step-zero checkpoint save/restore audit must pass for the exact corrected-spec-3 configuration and adopted tokenizer fingerprint.
-3. The five-family external corpus gate, manifest and media hashes must pass; the tokenizer adoption/evidence now passes.
-4. No conflicting workflow or writer session may be active.
-5. The owner must explicitly authorize the first bounded segment.
+1. Architecture/configuration: corrected-spec-3, exact parameter count, config fingerprint, FLOPs and regression tests.
+2. External corpus: immutable source manifests and media hashes; independent train/validation/test splits; external-only rows and five-family coverage. Preserve the 37-missing-historical-row and 1,302-excluded-non-external-row caveat.
+3. Tokenizer: independent byte/hash/vocabulary verification and binding to the external train manifest; no V2 tokenizer or validation/test fitting.
+4. CPU resources: real process-tree peak RSS, throughput, per-family forward/backward timings and joint objective/AdamW allocation from the production V3 loader.
+5. Media shape distributions: image width/height, audio duration/sample rate/channels, and video frame count/duration/dimensions/FPS.
+6. Checkpoint: real-artifact save/restore with the exact trainer optimizer and LambdaLR schedule, global step, data cursors, Python/NumPy/Torch RNG, hashes and parent lineage.
+7. Multi-session trainer: serialized canonical workflow, bounded segments, atomic checkpoint writes, exact step counts, resumable source cursors and artifact integrity.
+8. Inference/API/CLI: hash-pinned CPU path and multimodal media handling; generated tools must remain disabled unless an allowlisted safe runtime is implemented and tested.
+9. Independent evaluation: validation/test-only metrics bound to a trained non-zero-step checkpoint; no training-loader or optimizer mutation; no invented quality thresholds.
 
-A Verify/push CI run, analytic FLOPs, parameter count, synthetic fixture or prior-config checkpoint is not a resource benchmark or step-zero audit.
+All nine gates must be reviewed before training. Gates 1–7 pass for the current canonical path; gate 8 is partial and gate 9 is implemented but cannot be executed without a trained checkpoint. The owner must explicitly authorize the first five optimizer updates. The training workflow remains fail-closed.
 
 ## After the first update
 
@@ -72,14 +76,14 @@ Before any longer run, perform a separate non-zero-step continuation audit. It m
 
 ## Current verified state
 
-- Corrected-spec-3 configuration, exact parameter/FLOPs checks and all unit/regression tests pass.
-- Push CI run **46135570126** on `33f4ff0546b4a013c97b05f78d320e29a3b5fa1e`: success; **209 tests passed**; single-model, fail-closed training and FineWeb-2 exact cursor-resume checks succeeded.
-- PR CI run **46135573821** on the same head: success; **209 tests passed**; same integrity checks succeeded.
-- Tokenizer adoption run **46135570153**: success; adopted tokenizer artifact **15258954403** described above.
-- Source package run **46135570132**: success; artifact **15259536745**, size 243,121 bytes, SHA-256 `578e0e80e05f937c1cccc283ca92219a91490e28d1cc1aebe39f21ebf3aa1c41`. It is source-only.
-- The CPU benchmark, step-zero checkpoint audit, current corpus restoration job and held-out evaluation jobs in CI **were skipped**. They are not passes.
-- No optimizer update has been performed. No trained checkpoint, non-zero continuation audit or independent held-out quality evaluation exists.
-- Keep the `&& false` guard in `onecore-v3-training.yml` intact until the gates above pass and the owner explicitly authorizes training.
-
-The conversion provenance caveat remains: 37 historical source rows were not found and 1,302 non-external rows were excluded; no synthetic records were added. Do not claim complete restoration of every historical source row.
+- Current V3 code head: `b848bd33e667b1240f2030ca68e03ed003f2892e`; PR #12 remains open and unmerged.
+- Verify runs #968/#969 passed 249 tests; #970/#971 passed 250 tests; #972/#973 passed 252 tests. The latest pair includes the held-out loader four-frame regression.
+- Real CPU benchmark #948 / artifact 15412697164 passed: 4 CPU threads, no CUDA, 20 joint steps / 100 micro-batches, 4.09712 joint steps/s, process-tree peak RSS 4,568,768,512 bytes, conservative bound 5,175,058,432 bytes, zero optimizer updates.
+- The benchmark report includes full external-train media distributions: 900 images, 1,100 audio rows and 100 videos. Audio durations/source sample rates and video frame counts/durations/dimensions/FPS are recorded in the report.
+- Corrected real-artifact step-zero audit #970 / artifact 15437381306 passed with `LambdaLR`, warmup 200, total steps 20,000, learning rate 0.0003 and weight decay 0.1. It restored model/optimizer/scheduler and RNG, validated 20,607 asset hashes and 22 zeroed source cursors, downloaded zero media bytes and performed zero optimizer updates.
+- Step-zero audit #954 / artifact 15420906387 used `StepLR`; it is historical and superseded, not valid evidence for the actual trainer schedule.
+- The training loader and held-out evaluation loader both use the configured four-frame limit. The donor-weight audit module/job/test have been removed; its historical run #964 artifact remains unapproved and must not be reused.
+- The only training workflow remains fail-closed with `&& false`. No optimizer update, trained checkpoint, non-zero continuation audit or independent held-out quality evaluation exists.
+- Inference is hash-pinned and CPU-capable, but intentionally does not execute generated tool calls. A safe allowlisted tool runtime remains the next implementation task.
+- Keep the 37 missing historical source rows / 1,302 excluded non-external rows caveat. Do not claim complete restoration of every historical row or quality certification.
 
