@@ -1,16 +1,11 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": "2026-12-01T22:31:00.000Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "5e22cf93b746a9dec58652bdf5996bab23df38c6",
-  "planned_scope": "Continue the strict OneCore corrected-spec-3 donor SwiGLU reconstruction from completed real-weight run #1124. Increase fit/selection token coverage, pin the exact FineWeb-2 revision, strengthen held-out leakage regression tests, rerun real-weight decomposition and inspect the report. Do not change canonical V3 tensors/checkpoint, tokenizer, corpus, optimizer/training request, main, or unrelated projects.",
-  "last_released_at_utc": "2026-12-01T23:05:13.000Z",
-  "last_session_summary": "Completed V3-only strict donor decomposition, exported and SHA-verified the candidate, fixed audit dependency/YAML workflow defects, and passed the separate real-artifact step-zero checkpoint save/restore audit. PR description and handover reconciled. No canonical V3 changes or optimizer updates; training and whole-model quality approval remain blocked.",
-  "last_verified_branch_head": "908ddaa08312ec790b5081d63a9bb9fa6af11998",
-  "last_result": "Push Verify #1139 / 46764513721 passed 396 tests; PR Verify #1140 / 46764521448 passed 396 tests; Source Package #203 / 46764513593 succeeded. Donor run #1132 / 46760558735 exported artifact 15547703444; candidate SHA-256 10b12af932d54168000deb7e45e49989068db86aefc5f6c49778084ce10f9da7. Step-zero candidate audit job 143062254288 succeeded; artifact 15547914584 (355649794 bytes; sha256:2d3990470d86eebd7943b061563e0346cf7df7c2b0751e2b54974c2672d62e13), checkpoint SHA-256 2c2a269537091874032912f9c5f8eb5b989c6d7d2472fc38ad8b97eaf2cbcc31 (347595731 bytes); global_step=0, optimizer_updates=0, optimizer_state_entries=0, model/optimizer/scheduler and RNG restore true, loader cursor round-trip true, 86,152,897 parameters preserved. whole_model_quality_gate_passed=false, quality_certified=false, approved_for_training=false. main unchanged, PR #12 open/unmerged.",
-  "released_at_utc": "2026-12-01T23:05:13.000Z"
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-v3-rights-criteria-removal-cpu-training-bot-20261202-01",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T23:36:00.000Z",
+  "lease_expires_at_utc": "2026-12-02T00:31:00.000Z",
+  "base_head_sha": "ef02dc87418b8f563c0735abdb8026df11585000",
+  "planned_scope": "Remove commercial-rights review language/gates per owner instruction; resolve donor candidate step-zero training resume path; run current corrected-spec-3 CPU benchmark and authorized bounded five-step training only if technical gates pass; validate candidate checkpoint and prepare isolated @Cerator00bot endpoint integration without touching Nova/Sham or the existing mini-app."
 }
