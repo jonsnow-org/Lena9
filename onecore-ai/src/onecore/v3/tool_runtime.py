@@ -20,12 +20,9 @@ MAX_AST_NODES = 64
 MAX_AST_DEPTH = 16
 MAX_ABSOLUTE_VALUE = Decimal("1000000000000")
 
-TOOL_CALL_INSTRUCTIONS = """Return exactly one JSON object and no surrounding prose.
-The object must have exactly these keys: name and arguments.
-Allowed tool calls:
-- {\"name\":\"calculator\",\"arguments\":{\"expression\":\"(2+3)*4\"}}
-- {\"name\":\"unit_convert\",\"arguments\":{\"value\":2.5,\"from_unit\":\"km\",\"to_unit\":\"m\"}}
-No other tool names or argument keys are allowed."""
+TOOL_CALL_INSTRUCTIONS = """Return JSON only with exactly name and arguments.
+Allowed: name=calculator, arguments={expression:string}; or name=unit_convert,
+arguments={value:number,from_unit:string,to_unit:string}. No extra keys."""
 
 
 class ToolRuntimeError(ValueError):
