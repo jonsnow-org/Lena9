@@ -1,17 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": null,
-  "lease_expires_at_utc": null,
-  "base_head_sha": "b21b9763e5ce1c61ec62aea5bddb462598739952",
-  "planned_scope": "Continue canonical OneCore V3 donor-decomposition experiment using pinned Qwen3 weights and existing immutable Arabic TRAIN probes. Sweep scale-aware ridge ratios for donor input/output coordinate maps, compare composed memory-only activation-pruned SwiGLU candidates at exact held-out OneCore tokens; report metrics only. Do not import/persist weights, mutate OneCore checkpoint/optimizer/training/tokenizer/corpus, use donor logits/generated text/distillation, merge main or alter architecture.",
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-qwen-conjugate-transfer-20261201-04",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T15:01:23.345Z",
+  "lease_expires_at_utc": "2026-12-01T15:56:23.345Z",
+  "base_head_sha": "b79a59f36fdb05ecc284198b07f50aed9219b70d",
+  "planned_scope": "Owner explicitly requests the pipeline donor weights -> decomposition -> OneCore metrics -> integrate only on passing gates. Test a mathematically consistent shared residual-coordinate conjugacy: fit OneCore-to-donor input map C across the three tied cycles; use C inverse as output map; activation-prune donor SwiGLU 3072->2730; compose candidate MLP tensors in memory and compare against donor-pruned MLP output transformed into the OneCore basis on disjoint Arabic TRAIN documents. No candidate weight persistence or OneCore checkpoint/model mutation unless all transfer gates pass and a separately audited promotion step is approved. No donor logits/generated text/distillation; attention remains excluded for RoPE/QK/head mismatch.",
   "last_released_at_utc": "2026-12-01T12:28:58.308Z",
-  "last_session_summary": "Completed real pinned Qwen3 SwiGLU decomposition and a five-point Ridge sweep; direct transfer failed final-heldout gate (mean relative MLP error 0.75409, mean cosine 0.66274). No graft, training, checkpoint or OneCore weight changes. Handover updated and session lease released.",
-  "last_verified_branch_head": "b21b9763e5ce1c61ec62aea5bddb462598739952",
-  "last_result": "Run #1028 succeeded (46643749472); donor job 142630176585; artifact 15485884870, 27,827 bytes, SHA-256 1398a9fb91738261b157b15d0a927f49e7ef533809a8da2d6a44c22a5d174cdd. Push Verify #1028 and PR Verify #1029 each passed 269 tests. Ridge 0.1 selected for all four blocks; final-heldout relative output errors 0.78009/0.76891/0.74555/0.72181 and cosines 0.62572/0.64927/0.68271/0.69325. No graft approved.",
-  "released_at_utc": "2026-12-01T12:28:58.308Z",
-  "released_from_head_sha": "b21b9763e5ce1c61ec62aea5bddb462598739952"
+  "last_session_summary": "Ridge output-map route was tested in real Qwen3 run #1028 and failed direct-transfer gate (mean final-heldout error 0.75409, cosine 0.66274). No graft or OneCore state change.",
+  "last_verified_branch_head": "b79a59f36fdb05ecc284198b07f50aed9219b70d",
+  "last_result": "Researching the shared inverse-coordinate output map as a different, function-preserving weight decomposition method; no production weights changed."
 }
