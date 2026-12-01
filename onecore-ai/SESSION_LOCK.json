@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": null,
-  "lease_expires_at_utc": null,
-  "base_head_sha": "2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb",
-  "planned_scope": "Completed: exact-type validation for checkpoint audit JSON counters, booleans and parent lineage; regression tests passed on the existing OneCore V3 path.",
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-pr12-scope-and-history-review-20261202-01",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T21:23:07.054Z",
+  "lease_expires_at_utc": "2026-12-01T22:18:07.054Z",
+  "base_head_sha": "73b5c330980608aab8796a8cac9c100f4a2ca76e",
+  "planned_scope": "Review and finish PR #12 on the existing canonical branch: restore the deleted V2 architecture/spec documents as explicitly historical archives, clarify the narrowly authorized retirement of legacy OneCore workflows/actions in AGENTS and SESSION_PROTOCOL, update README/handover and refresh the PR description to current evidence. Do not modify model architecture, weights, tokenizer, corpus, training request or training guard; do not modify main or merge; no Ttbik/Nova/Sham changes.",
   "last_released_at_utc": "2026-12-01T21:03:25.804Z",
-  "last_session_summary": "Checkpoint evidence hardening completed on the existing V3 branch. Strict JSON types for reports, metadata, counters, cursors, tokenizer evidence and lineage; 385 tests passed on push and PR Verify. Existing random-init step-zero audit #1050 and CPU benchmark #1088 artifacts inspected and cross-bound (18/18 evidence comparisons passed). Training remains fail-closed; no optimizer updates, no main merge, no Telegram integration.",
-  "last_verified_branch_head": "2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb",
-  "last_result": "Released lease after final verified code head 2850dbc698b08a7b89d8eeb0de4ab7ad780d3adb. Push Verify #1102 and PR Verify #1103 passed (385 tests each); source package #184 passed. Optional resource/checkpoint/decomposition/held-out jobs on these latest runs were skipped; prior successful artifacts #1050/#1088 were independently inspected. Training workflow && false remains."
+  "last_session_summary": "Latest PR #12 head 73b5c330 passed Push Verify #1104 and PR Verify #1105 (385 tests each); source package #185 succeeded. PR has broad historic diff, removed old V1/V2 trainer paths and deleted historical V2 docs while description says historical refs are kept. Current resource bench #1088 and random-start stepzero checkpoint audit #1050 passed; quality and rights remain unverified; training guard remains && false.",
+  "last_verified_branch_head": "73b5c330980608aab8796a8cac9c100f4a2ca76e",
+  "last_result": "Acquiring review lease for scope clarification, preservation of historical specifications, up-to-date PR description and handover. No active OneCore runs; all OneCore automations disabled."
 }
