@@ -1121,6 +1121,7 @@ def test_refreshing_artifact_session_retries_expired_signed_urls_for_get_and_hea
         assert expired.closed is True
         assert [call[1] for call in fake.calls] == [old_url, new_url]
         assert all(call[2]["headers"]["Range"] == "bytes=10-20" for call in fake.calls)
+        assert all(call[2]["timeout"] == (20, 120) for call in fake.calls)
         client.close()
         assert fake.closed is True
 
@@ -1161,6 +1162,31 @@ def test_refreshing_artifact_session_redacts_signed_url_after_second_403():
     assert new_url not in str(error.value)
     assert first.closed is True and second.closed is True
 
+
+
+
+
+def test_extract_member_reports_bounded_copy_progress(tmp_path):
+    from io import BytesIO
+    from onecore.v3.resource_benchmark import _extract_member
+
+    payload = b"x" * (32 * 1024 * 1024 + 13)
+    events = []
+
+    class Archive:
+        def open(self, _member):
+            return BytesIO(payload)
+
+    destination = tmp_path / "sample.bin"
+    _extract_member(
+        Archive(),
+        "data/assets/sample.bin",
+        destination,
+        progress_callback=lambda copied, complete: events.append((copied, complete)),
+    )
+    assert destination.read_bytes() == payload
+    assert events[0] == (32 * 1024 * 1024, False)
+    assert events[-1] == (len(payload), True)
 
 
 def test_github_run_identity_captures_the_exact_actions_run_and_commit(monkeypatch):

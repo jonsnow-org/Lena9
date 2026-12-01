@@ -15,7 +15,6 @@ import os
 import platform
 import random
 import resource
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -279,6 +278,9 @@ class _RefreshingArtifactSession:
         request = getattr(self._session, method, None)
         if not callable(request):
             raise TypeError(f"artifact session does not support {method}")
+        # RemoteZip otherwise issues requests with no timeout; a stalled range read
+        # could hold the entire 24 GB artifact benchmark open indefinitely.
+        kwargs.setdefault("timeout", (20, 120))
         response = request(self._url, **kwargs)
         status = getattr(response, "status_code", None)
         if status == 403:
@@ -407,17 +409,35 @@ def _safe_relative(value: Any) -> str:
     return path.as_posix()
 
 
-def _extract_member(archive: Any, member: str, destination: Path) -> None:
+def _extract_member(
+    archive: Any,
+    member: str,
+    destination: Path,
+    *,
+    progress_callback: Callable[[int, bool], None] | None = None,
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise FileExistsError(f"refusing to overwrite benchmark input: {destination}")
     temporary = destination.with_name(destination.name + ".partial")
+    copied = 0
+    next_report = 32 * 1024 * 1024
     try:
         with archive.open(member) as source, temporary.open("wb") as target:
-            shutil.copyfileobj(source, target, length=1024 * 1024)
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                target.write(chunk)
+                copied += len(chunk)
+                if progress_callback is not None and copied >= next_report:
+                    progress_callback(copied, False)
+                    next_report = copied + 32 * 1024 * 1024
             target.flush()
             os.fsync(target.fileno())
         temporary.replace(destination)
+        if progress_callback is not None:
+            progress_callback(copied, True)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
@@ -429,6 +449,8 @@ def _extract_verified_asset(
     relative: str,
     assets_root: Path,
     asset_hashes: dict[str, Any],
+    *,
+    progress_callback: Callable[[int, bool], None] | None = None,
 ) -> Path:
     safe = _safe_relative(relative)
     expected = asset_hashes.get(safe)
@@ -444,7 +466,9 @@ def _extract_verified_asset(
             raise ValueError(f"existing benchmark asset hash mismatch: {safe}")
         return destination
     member = _unique_suffix(members, f"data/assets/{safe}")
-    _extract_member(archive, member, destination)
+    _extract_member(
+        archive, member, destination, progress_callback=progress_callback,
+    )
     actual = sha256_file(destination)
     if actual != expected.lower():
         raise ValueError(f"selected corpus asset SHA-256 mismatch: {safe}")
@@ -2059,6 +2083,44 @@ def _run_parent(args: argparse.Namespace) -> int:
             )
         return update
 
+    transfer_state = {"completed_members": 0}
+
+    def transfer_progress(stage: str, member: str):
+        last_reported = [0]
+
+        def update(copied_bytes: int, complete: bool) -> None:
+            if complete:
+                transfer_state["completed_members"] += 1
+            should_report = (
+                (not complete and copied_bytes - last_reported[0] >= 32 * 1024 * 1024)
+                or (complete and transfer_state["completed_members"] % 10 == 0)
+            )
+            if not should_report:
+                return
+            last_reported[0] = copied_bytes
+            progress_state.update({
+                "status": "in_progress",
+                "current_stage": stage,
+                "active_member": member,
+                "active_member_bytes_copied": int(copied_bytes),
+                "completed_members": transfer_state["completed_members"],
+                "elapsed_seconds": round(time.monotonic() - started_monotonic, 3),
+                "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "optimizer_updates": 0,
+                "checkpoint_writes": 0,
+            })
+            _write_json_atomic(output, progress_state)
+            print(json.dumps({
+                "status": "progress",
+                "stage": stage,
+                "member": member,
+                "bytes_copied": int(copied_bytes),
+                "completed_members": transfer_state["completed_members"],
+                "elapsed_seconds": progress_state["elapsed_seconds"],
+            }, ensure_ascii=False), flush=True)
+
+        return update
+
     persist_progress("validate_pinned_artifacts")
 
     tokenizer_selection = _resolve_tokenizer_artifact_selection(
@@ -2111,7 +2173,10 @@ def _run_parent(args: argparse.Namespace) -> int:
             for split in ("train", "validation", "test"):
                 member = _unique_suffix(names, f"data/{split}.jsonl")
                 destination = data_root / f"{split}.jsonl"
-                _extract_member(archive, member, destination)
+                _extract_member(
+                    archive, member, destination,
+                    progress_callback=transfer_progress("extract_validated_corpus_and_media_assets", member),
+                )
                 manifest_paths[split] = destination
 
             selected, distributions = _select_train_samples(
@@ -2128,6 +2193,7 @@ def _run_parent(args: argparse.Namespace) -> int:
                 for relative in sample["asset_paths"]:
                     destination = _extract_verified_asset(
                         archive, names, relative, assets_root, gate["asset_hashes"],
+                        progress_callback=transfer_progress("extract_train_media_samples", relative),
                     )
                     local_paths.append(str(destination))
                 sample["local_paths"] = local_paths
@@ -2151,6 +2217,7 @@ def _run_parent(args: argparse.Namespace) -> int:
                                 continue
                             _extract_verified_asset(
                                 archive, names, relative, assets_root, gate["asset_hashes"],
+                                progress_callback=transfer_progress("extract_loader_media_samples", relative),
                             )
                             extracted_loader_assets.add(relative)
 
@@ -2174,8 +2241,14 @@ def _run_parent(args: argparse.Namespace) -> int:
             )
             tokenizer_path = tokenizer_root / tokenizer_filename
             evidence_path = tokenizer_path.with_name(tokenizer_path.name + ".evidence.json")
-            _extract_member(archive, tokenizer_member, tokenizer_path)
-            _extract_member(archive, evidence_member, evidence_path)
+            _extract_member(
+                archive, tokenizer_member, tokenizer_path,
+                progress_callback=transfer_progress("extract_adopted_tokenizer", tokenizer_member),
+            )
+            _extract_member(
+                archive, evidence_member, evidence_path,
+                progress_callback=transfer_progress("extract_adopted_tokenizer_evidence", evidence_member),
+            )
 
         train_manifest_sha = sha256_file(manifest_paths["train"])
         tokenizer_evidence = verify_v3_tokenizer(
