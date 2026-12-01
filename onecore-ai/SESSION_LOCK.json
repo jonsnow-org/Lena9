@@ -1,16 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": "2026-12-01T21:36:38.089Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "d50084c12124db671f7a1a10497b897470c2387e",
-  "planned_scope": "Continue the authorized V3-only donor SwiGLU decomposition. Analyze the existing real-weight artifact, implement activation-pruned down-projection reconstruction against donor MLP outputs using disjoint Arabic TRAIN fit/selection/final-heldout splits, add regression tests, run the tagged real-weight V3 decomposition and record results. Do not modify canonical model/checkpoint, tokenizer, corpus, training request, optimizer, main, or unrelated projects.",
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-v3-donor-reconstruction-expanded-probes-20261202-01",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-01T22:31:00.000Z",
+  "lease_expires_at_utc": "2026-12-01T23:24:00.000Z",
+  "base_head_sha": "5e22cf93b746a9dec58652bdf5996bab23df38c6",
+  "planned_scope": "Continue the strict OneCore corrected-spec-3 donor SwiGLU reconstruction from completed real-weight run #1124. Increase fit/selection token coverage, pin the exact FineWeb-2 revision, strengthen held-out leakage regression tests, rerun real-weight decomposition and inspect the report. Do not change canonical V3 tensors/checkpoint, tokenizer, corpus, optimizer/training request, main, or unrelated projects.",
   "last_released_at_utc": "2026-12-01T22:09:08.602Z",
-  "last_session_summary": "Owner scope reaffirmed: OneCore V3 only; uploaded v2 PDF is obsolete and out-of-scope. Read/write lease released after V3-only cleanup and strict donor implementation/tests. Current real-weight donor Actions run #1124 is read-only and still in progress at last check; its report must be inspected before continuing.",
-  "last_verified_branch_head": "47e15a8a143d7896c4a02c40f01f61101b80d199",
-  "last_result": "V3-only source docs and README audited; obsolete docs removed; PR Verify #1127 passed 391 tests; source package #196 succeeded; main unchanged. Current donor strict run #1124 / job143029790503 remains in progress with no report artifact available at release. No canonical weights, checkpoint or optimizer updates.",
-  "released_at_utc": "2026-12-01T22:09:08.602Z"
+  "last_session_summary": "Lease acquired to continue from the retained strict run #1124 report. That run blocked export only because donor layer 24 did not improve on selection; the complete JSON report was preserved and no candidate tensor was exported.",
+  "last_verified_branch_head": "5e22cf93b746a9dec58652bdf5996bab23df38c6",
+  "last_result": "Read-only reconciliation complete; no conflicting writer or active Actions run. Code changes and real-weight rerun are pending."
 }
