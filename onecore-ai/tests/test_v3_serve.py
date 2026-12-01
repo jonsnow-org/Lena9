@@ -71,7 +71,8 @@ def test_creator_app_builder_generates_valid_store_config_with_model_provenance(
             self.calls.append((prompt, kwargs))
             return '{"title":"متجر ريحان","tagline":"منتجات طبيعية","items":[{"title":"عود","price":"30$"}]}'
 
-    result = build_app_config(CreatorRuntime(), {"template":"store","description":"متجر عطور اسمه ريحان ويبيع عود بسعر 30$"})
+    runtime = CreatorRuntime()
+    result = build_app_config(runtime, {"template":"store","description":"متجر عطور اسمه ريحان ويبيع عود بسعر 30$"})
     assert result["model"] == "onecore-v3"
     assert result["template"] == "store"
     assert result["config"]["title"] == "متجر ريحان"
@@ -124,9 +125,9 @@ def test_creator_app_builder_reserves_output_tokens_inside_context_window():
 
     class FakeTokenizer:
         def encode(self, text, add_special_tokens=False):
-            return type("Encoding", (), {"ids": list(text)})()
+            return type("Encoding", (), {"ids": text.split()})()
         def decode(self, ids):
-            return "".join(ids)
+            return " ".join(ids)
 
     class LongDescriptionRuntime(FakeRuntime):
         config = type("Config", (), {"max_sequence_length": 512})()
