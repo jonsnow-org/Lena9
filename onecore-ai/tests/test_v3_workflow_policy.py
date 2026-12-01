@@ -173,3 +173,14 @@ def test_unrequested_donor_weight_audit_side_system_is_absent():
     assert "v3-donor-weight-audit" not in workflow
     assert not (PROJECT / "src/onecore/v3/donor_weight_audit.py").exists()
     assert not (PROJECT / "tests/test_v3_donor_weight_audit.py").exists()
+
+
+def test_checkpoint_audit_uses_the_exact_training_scheduler_and_request():
+    audit = (PROJECT / "src/onecore/v3/checkpoint_audit.py").read_text(encoding="utf-8")
+    runner = (PROJECT / "src/onecore/v3/runner.py").read_text(encoding="utf-8")
+    training = (PROJECT / "src/onecore/v3/training.py").read_text(encoding="utf-8")
+    request = json.loads((PROJECT / "v3-training-request.json").read_text(encoding="utf-8"))
+    assert "build_v3_scheduler" in audit and "v3-training-request.json" in audit
+    assert "build_v3_scheduler" in runner and "build_v3_scheduler" in training
+    assert request["warmup_steps"] == 200 and request["total_steps"] == 20000
+    assert "StepLR" not in audit

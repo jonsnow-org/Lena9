@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 import torch
@@ -22,6 +23,37 @@ class V3ObjectiveWeights:
     tldm_diffusion: float = 0.15
     codec_reconstruction: float = 1.0
     codec_commitment: float = 1.0
+
+
+def v3_learning_rate_multiplier(step: int, *, warmup_steps: int, total_steps: int) -> float:
+    """Canonical warmup/cosine multiplier shared by training and checkpoint audits."""
+    if warmup_steps and step < warmup_steps:
+        return max(1, step + 1) / warmup_steps
+    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+    progress = min(1.0, max(0.0, progress))
+    return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
+def build_v3_scheduler(
+    optimizer: torch.optim.Optimizer, *, warmup_steps: int, total_steps: int,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """Build the exact LambdaLR schedule used by the canonical V3 runner."""
+    if not isinstance(optimizer, torch.optim.Optimizer):
+        raise TypeError("optimizer must be a torch optimizer")
+    if isinstance(total_steps, bool) or not isinstance(total_steps, int) or total_steps < 1:
+        raise ValueError("total_steps must be a positive integer")
+    if (
+        isinstance(warmup_steps, bool)
+        or not isinstance(warmup_steps, int)
+        or not 0 <= warmup_steps < total_steps
+    ):
+        raise ValueError("warmup_steps must be in [0, total_steps)")
+    return torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lr_lambda=lambda step: v3_learning_rate_multiplier(
+            step, warmup_steps=warmup_steps, total_steps=total_steps
+        ),
+    )
 
 
 def _append_condition(

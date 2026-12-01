@@ -69,6 +69,11 @@ def test_v3_artifact_checkpoint_round_trip_preserves_all_state_without_updates(t
     assert result["optimizer_state_entries"] == 0
     assert result["python_numpy_torch_rng_restored"] is True
     assert result["model_optimizer_scheduler_restored"] is True
+    assert result["scheduler_type"] == "LambdaLR"
+    assert result["scheduler_warmup_steps"] == 200
+    assert result["scheduler_total_steps"] == 20000
+    assert result["optimizer_learning_rate"] == pytest.approx(3e-4)
+    assert result["optimizer_weight_decay"] == pytest.approx(0.1)
     assert set(result["family_cursors"]) == {"text", "tool", "image", "audio", "video"}
     assert result["checkpoint_file_retained"] is False
     assert not (tmp_path / "checkpoint-audit-step-000000.pt").exists()
