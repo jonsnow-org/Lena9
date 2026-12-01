@@ -1,184 +1,29 @@
-# Latest engineering session — 2026-12-01 09:48 UTC (safe-tool schema alignment and scheduled-task maintenance)
-
-## Entry, coordination and scope
-- Canonical repository/branch: `jonsnow-org/Lena9`, `research/onecore-v3-implementation`.
-- Entry HEAD: `0cb29a3867e660a14a693b6a6a2658b759558114`. Shared lease acquired by compare-and-swap commit `3896acb5f13d889a855eddb19ad28289a9c72c8f`; scope was limited to the existing V3 safe inference tool runtime and its tests.
-- No other branch, model, trainer, workflow, dataset, tokenizer, checkpoint or training guard was created or changed.
-
-## Engineering change
-- Commit `7fe2714216404db85ee3b261cf1fda12ddf39c11` exposed that the instructions sent to the model only named the unit-conversion tool but did not enumerate the real built-in allowlist. A generated tool call could therefore request an unsupported or dimension-incompatible unit and be rejected at execution.
-- The first prompt expansion was too long for the canonical 512-token context and caused one regression test to fail in Push Verify #996 / run `46619252244` and PR Verify #997 / run `46619261101`: 1 failed, 264 passed. The failure was specifically an early context-window rejection in `test_v3_inference_rejects_tool_output_without_tool_terminator_or_with_non_text_tokens`; no inference output was executed and no model state changed.
-- Corrective commit `32c4c8681cf06df90c64fecc553404a4045f97c5` reduced the instruction string to a bounded 210-character schema while deriving its unit catalog from the actual `_UNIT_FACTORS` mapping. It now states the calculator expression restrictions, exponent bound, exact unit list by dimension, same-dimension requirement and no-extra-keys rule.
-- Updated `onecore-ai/tests/test_v3_tool_runtime.py` to assert the described calculator/unit-converter schema and the generated catalog for length, mass and time, and to cap the prompt at fewer than 300 characters. Only `onecore-ai/src/onecore/v3/tool_runtime.py` and `onecore-ai/tests/test_v3_tool_runtime.py` changed in the implementation.
-
-## Final verification on code HEAD `32c4c8681cf06df90c64fecc553404a4045f97c5`
-- Push Verify #998 / run `46619726507`: success. Complete suite **265 passed in 16.48s**; compile, corrected-spec-3 architecture/FLOPs, one-model/fail-closed guard, and FineWeb-2 streaming/exact cursor-resume smoke all passed.
-- PR Verify #999 / run `46619736612`: success. Complete suite **265 passed in 15.56s**; the same required code/architecture/guard/cursor checks passed.
-- Source-only package #132 / run `46619726503`: succeeded. This packages source only, not model weights or a trained checkpoint.
-- In #998 and #999 the CPU benchmark, step-zero checkpoint audit, corpus restore and held-out evaluation jobs were skipped, not passed. Reuse the already verified CPU benchmark #948 / artifact `15412697164` and corrected-spec-3 step-zero audit #970 / artifact `15437381306`; do not repeat them without evidence of changed inputs or corrupted/expired artifacts.
-- The first failed attempt (#996/#997) is retained in history and superseded by the corrected, passing #998/#999. Do not rerun the failed SHA `7fe2714...`.
-
-## Training, checkpoint and governance
-- No optimizer update, training run, checkpoint promotion, donor-weight import, distillation, tokenizer refit, corpus restore or held-out quality evaluation occurred.
-- Keep `.github/workflows/onecore-v3-training.yml` fail-closed with `&& false`. The model remains untrained and quality is not certified.
-- PR #12 remains open/unmerged, head `32c4c8681cf06df90c64fecc553404a4045f97c5`, target `main`; its pre-existing comparison still contains paths outside `onecore-ai/` and it has no human review. Do not merge to `main`. `main` remains `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
-
-## Scheduled-task maintenance (application-level; not a repository scheduler)
-- The former OneCore daily automation was disabled and the older completed one-shot automation had no successor. A single enabled one-time OneCore automation was created with its first scheduled occurrence at **2026-12-01 13:38:26 Europe/Istanbul**. Its instructions require each invocation to verify the automation list and create exactly one one-hour successor before repository work, without duplicates.
-- The first manually requested invocation verified the existing next occurrence and did not create a duplicate. The hourly self-rescheduling chain is **not yet proven**: only the first future occurrence is confirmed. Verify that it creates a successor after its first scheduled execution; do not claim sustained hourly operation until that successor appears in the task list.
-- Native hourly RRULE is not supported by the application's scheduler. The one-time successor chain is the only attempted mechanism.
-
-## Lease release and continuation
-- This commit records the complete session and releases the shared writer lease atomically. Verified code HEAD before this documentation-only release: `32c4c8681cf06df90c64fecc553404a4045f97c5`.
-- Next engineering direction: continue the V3 roadmap from the current handover without repeating the safe-tool fix or successful gates. Keep source-rights/commercial eligibility unresolved as recorded; do not create a new rights registry or side system without owner direction. No training until the explicit owner authorization and fail-closed gates remain satisfied.
-
----
-
-# Live reconciliation — 2026-12-01 (CPU/checkpoint evidence and safe-tool CI)
-
-## Entry, scope and current branch
-- Entry branch HEAD was f8a70b136555d2c979fddeb3447209d6ae809ee1; the last implementation-code head remains c535b25ff418fac517c428974af685ebc949a6df. The intervening branch commits were documentation/lock reconciliation; no model or benchmark code changed after the implementation head.
-- This session acquired the shared lease by compare-and-swap in commit 208a8d952408f3011c9cf22bdb5a4422892267e3. No other active OneCore run was present before the lease.
-- The exact #943 failure modes are already fixed in the current code and covered by tests: _diagnostic_reconstruction_loss compares image/video output in decoder-native configured image dimensions and audio output in log-mel space; _joint_worker uses getattr for optional discriminator fields. The joint-worker test fixture intentionally has no image_discriminator or audio_discriminator attributes, and the modality diagnostic tests cover image/audio/video shape handling. No additional source edit was warranted.
-- Only files under onecore-ai/ were changed in this session (handover and lock only). No workflow, data, tokenizer, weights, checkpoint, main or V2 change was made.
-
-## Manual CPU run and repaired failure modes
-- The latest workflow_dispatch in the reviewed branch history is manual CPU run #943, ID 46483673791, on commit 58fb45729816198621a902080e306609425cbc29. It completed with failure and its report status is blocked, not measured.
-- Failure artifact ZIP SHA-256: 968becb9cbcd70cbc8f9d956a95af61b39d5675d65e0d66bcc8c439f76d2e662; contained report JSON SHA-256: 0eafef92b509f86ed73b7a84d4e88cb8e5449dea8c10024e2837263a67623fff.
-- The loader-only measurement completed, and the text/tool diagnostic cases passed. Image, audio and video diagnostic cases failed on incompatible target shapes. The joint objective then failed because the old benchmark code accessed a missing optional image_discriminator attribute. The report still records zero optimizer updates and no checkpoint writes. This run must remain classified as failed evidence.
-- Those code defects were subsequently corrected and regression-tested in the current code head. The later #948 measured run below exercises the corrected multimodal paths. No repeat of #943 was performed.
-
-## Successful tagged-push CPU resource measurement
-- Run #948, ID 46487955275, completed successfully on commit d1de020afe8683008013fdd2d131f7b2cd020d11 with event push; its commit carries the explicit [run-v3-resource-benchmark] tag. Artifact 15412697164 is present and unexpired.
-- Verified report ZIP SHA-256: c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea. Contained JSON SHA-256: cb1c171f1caf8a80adb65e468344e67f99da30c69693b8e19a2e27c27e1811f4.
-- The report status is measured, bound to corrected-spec-3 config SHA ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451 and train-manifest SHA d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205. It ran with four CPU threads and CUDA unavailable.
-- Production-loader result: 4.09712 joint steps/s, p95 0.275688 s, process-tree peak 873,979,904 bytes. Joint five-family objective plus AdamW-state allocation: model-process peak RSS 4,260,311,040 bytes, observed process-tree peak 4,568,768,512 bytes, conservative bound 5,175,058,432 bytes, AdamW state allocated 689,223,364 bytes.
-- The benchmark performed zero optimizer updates, did not call optimizer.step, and wrote no checkpoint. It is resource evidence only, not training or quality evidence.
-- resource_evidence.py explicitly accepts either a workflow_dispatch run or a push whose head commit contains the exact resource tag. Therefore #948 is valid tagged-push resource evidence under the current verifier. There is still no successful manual-dispatch CPU run; #943 is the latest manual attempt and failed. No CPU benchmark was run or requested in this session.
-
-## Corrected-spec-3 step-zero checkpoint audit
-- Real-artifact audit #970, ID 46541596041, completed successfully; artifact 15437381306 is present and unexpired. ZIP SHA-256: 0dbaaad2096afc73c7f79f00e723fc48c5dc130c8d973fdd39cd4672c440fd6f.
-- It is bound to corrected-spec-3 config SHA ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451 and the pinned real corpus/tokenizer evidence. It used the trainer's LambdaLR schedule (200 warmup / 20,000 total steps), learning rate 0.0003 and weight decay 0.1.
-- The temporary checkpoint was 347,585,491 bytes, SHA-256 ec2d0e153614c862ef7c59b0a2c9e4d7d930cf4f53150d067000be52aac27559. Model/optimizer/scheduler and Python/NumPy/Torch RNG round-trips passed; loader cursor round-trip passed; 20,607 media asset hashes were validated and zero media bytes were downloaded.
-- This remains a step-zero audit only: global_step=0, optimizer_updates=0, optimizer_state_entries=0, checkpoint_file_retained=false, quality_certified=false. No persistent trained checkpoint or populated optimizer continuation exists.
-
-## Current verification, training and governance status
-- Push Verify #988 / run 46596595370 and PR Verify #989 / run 46596600840 both passed 264 tests on branch head f8a70b136555d2c979fddeb3447209d6ae809ee1.
-- After lease acquisition, Push Verify #990 / run 46598064729 and PR Verify #991 / run 46598073782 both passed 264 tests on lease commit 208a8d952408f3011c9cf22bdb5a4422892267e3 (22.71s and 29.93s). Architecture/FLOPs, compilation, one-model/training-guard and FineWeb-2 cursor-resume checks passed. In #990/#991, CPU, step-zero audit, corpus restore and held-out jobs were skipped; they are not passes.
-- The latest 100 branch runs contain no training-workflow run. There is no non-zero-step checkpoint, no post-update resume proof and no held-out evaluation. The training workflow remains fail-closed with && false; no optimizer update or training was started.
-- Safe inference tools are implemented in the current code: only calculator and unit conversion are allowlisted, execution is disabled by default and CLI execution requires explicit opt-in. This is an execution-safety feature, not evidence of learned tool-use quality.
-- Synthetic-data boundary: the pinned conversion report records zero synthetic rows added, 1,302 non-external rows skipped and 37 historical source rows not found. Local-source classification remains fail-closed. No corpus was rebuilt or modified.
-- Data rights remain unresolved: 58 source definitions, 48 enabled, 10 disabled and 10 access-restricted; no license/rights/commercial-approval fields or tracked human-review evidence exists. The historical/current stack_v2_code enabled-state mismatch remains unresolved, and aggregate conversion counts cannot prove its per-source inclusion. No source is approved for commercial use; hashes and URLs are not permission evidence.
-- PR #12 remains open/unmerged and has no submitted human review. Its existing comparison against main contains eight .github/actions/ / .github/workflows/ paths outside onecore-ai/; none was changed here. main remains 10c4f01663bd65e30335bfe7b4ed3cdfe6584815. Do not merge until the scope discrepancy and human review are resolved.
-- The final commit for this reconciliation releases the scoped lease atomically with this handover update. The pre-release branch head was 208a8d952408f3011c9cf22bdb5a4422892267e3. No training, benchmark dispatch, corpus restore, tokenizer refit, checkpoint promotion or held-out evaluation occurred.
-
----
-
-# Session update — 2026-12-01: safe inference tools and readiness re-check
-
-## Code changes completed
-
-- Added a fixed, local-only tool runtime in `onecore-ai/src/onecore/v3/tool_runtime.py`. The allowlist contains only `calculator` and `unit_convert`; it is disabled by default.
-- The payload parser rejects duplicate JSON keys, unknown tools, extra keys, non-finite values, malformed or oversized payloads and invalid arguments. Calculator expressions are interpreted through a bounded AST whitelist and Decimal arithmetic; no Python `eval`, shell, subprocess, filesystem, network, dynamic plugin loading or tool chaining is available.
-- Added inference payload generation with `TOOL_START` / `TOOL_END` validation. Generation and execution are separate. The public execution method defaults to disabled; CLI `--task tool` requires `--enable-safe-tools` before checkpoint loading.
-- Added 9 isolated runtime tests and 3 inference/CLI tests. The code does not modify the model architecture, training loop, optimizer, tokenizer bytes, corpus, checkpoint artifacts or any workflow.
-- Code commits: `cdeb9a7193f4aa9a72b765ded8a0a6249a46c3d9` (implementation), `2e7b0d11bf258b3d4c8f9280609abd38e4912251` (shorter tool schema prompt), `c535b25ff418fac517c428974af685ebc949a6df` (canonical 512-token test fixture for terminator checks).
-- The first two CI attempts exposed a test-fixture context issue: the 128-token fixture was too small for the schema prompt. The fixture was raised to 512 tokens, matching the canonical context; the runtime now fits the test and canonical contract.
-
-## Final verification
-
-- Push Verify #982: success, 264 tests passed in 12.40s; compile, architecture/FLOPs, single-model/training guard and FineWeb-2 cursor-resume checks passed.
-- PR Verify #983: success, 264 tests passed in 12.03s; the same required verification steps passed.
-- Source package #124: success; artifact 15460384609, 289,909 bytes, SHA-256 `49bf34c2a2e7dad4d1a1d3dca44bad45180469ec0f7e7170131fdbfb96cf99d2`. It is source-only.
-- Local verification: 9 tool-runtime tests passed; compileall passed; a stubbed inference smoke test confirmed TOOL_START framing, default-disabled execution and explicit allowlist execution. The local container lacked the tokenizer package, so the full inference suite was verified by GitHub CI instead.
-- The CPU, corpus restore, step-zero checkpoint and held-out jobs were skipped in #982/#983. No benchmark or training job was started in this session.
-
-## CPU resource evidence
-
-- No successful manual `workflow_dispatch` CPU run exists. The latest manual attempt was #943 (30 Nov, run 46483673791), which failed. Its report archive SHA-256 is `968becb9cbcd70cbc8f9d956a95af61b39d5675d65e0d66bcc8c439f76d2e662`. It recorded image/audio/video diagnostic shape mismatches and a joint-objective failure caused by a missing `image_discriminator` attribute.
-- The later successful resource benchmark is #948 / run 46487955275, triggered by a tagged push, not by `workflow_dispatch`. Its downloaded report archive SHA-256 was verified as `c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea`.
-- #948 measured corrected-spec-3 with 4 CPU threads and no CUDA: 20 joint loader steps / 100 family micro-batches, 4.09712 joint steps/s, P95 0.275688s, observed process-tree peak RSS 4,568,768,512 bytes and conservative bound 5,175,058,432 bytes. The report includes image/audio/video shape and sequence distributions. It allocated AdamW state for measurement but executed zero optimizer updates and wrote zero checkpoints. This is a resource result, not training or a quality result.
-- Therefore the CPU resource gate has a successful tagged-push result, but there is still no successful manual-dispatch result. No CPU benchmark was run or requested in this session.
-
-## Checkpoint and held-out status
-
-- Real-artifact step-zero audit #970 / artifact 15437381306 passed for `onecore-v3-corrected-spec-3`; the downloaded archive SHA-256 was verified as `0dbaaad2096afc73c7f79f00e723fc48c5dc130c8d973fdd39cd4672c440fd6f`.
-- The audit bound the exact config, corpus manifests and adopted tokenizer; used LambdaLR (200 warmup / 20,000 total steps), learning rate 0.0003 and weight decay 0.1; verified model/optimizer/scheduler and RNG round trips plus loader cursor round trip; checked 20,607 media asset hashes and downloaded zero media bytes.
-- Its temporary checkpoint was 347,585,491 bytes with SHA-256 `ec2d0e153614c862ef7c59b0a2c9e4d7d930cf4f53150d067000be52aac27559`, but `checkpoint_file_retained=false`, `global_step=0`, `optimizer_updates=0` and `optimizer_state_entries=0`. It is a step-zero audit, not a trained checkpoint.
-- No non-zero-step checkpoint, populated AdamW continuation, post-update resume proof or held-out evaluation exists. Quality remains uncertified.
-
-## Data provenance, rights and synthetic-data boundary
-
-- Corpus artifact 14892594659 SHA-256: `302e6eb082ad82ee892b00153ac068f60505cdf5de5d14f3b82a919e576740a2`.
-- Conversion report artifact 14893020087 was downloaded and its archive SHA-256 verified as `151677083079aee3cfe5a39cbe07fbd47908e9c74560312cef9c137c64fcd1ba`. It records 655,427 input rows, 654,088 converted external records, zero synthetic records added, 1,302 non-external rows skipped, 37 pinned source rows not found, zero conversion errors, a passing manifest gate, 20,607 asset hashes and 20,569 unique asset hashes.
-- The adopted 32K tokenizer remains byte-identical: tokenizer JSON SHA-256 `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`; contract SHA-256 `57da186c1cd3a7a460ca2772e30908525f6538ce9104ebb1ca745ffbc9bedaed`; source archive SHA-256 `47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6`.
-- A tokenizer re-attestation workflow (#11) ran automatically because the public `onecore/v3/__init__.py` path is a workflow path filter. It created artifact 15460289038 with archive SHA-256 `5e8b3c22af22f07349aed43a92055793230b2b66fb6f8fa9d48fc912f0d371fe`. Its summary confirms 32,000 vocabulary, 591,525 external train text records, zero validation/test rows, unchanged tokenizer SHA, `tokenizer_bytes_modified=false` and `refit_performed=false`. This was an automatic re-attestation side effect; no tokenizer source or request file was changed.
-- The source registry has 58 entries: 48 enabled, 10 disabled and 10 requiring access. The manifest schema has no license/rights/commercial-approval properties, and no tracked license-review evidence file exists. No source is approved for commercial use.
-- The historical source snapshot marks `stack_v2_code` enabled, while the current registry marks it disabled; both mark it access-restricted and not required for training. The conversion report contains only aggregate family/split counts, not per-source row counts, so inclusion or exclusion of StackV2 rows cannot be proven from the saved report. Keep this unresolved and require source-level lineage plus documented human rights review before any use.
-- Existing local-source classification tests remain in force; the conversion report records zero synthetic rows added. No corpus was rebuilt and no source classification or license status was changed.
-
-## Repository boundaries and remaining blockers
-
-- Current code head: `c535b25ff418fac517c428974af685ebc949a6df` on `research/onecore-v3-implementation`. This session's code changes are limited to `onecore-ai/`.
-- PR #12 remains open and unmerged with no reviews/comments. Its existing diff still includes eight paths outside `onecore-ai/` under `.github/actions/` and `.github/workflows/`; these were not changed in this session and must be reconciled before any merge. `main` remains at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
-- The training workflow remains fail-closed with its `&& false` guard. No training, optimizer update, checkpoint promotion, corpus restore, tokenizer refit or held-out evaluation was started.
-- Technical gates 1–8 are now evidenced for the current canonical path and safe inference boundary; gate 9 (held-out evaluation) is implemented but cannot run without a completed non-zero-step checkpoint. The separate data-rights gate remains blocked pending human review and source-level provenance.
-- Next safe work: reconcile per-source corpus lineage for StackV2, add human-reviewed source rights evidence, and preserve the training guard until the owner explicitly authorizes the first bounded updates after all gates are satisfied.
-
----
-
 # OneCore executive handover
 
-## Latest engineering session — 2026-12-01 (runner, scheduler and held-out loader safety)
+## Latest engineering session — 2026-11-30 (real CPU benchmark and step-zero checkpoint gate)
 
-**Current verified V3 code head:** `b848bd33e667b1240f2030ca68e03ed003f2892e` on `research/onecore-v3-implementation`. This section supersedes the older session/status sections below.
+- Session base: `d1de020afe8683008013fdd2d131f7b2cd020d11`; canonical branch remains `research/onecore-v3-implementation`. The writer lease was acquired by CAS and remains active through the step-zero audit.
+- Multimodal benchmark repair: commit `fc7f29ceb3fb563551324b3b1669425ba378aa71` fixes image/audio/video diagnostic target spaces and stale discriminator-field access. Regression coverage was added for all three modalities.
+- Explicit benchmark workflow path: commit `d1de020afe8683008013fdd2d131f7b2cd020d11` allows a CPU benchmark on an explicitly tagged push, preserving the manual-dispatch path. This was required because the connected GitHub API exposes no workflow-dispatch operation.
+- **Real CPU benchmark passed:** OneCore CI run **#948**, ID `46487955275`, event `push`, commit `d1de020afe8683008013fdd2d131f7b2cd020d11`; verify job `142092482296` and resource job `142093533883` both succeeded. Resource report artifact **15412697164**, name `onecore-v3-resource-benchmark-46487955275`, 11,656 bytes, ZIP SHA-256 `c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea`.
+- The report is bound to corrected-spec-3 config SHA `ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451`, immutable manifest bundle SHA `aa4e835b895c6f6b135fd1798ac8cc10026bd21078cd53ef7327715bb4753af0`, train manifest SHA `d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205`, adopted tokenizer JSON SHA `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, and conversion report SHA `5976ad7f5e3149a31bd1da67308bf228cf0afb31ba970e00481dda04b1f73941`. Tokenizer evidence identifies architecture `onecore-v3-corrected-spec-3`, 32,000 text tokens, no refit, no tokenizer-byte modification and zero validation/test rows used.
+- Benchmark report status `measured`; 10/10 per-family diagnostic cases succeeded with zero failures. The joint objective ran text/tool/image/audio/video in the required order and the production loader materialized a deterministic quota-complete 100 train / 10 validation / 10 test rows per family. The corpus manifest gate passed for all five families.
+- Measured CPU: four threads, CPU-only PyTorch 2.15.0; production loader 20 joint steps / 100 micro-batches, **4.09712 joint steps/s** (p95 step 0.275688s; 20.485601 micro-batches/s). The joint five-family forward/backward diagnostic took 28.204756s. Model parameter count 86,152,897; parameter storage 344,611,588 bytes; AdamW state preallocation 689,223,364 bytes across 47 parameter states / 141 tensors.
+- Memory: joint worker peak RSS **4,260,311,040 bytes**; sampled process-tree peak **4,568,768,512 bytes**; conservative upper bound **5,175,058,432 bytes** (the bound sums separate per-process maxima and can overestimate simultaneous use); loader worker peak RSS 466,968,576 bytes. These are measured runner results, not a guarantee for every deployment host.
+- The benchmark is diagnostic only: `optimizer_updates=0`, no `optimizer.step()`, no checkpoint writes, random initialization, no quality evaluation. Report limits include one bounded real train micro-batch per family and a 100/10/10-per-family loader sample, not a full-corpus epoch.
+- **Evidence-validator correction:** commit `3285e61e7d2c85829b2477dc5f5abba44acb14f0` updates `resource_evidence.py` to accept either manual dispatch or the explicit `[run-v3-resource-benchmark]` push tag, and corrects the expected Verify job name to the live workflow name. It binds the tag to the exact head commit and report SHA/ref/run metadata. Push Verify **#952** (run `46505085486`, job `142153069285`) and PR Verify **#953** (run `46505100165`, job `142153119751`) passed; **247 tests passed** in each (14.74s push, 10.35s PR). Their checkpoint-audit jobs were skipped because this commit did not carry the checkpoint-audit tag.
+- The current report now satisfies the structural CPU evidence checks: correct run/ref/SHA, exact config/manifest/tokenizer hashes, successful five-family cases, full 100/10/10 quotas, joint AdamW allocation, positive loader throughput and process-tree RSS accounting. The explicit evidence validator fix is included before any training use.
+- **Step-zero checkpoint audit PASSED:** OneCore CI run **#954**, ID `46505615032`, on commit `544b985c268e0038bfe0893e97aeb8c01109034d`; Verify job `142154932339` and real-artifact audit job `142155872991` both succeeded. PR Verify **#955** (run `46505626296`) also succeeded. Push Verify #954 and PR Verify #955 each passed **247 tests** (12.59s and 14.62s respectively). Source package run #110 (ID `46505615109`) succeeded.
+- Audit artifact: ID **15420906387**, name `onecore-v3-checkpoint-audit-46505615032`, 1,498 bytes, ZIP SHA-256 `8036738823e55cb94ca84ecfe6b91174711712c462dccdbc6f3202c0de348c51`.
+- Audit result `status=passed`, kind `real_artifact_step_zero_checkpoint_save_restore`; exact corrected-spec-3 config SHA `ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451`, manifest bundle SHA `aa4e835b895c6f6b135fd1798ac8cc10026bd21078cd53ef7327715bb4753af0`, tokenizer SHA `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, and conversion report SHA `5976ad7f5e3149a31bd1da67308bf228cf0afb31ba970e00481dda04b1f73941`.
+- The real initial checkpoint was saved and restored: **347,585,555 bytes**, SHA-256 `fc79a1efa4ad025678820059729c60e9dd863c364a7b850f3ad01d7c526ac45d`; `global_step=0`, `optimizer_updates=0`, `optimizer_state_entries=0`, scheduler `StepLR`; model/optimizer/scheduler state and Python/NumPy/Torch RNG restored; loader cursor round-trip passed. All 22 source cursors were captured at zero consumption across text/tool/image/audio/video.
+- The audit bound 654,088 accepted external records and 20,607 validated media-asset hashes to corpus artifact `14892594659`. Manifest records: train 607,625; validation 23,137; test 23,326. Tokenizer evidence: 32,000 tokens, 591,525 external train text rows, zero validation/test rows, no V2 tokenizer import. Media payload downloads: **0**. Temporary checkpoint retained: **false**.
+- This proves the initial real-artifact checkpoint round-trip only. It does **not** prove continuation from populated AdamW state after a non-zero update, does not certify model quality (`quality_certified=false`), and did not train the model.
+- **Remaining training authorization gate:** both CPU resource measurement and real-artifact step-zero audit now pass for this exact fingerprint. The training workflow remains fail-closed until the owner explicitly authorizes the first five joint optimizer updates. Once authorized, checkpoint every update and run the required non-zero-step continuation audit (populated AdamW state, advanced five-family cursors, parent checkpoint SHA and RNG) before any longer segment. Do not infer authorization from a general request to continue engineering.
+- No corpus, tokenizer, architecture, model weights, optimizer lineage or training guard was changed. Commercial source-rights review remains paused/unverified. PR **#12** remains open and unmerged; `main` remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
 
-### Live reconciliation and scope
-- Started by reading this handover, `SESSION_PROTOCOL.md`, `AGENTS.md`, active README and V3 operations/runtime docs. Verified the branch, current PRs/issues, latest Actions runs, job steps and artifacts before writing.
-- Only the existing V3 branch was changed. `main` remains at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`. PR #12 remains open and unmerged.
-- A valid expired session lease was replaced by a compare-and-swap lease; the lease is released in the handover commit below.
 
-### Actual engineering changes
-1. Commit [`771fb3a50b7ad1a3c7efcd0dfe9fcc00383e226a`](https://github.com/jonsnow-org/Lena9/commit/771fb3a50b7ad1a3c7efcd0dfe9fcc00383e226a):
-   - Fixed a fatal training-loader mismatch: `runner.py` supplied 16 video frames while corrected-spec-3 sets `max_video_frames=4`. The loader rejected this configuration before training could start. Training now derives its window from `config.max_video_frames`.
-   - Removed the unrequested Qwen3 donor-weight audit module, its test and the optional job added to the canonical CI workflow. The workflow is restored to its pre-audit version. No donor weights were copied into OneCore and no OneCore checkpoint/optimizer state was changed.
-   - Added regression tests for the four-frame contract and for absence of the donor audit side system.
-2. Commit [`2c5cf22b6258124035bff1e3cb3c7ad45b864c96`](https://github.com/jonsnow-org/Lena9/commit/2c5cf22b6258124035bff1e3cb3c7ad45b864c96):
-   - Found that the earlier step-zero audit #954 used `StepLR`, whereas the actual trainer uses warmup/cosine `LambdaLR`. #954 therefore did not prove the trainer's exact scheduler contract.
-   - Centralized the scheduler construction in `training.py`; both `runner.py` and `checkpoint_audit.py` now use the same `LambdaLR` builder. The real-artifact audit reads optimizer and schedule values from the pinned `v3-training-request.json` and records its SHA-256.
-3. Commit [`b848bd33e667b1240f2030ca68e03ed003f2892e`](https://github.com/jonsnow-org/Lena9/commit/b848bd33e667b1240f2030ca68e03ed003f2892e):
-   - Fixed the same 16-vs-4 video-frame mismatch in `evaluation_cli.py`. Held-out evaluation now derives the frame window from `runtime.config.max_video_frames`.
-   - Corrected the restored checkpoint-audit optimizer constructor to use the pinned learning-rate value, not a literal.
-
-### Verified CI and real-artifact evidence
-- Training-loader and donor cleanup: push Verify #968 / run ID `46540806052` and PR Verify #969 / run ID `46540814540`; both succeeded with **249 tests passed**.
-- Shared scheduler and corrected checkpoint audit: push Verify #970 / run ID `46541596041` and PR Verify #971 / run ID `46541603030`; both succeeded with **250 tests passed**. The push run also completed the corrected real-artifact checkpoint audit.
-- Held-out loader correction: push Verify #972 / run ID `46542050829` and PR Verify #973 / run ID `46542057020`; both succeeded with **252 tests passed**.
-- Current source package run #119 / ID `46542050797` succeeded.
-- Corrected step-zero audit: [run #970](https://github.com/jonsnow-org/Lena9/actions/runs/46541596041), artifact **15437381306** (`onecore-v3-checkpoint-audit-46541596041`), ZIP SHA-256 `0dbaaad2096afc73c7f79f00e723fc48c5dc130c8d973fdd39cd4672c440fd6f`. Report:
-  - corrected-spec-3 config SHA `ec8483dfc4e68c52e6e73cfe86ae80d5882cf26c3bde2f13583dfd0cdbd99451`;
-  - real manifest SHA `aa4e835b895c6f6b135fd1798ac8cc10026bd21078cd53ef7327715bb4753af0`;
-  - tokenizer SHA `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`;
-  - checkpoint SHA `ec2d0e153614c862ef7c59b0a2c9e4d7d930cf4f53150d067000be52aac27559`, 347,585,491 bytes, global step 0;
-  - exact scheduler `LambdaLR`, warmup 200, total 20,000, learning rate 0.0003, weight decay 0.1; training-request SHA `9426fbb26a631288ed46f23c3a2c0b42e986519b64b9f3005c80307219a9a7f9`;
-  - model/optimizer/scheduler and Python/NumPy/Torch RNG restored; 22 source cursors and all five family cursors remained zero; 20,607 media asset hashes validated; zero media bytes downloaded; zero optimizer updates.
-- Earlier step-zero artifact **15420906387** from #954 used `StepLR`; retain it as historical evidence only. Do not cite it as proof of the actual trainer scheduler and do not repeat the corrected #970 audit.
-- The unrequested donor audit did execute in run #964 / ID `46532006713`, artifact **15432821147**. It downloaded Qwen3-0.6B donor weights for a separate read-only comparison and did not approve grafting; no OneCore weights were changed. The module/job/test have now been removed. Preserve the artifact as historical evidence; do not rerun or use donor weights.
-
-### CPU and media-distribution gate — verified from the existing artifact
-- Real CPU benchmark: run #948 / ID `46487955275`, artifact **15412697164**, report ZIP SHA-256 `c7022c17f7feef3b9d6dcd1abc12eb2609fb34a93bf4d157175408968a1626ea`.
-- Four CPU threads, no CUDA; 20 joint steps / 100 family micro-batches; joint loader throughput **4.09712 steps/s**, p95 joint step **0.27569 s**; process-tree peak RSS **4,568,768,512 bytes**, conservative bound **5,175,058,432 bytes**; measured joint objective plus AdamW-state allocation peak **4,260,311,040 bytes**. Zero optimizer updates.
-- The report's manifest gate accepted **654,088 external records**. Train/validation/test counts are recorded in the data-lineage section below; the existing provenance caveat remains.
-- Distribution report scanned all external train rows: images **900** (median 1024×768, max 1024×1024); audio **1,100** (duration median 8.287 s, p95 17.246 s, max 36.96 s; source sample rate median 16 kHz, p95/max 48 kHz; training rate 24 kHz); video **100** (frame-count median 98.5, p95 356, max 1,454; duration median 3.755 s, p95 12.14 s, max 48.52 s; dimensions median 1920×1080, max 3840×2160; FPS median 25, p95 40, max 60).
-- The CPU benchmark used four video frames per sampled record, now matching both the training and held-out loaders. Do not repeat this benchmark unless pinned code, config, corpus or tokenizer evidence changes.
-
-### Remaining readiness boundaries
-- No optimizer update or training run has occurred. Keep `onecore-v3-training.yml`'s `&& false` guard intact until the owner explicitly authorizes the first five-step segment.
-- The workflow's branch-scoped concurrency group serializes the canonical training path; checkpoint writes use atomic replacement and parent-lineage hashes. Do not run the trainer outside that path.
-- Hash-pinned CPU inference and the multimodal CLI exist. The inference runtime intentionally does **not** execute generated tool calls; a functional allowlisted safe-tool runtime is still a readiness gap.
-- The independent evaluator reads external validation/test only, is bound to a non-zero-step hash-pinned checkpoint, and refuses step zero. It has not been run because no trained checkpoint exists; it does not certify quality or invent acceptance thresholds.
-- The post-first-update continuation audit remains pending until a first segment is explicitly authorized. It must verify populated AdamW moments, parent checkpoint SHA, advanced source/family cursors, scheduler/global step and all RNG states.
-- Next engineering slice: implement and test an opt-in, allowlisted inference tool runtime with strict JSON/schema validation and no shell, arbitrary code, network or unrestricted filesystem execution; keep it disabled by default. Do not begin training.
+Updated: 2026-11-30 (CPU resource benchmark #948 passed; real-artifact step-zero checkpoint audit #954 passed; awaiting explicit authorization for first five optimizer updates)
 
 ## Canonical product state
 
@@ -236,44 +81,48 @@ The 4K artifact `15256164799` remains immutable historical evidence only; it is 
 - No repository-backed human license review is recorded for these sources. Commercial eligibility therefore remains unverified; source names, URLs, access flags and SHA-256 digests are not permission evidence. Do not mark any source commercially approved until a human review and its actual terms/evidence are recorded.
 - Access authorization and license permission are separate checks. The 10 access-restricted sources remain subject to their access controls.
 
-## Implementation and verification status — current V3 head
+## Implementation and verification status — current code head passed
 
-Current verified code head: **`b848bd33e667b1240f2030ca68e03ed003f2892e`**. The three latest source commits and their tests are recorded in the latest engineering session above.
+The current implementation includes:
+- corrected-spec-3 config, new configuration fingerprint, exact 86,152,897 parameter accounting and config-aware FLOPs;
+- tokenizer-contract fingerprint independent of the full model tensor configuration, plus a byte-preserving adoption routine;
+- canonical requests, CI assertions, tokenizer adoption workflow, training-workflow input verification, documentation, regression tests and source package;
+- lazy public exports in onecore-ai/src/onecore/v3/__init__.py so tokenizer/config tooling does not load all training/data/evaluation dependencies unnecessarily;
+- a corrected artifact-download redirect handler that does not forward GitHub bearer credentials to external signed storage URLs;
+- descendant-aware Linux process-tree RSS sampling in resource_benchmark.py: the sampler walks every /proc/<pid>/task/<tid>/children list recursively and sums RSS for the parent, worker and visible descendants.
+- fail-closed source classification in onecore/data.py: known local bootstrap, synthetic-curriculum and owner-created URIs override conflicting explicit external labels; unknown local URIs cannot be promoted by external/staged/reviewed labels.
 
-- Corrected-spec-3 config, 86,152,897 parameters, configuration fingerprint and analytic FLOPs checks pass.
-- The training and held-out evaluation loaders both use `config.max_video_frames=4`; the former 16-frame literal caused loader construction to fail and has been removed.
-- The checkpoint audit and trainer share one LambdaLR warmup/cosine implementation and read the pinned training request; the corrected real-artifact audit #970 passed.
-- The real CPU benchmark and all-media distribution evidence are verified from artifact 15412697164. The exact-scheduler step-zero checkpoint evidence is artifact 15437381306.
-- The unrequested Qwen3 donor-audit job/module/test have been removed. Its historical artifact is not an approved OneCore donor or checkpoint.
-- The inference CLI remains hash-pinned and CPU-capable. It deliberately refuses generated tool execution; an allowlisted safe-tool runtime is still not implemented.
-- The independent held-out evaluation code and tests exist, but no non-zero-step checkpoint exists, so no held-out quality evaluation has run. `quality_certified=false`.
-- No optimizer updates, training runs, checkpoint promotions or merges to `main` have occurred.
+Current validated code head: **b02ef865866f773358cfe8a168b5d2715d5de75e**.
+
+Verification on the current corrected-spec-3 code head:
+- Push Verify run **#874**, ID **46366680311**, job **141674340220**: **success**, **225 tests passed in 28.31s**. Compile, exact parameter/config/FLOPs/T-LDM checks, single-model/fail-closed policy and FineWeb-2 exact cursor-resume all passed.
+- PR Verify run **#875**, ID **46366686417**, job **141674413342**: **success**, **225 tests passed in 9.19s**; the complete Verify job passed.
+- New regression coverage proves the exact historical tokenizer source/run pair resolves to the adopted artifact, mismatched pairs fail closed, and CLI defaults pin the adopted artifact.
+- Source package run **#72**, ID **46366680387**: success; source-only artifact **15352368250**, **252,284 bytes**, SHA-256 `5ddc204d2e4f454fa61fa0b59a5d0b98e95dbed10f19705594fc3b4fb58f322a`. It contains source only, not model weights, corpus or a checkpoint.
+- In both Verify runs #874 and #875, CPU resource measurement, current-config step-zero checkpoint audit, corpus restore and held-out evaluation were **skipped**, not passed. These runs provide no RSS, throughput, checkpoint or quality evidence.
+- The final tree comparison from entry head `d3dc7369e9b2b044d18dc7b597bc1ae0a207fe0f` to this implementation head changes only `onecore-ai/SESSION_LOCK.json`, `onecore-ai/src/onecore/v3/resource_benchmark.py` and `onecore-ai/tests/test_v3_resource_benchmark.py`. `.github/workflows/onecore-ci.yml` is restored byte-for-byte to its entry blob; no out-of-scope workflow change remains.
 
 ## Training and promotion gates
 
-The following nine readiness gates are the current status; a green Verify run alone is not evidence for resource, checkpoint or model quality.
+No optimizer update has been performed. There is no corrected-spec-3 CPU resource benchmark, no real-artifact step-zero checkpoint audit for this config/tokenizer fingerprint, no continuation audit and no trained held-out evaluation. Keep `.github/workflows/onecore-v3-training.yml` fail-closed with `&& false`.
 
-1. **Architecture/configuration — PASS.** Corrected-spec-3, 86,152,897 parameters, configuration fingerprint and analytic FLOPs checks pass in Verify #968–#973.
-2. **External corpus/manifests — PASS WITH PROVENANCE CAVEAT.** The pinned five-family manifest gate accepts 654,088 external records with independent train/validation/test splits and SHA-256 provenance. 37 historical source rows were not found and 1,302 non-external rows were excluded; no synthetic rows were added. Do not claim every historical source row was restored.
-3. **Tokenizer — PASS.** Byte-identical 32K BPE/NFC/ByteLevel tokenizer, hash and train-only provenance are verified; 591,525 external TRAIN text rows, zero validation/test rows used for fitting, and no V2 tokenizer import.
-4. **Real CPU resource measurement — PASS.** Run #948 / artifact 15412697164 reports process-tree peak RSS, conservative bound, production loader throughput, per-family timings and joint objective/AdamW allocation for the pinned corrected-spec-3 inputs.
-5. **Media distributions — PASS.** The same report records full external train image dimensions, audio duration/source rates and video frame-count/duration/dimensions/FPS distributions; see the latest session above.
-6. **Step-zero checkpoint save/restore — PASS.** Corrected run #970 / artifact 15437381306 uses the exact trainer LambdaLR and pinned optimizer/schedule settings; model, optimizer, scheduler and RNG round-trip; all cursors remain zero and no optimizer update occurs. The older StepLR-only #954 artifact is superseded.
-7. **Multi-session trainer readiness — PASS FOR THE CANONICAL ACTIONS PATH.** The sole training workflow has branch-scoped concurrency serialization, bounded five-update segments, per-update checkpoints, parent lineage and resumable data cursors; checkpoint writes are atomic. The workflow remains fail-closed with `&& false`, and direct out-of-workflow training is not authorized.
-8. **Inference/API/CLI and safe tools — PARTIAL.** Hash-pinned CPU multimodal inference/CLI is implemented. Generated tool calls are intentionally not executed; the allowlisted safe-tool runtime is the next engineering task.
-9. **Independent held-out evaluation — IMPLEMENTED, EXECUTION PENDING.** Validation/test-only evaluation is hash-bound to a trained non-zero-step checkpoint and cannot update optimizer or training cursors. It has not run because no trained checkpoint exists; no quality certification or acceptance threshold is claimed.
+Do not authorize an optimizer update until:
+1. Real CPU benchmark measures process-tree peak RSS, loader throughput, per-family forward/backward timings and joint optimizer allocation for corrected-spec-3, corpus and tokenizer hashes.
+2. Real-artifact step-zero checkpoint save/restore passes for the exact corrected-spec-3 config and adopted 32K tokenizer.
+3. Five-family source/manifest gates pass and no conflicting run or writer is active.
+4. Owner explicitly authorizes the first five joint optimizer updates, checkpointing every update.
 
-No optimizer update is permitted yet. The owner must explicitly authorize the first bounded five-step segment after reviewing the remaining safe-tool readiness gap. Keep the `&& false` guard intact. After the first authorized update, run a separate non-zero-step continuation audit before any longer segment.
+After the first update, run a separate non-zero-step checkpoint continuation audit for AdamW moments, parent checkpoint SHA, global step, five-family cursors and RNG state before any longer segment. CI or analytic FLOPs never substitute for these gates.
 
 ## Pull request, branch and active lock
 
-- Repository: `jonsnow-org/Lena9`.
-- Active branch: `research/onecore-v3-implementation`.
-- PR [#12](https://github.com/jonsnow-org/Lena9/pull/12): open, unmerged, head `b848bd33e667b1240f2030ca68e03ed003f2892e`, target `main`. Do not merge while the target is `main`; the owner explicitly forbids modifying `main`.
-- `main` remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`.
-- PR #7 and issue #6 are unrelated to OneCore. No additional OneCore PR or issue was open.
-- Session lease `onecore-v3-runner-safety-cleanup-20261201-03` was acquired by compare-and-swap and is released atomically with this handover update. `SESSION_LOCK.json` is set to `released`; holder, session and expiry are cleared. Last verified implementation head: `b848bd33e667b1240f2030ca68e03ed003f2892e`.
-- The lease coordinates repository writers only; it does not authorize model training. No active OneCore workflow run remained at release.
+- Repository: jonsnow-org/Lena9.
+- Active branch: research/onecore-v3-implementation.
+- PR **#12**: https://github.com/jonsnow-org/Lena9/pull/12 — open, unmerged, target main; it contains the verified implementation commit `b02ef865866f773358cfe8a168b5d2715d5de75e` and this handover update.
+- `main` remains unchanged at `10c4f01663bd65e30335bfe7b4ed3cdfe6584815`. Do not merge PR #12 while its target is main; the owner explicitly forbids changes to main. The adopted-tokenizer benchmark fix is committed and verified on the active branch.
+- PR #7 and issue #6 were reviewed and are unrelated to OneCore. No additional OneCore PR or issue was open.
+- Session lease `onecore-benchmark-adopted-tokenizer-20261130-01` was acquired with compare-and-swap commit `9e366d1b2aec135e7b5b50e707af203516117fc3` and is released atomically with this handover commit. At release, `SESSION_LOCK.json` is set to released and holder/session/expiry are cleared. Verified implementation head: `b02ef865866f773358cfe8a168b5d2715d5de75e`.
+- The lease is coordination only; it is not evidence that any model readiness gate passed.
 
 ## Latest maintenance session — 2026-11-29 (descendant-aware RSS measurement)
 

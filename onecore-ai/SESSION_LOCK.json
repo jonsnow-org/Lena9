@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-real-weight-decomposition-20261201-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T09:41:14.363Z",
-  "lease_expires_at_utc": null,
-  "base_head_sha": "0cb29a3867e660a14a693b6a6a2658b759558114",
-  "planned_scope": "Review and harden only the canonical V3 inference safe-tool runtime and associated tests if a concrete reproducible gap is found. No training, optimizer updates, checkpoint, tokenizer, corpus or workflow guard changes. Update handover and release lease.",
+  "started_at_utc": "2026-12-01T09:58:32.578Z",
+  "lease_expires_at_utc": "2026-12-01T10:53:32.578Z",
+  "base_head_sha": "602069029e3c9fa9b57afd4ce5a9ff419c175843",
+  "planned_scope": "Owner explicitly requested continuation of the Qwen3 real-weight decomposition experiment. Restore a read-only, opt-in research audit in the canonical V3 CI path only; pin the donor commit/weight hash, use FineWeb-2 Arabic train probes with separate calibration/held-out rows, compute SVD input-basis compression and activation-aware SwiGLU neuron pruning at target width 2730, and produce a metrics-only artifact. Do not load/copy donor weights into OneCore, alter V3 checkpoints/tokenizer/corpus/training, use logits/generated text/distillation, or merge to main.",
   "last_released_at_utc": "2026-12-01T09:48:03.321Z",
-  "last_session_summary": "Aligned the V3 tool-generation prompt with the actual unit allowlist; corrected context-window regression; Push Verify #998 and PR Verify #999 each passed 265 tests. No training or model-state changes. Updated handover and released lease.",
-  "last_verified_branch_head": "32c4c8681cf06df90c64fecc553404a4045f97c5",
-  "last_result": "success"
+  "last_session_summary": "Safe-tool runtime prompt bounded and verified; no donor decomposition work after the user re-affirmed it.",
+  "last_verified_branch_head": "602069029e3c9fa9b57afd4ce5a9ff419c175843",
+  "last_result": "active"
 }

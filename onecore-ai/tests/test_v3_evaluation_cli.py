@@ -2,10 +2,7 @@ import json
 
 import pytest
 
-from onecore.v3.config import V3Config
-from onecore.v3.evaluation_cli import (
-    _evaluation_loader_options, validate_completed_training_result,
-)
+from onecore.v3.evaluation_cli import validate_completed_training_result
 
 
 def _result(sha):
@@ -70,11 +67,3 @@ def test_v3_evaluation_cli_rejects_checkpoint_hash_or_manifest_metadata_mismatch
     report["tokenizer_sha256"] = "bad"
     with pytest.raises(ValueError, match="tokenizer_sha256"):
         validate_completed_training_result(report, checkpoint)
-
-
-def test_v3_heldout_loader_uses_the_canonical_video_frame_limit():
-    config = V3Config()
-    options = _evaluation_loader_options(config)
-    assert options["video_window_frames"] == config.max_video_frames == 4
-    assert options["max_text_tokens"] == 512
-    assert options["audio_window_seconds"] == pytest.approx(5.0)

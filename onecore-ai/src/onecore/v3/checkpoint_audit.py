@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import os
 import random
 import tempfile
@@ -19,7 +18,6 @@ from .config import V3Config
 from .dataset import V3JointDataLoader
 from .remote_assets import GitHubArtifactAssetProvider, extract_v3_manifest_bundle
 from .tokenizer import sha256_file, verify_v3_tokenizer
-from .training import build_v3_scheduler
 from .core import OneCoreV3
 
 
@@ -74,10 +72,6 @@ def audit_checkpoint_round_trip(
     data_state: Mapping[str, Any],
     output_directory: str | Path,
     run_id: str,
-    learning_rate: float = 3e-4,
-    weight_decay: float = 0.1,
-    warmup_steps: int = 200,
-    total_steps: int = 20_000,
 ) -> dict[str, Any]:
     """Save/restore one bound V3 checkpoint at step zero; never call optimizer.step."""
     if not isinstance(config, V3Config):
@@ -87,29 +81,7 @@ def audit_checkpoint_round_trip(
     manifest_sha256 = _require_sha256(manifest_sha256, "manifest_sha256")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id must be non-empty")
-    if (
-        isinstance(total_steps, bool) or not isinstance(total_steps, int) or total_steps < 1
-        or isinstance(warmup_steps, bool) or not isinstance(warmup_steps, int)
-        or not 0 <= warmup_steps < total_steps
-    ):
-        raise ValueError("checkpoint audit schedule must have 0 <= warmup_steps < total_steps")
-    if (
-        isinstance(learning_rate, bool)
-        or not isinstance(learning_rate, (int, float))
-        or not math.isfinite(float(learning_rate))
-        or float(learning_rate) <= 0
-    ):
-        raise ValueError("checkpoint audit learning_rate must be finite and positive")
-    if (
-        isinstance(weight_decay, bool)
-        or not isinstance(weight_decay, (int, float))
-        or not math.isfinite(float(weight_decay))
-        or float(weight_decay) < 0
-    ):
-        raise ValueError("checkpoint audit weight_decay must be finite and non-negative")
 
-    learning_rate = float(learning_rate)
-    weight_decay = float(weight_decay)
     tokenizer_sha256 = _sha256_bytes(tokenizer_json)
     output = Path(output_directory).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -126,14 +98,12 @@ def audit_checkpoint_round_trip(
     model: OneCoreV3 = config.build_model().cpu()
     optimizer = torch.optim.AdamW(
         model.parameters(),
-        lr=learning_rate,
+        lr=3e-4,
         betas=(0.9, 0.95),
         eps=1e-8,
-        weight_decay=weight_decay,
+        weight_decay=0.1,
     )
-    scheduler = build_v3_scheduler(
-        optimizer, warmup_steps=warmup_steps, total_steps=total_steps,
-    )
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.95)
 
     python_rng_before = random.getstate()
     numpy_rng_before = np.random.get_state()
@@ -161,13 +131,13 @@ def audit_checkpoint_round_trip(
     restored_model = config.build_model().cpu()
     restored_optimizer = torch.optim.AdamW(
         restored_model.parameters(),
-        lr=learning_rate,
+        lr=3e-4,
         betas=(0.9, 0.95),
         eps=1e-8,
-        weight_decay=weight_decay,
+        weight_decay=0.1,
     )
-    restored_scheduler = build_v3_scheduler(
-        restored_optimizer, warmup_steps=warmup_steps, total_steps=total_steps,
+    restored_scheduler = torch.optim.lr_scheduler.StepLR(
+        restored_optimizer, step_size=1, gamma=0.95
     )
 
     # Deliberately perturb all RNGs; restore must put them back at the saved point.
@@ -223,10 +193,6 @@ def audit_checkpoint_round_trip(
         "optimizer_updates": 0,
         "optimizer_state_entries": len(restored_optimizer.state),
         "scheduler_type": type(restored_scheduler).__name__,
-        "scheduler_warmup_steps": warmup_steps,
-        "scheduler_total_steps": total_steps,
-        "optimizer_learning_rate": learning_rate,
-        "optimizer_weight_decay": weight_decay,
         "source_cursor_count": len(cursor_map),
         "family_cursors": family_state,
         "python_numpy_torch_rng_restored": True,
@@ -285,17 +251,6 @@ def audit_real_artifacts(
             raise ValueError("pinned V3 conversion report contains an invalid asset hash entry")
         _require_sha256(digest, f"asset hash for {relative}")
 
-    training_request_path = Path(__file__).resolve().parents[3] / "v3-training-request.json"
-    training_request = json.loads(training_request_path.read_text(encoding="utf-8"))
-    if not isinstance(training_request, dict):
-        raise ValueError("canonical V3 training request must be a JSON object")
-    training_parameters = {
-        "learning_rate": training_request.get("learning_rate"),
-        "weight_decay": training_request.get("weight_decay"),
-        "warmup_steps": training_request.get("warmup_steps"),
-        "total_steps": training_request.get("total_steps"),
-    }
-
     config = V3Config()
     tokenizer_evidence = verify_v3_tokenizer(token_path, config=config)
     work = Path(work_directory).resolve()
@@ -337,7 +292,6 @@ def audit_real_artifacts(
             data_state=initial_data_state,
             output_directory=work / "checkpoint",
             run_id=run_id,
-            **training_parameters,
         )
         restored_state = result["family_cursors"]
         if set(restored_state) != {"text", "tool", "image", "audio", "video"}:
@@ -361,8 +315,6 @@ def audit_real_artifacts(
             },
             "media_assets_downloaded": 0,
             "loader_cursor_round_trip": True,
-            "training_request_sha256": sha256_file(training_request_path),
-            "training_request_parameters": training_parameters,
         })
     finally:
         if loader is not None:

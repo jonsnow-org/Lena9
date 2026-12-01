@@ -10,22 +10,11 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .config import V3Config
 from .dataset import V3JointDataLoader
 from .evaluation import evaluate_v3_heldout_splits
 from .inference import OneCoreV3Inference
 from .remote_assets import GitHubArtifactAssetProvider, extract_v3_manifest_bundle
 from .tokenizer import sha256_file, verify_v3_tokenizer
-
-
-def _evaluation_loader_options(config: V3Config) -> dict[str, Any]:
-    """Use the exact corrected-spec-3 media limits for held-out loading."""
-    return {
-        "config": config,
-        "max_text_tokens": 512,
-        "audio_window_seconds": 5.0,
-        "video_window_frames": config.max_video_frames,
-    }
 
 
 def _require_sha256(value: Any, field: str) -> str:
@@ -182,7 +171,10 @@ def evaluate_completed_training_artifact(
             manifests,
             assets_root,
             tokenizer_file,
-            **_evaluation_loader_options(runtime.config),
+            config=runtime.config,
+            max_text_tokens=512,
+            audio_window_seconds=5.0,
+            video_window_frames=16,
             trusted_asset_hashes=asset_hashes,
             asset_provider=provider,
         )

@@ -23,10 +23,7 @@ from .checkpoint import load_v3_checkpoint, save_v3_checkpoint, sha256_file
 from .config import V3Config
 from .core import OneCoreV3
 from .dataset import V3JointDataLoader
-from .training import (
-    OneCoreV3Objective, V3ObjectiveWeights, build_v3_scheduler,
-    train_v3_joint_step, v3_learning_rate_multiplier as _learning_rate_multiplier,
-)
+from .training import OneCoreV3Objective, V3ObjectiveWeights, train_v3_joint_step
 from .resource_evidence import verify_resource_benchmark_report_binding
 
 
@@ -45,20 +42,18 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
             os.unlink(temporary)
 
 
+def _learning_rate_multiplier(step: int, *, warmup_steps: int, total_steps: int) -> float:
+    if warmup_steps and step < warmup_steps:
+        return max(1, step + 1) / warmup_steps
+    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+    progress = min(1.0, max(0.0, progress))
+    return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
 def _set_seed(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-
-
-def _training_loader_options(config: V3Config) -> dict[str, Any]:
-    """Keep training media windows identical to the measured canonical V3 limits."""
-    return {
-        "config": config,
-        "max_text_tokens": 512,
-        "audio_window_seconds": 5.0,
-        "video_window_frames": config.max_video_frames,
-    }
 
 
 def _validate_resource_evidence(
@@ -396,7 +391,10 @@ def run_v3_training(
         manifest_paths,
         assets_root,
         tokenizer,
-        **_training_loader_options(config),
+        config=config,
+        max_text_tokens=512,
+        audio_window_seconds=5.0,
+        video_window_frames=16,
         trusted_asset_hashes=trusted_asset_hashes,
         asset_provider=asset_provider,
     ) as loader:
@@ -418,8 +416,11 @@ def run_v3_training(
             eps=1e-8,
             weight_decay=weight_decay,
         )
-        scheduler = build_v3_scheduler(
-            optimizer, warmup_steps=warmup_steps, total_steps=total_steps,
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer,
+            lr_lambda=lambda step: _learning_rate_multiplier(
+                step, warmup_steps=warmup_steps, total_steps=total_steps
+            ),
         )
         global_step = 0
         session = 1

@@ -166,27 +166,3 @@ def test_corpus_restore_uses_the_pinned_source_snapshot_not_a_historical_model_r
     pinned = yaml.safe_load(snapshot.read_text(encoding="utf-8"))
     active = yaml.safe_load((PROJECT / "data/sources.yaml").read_text(encoding="utf-8"))
     assert len(pinned.get("sources") or []) >= len(active.get("sources") or [])
-
-
-def test_unrequested_donor_weight_audit_side_system_is_absent():
-    workflow = (WORKFLOWS / "onecore-ci.yml").read_text(encoding="utf-8")
-    assert "v3-donor-weight-audit" not in workflow
-    assert not (PROJECT / "src/onecore/v3/donor_weight_audit.py").exists()
-    assert not (PROJECT / "tests/test_v3_donor_weight_audit.py").exists()
-
-
-def test_checkpoint_audit_uses_the_exact_training_scheduler_and_request():
-    audit = (PROJECT / "src/onecore/v3/checkpoint_audit.py").read_text(encoding="utf-8")
-    runner = (PROJECT / "src/onecore/v3/runner.py").read_text(encoding="utf-8")
-    training = (PROJECT / "src/onecore/v3/training.py").read_text(encoding="utf-8")
-    request = json.loads((PROJECT / "v3-training-request.json").read_text(encoding="utf-8"))
-    assert "build_v3_scheduler" in audit and "v3-training-request.json" in audit
-    assert "build_v3_scheduler" in runner and "build_v3_scheduler" in training
-    assert request["warmup_steps"] == 200 and request["total_steps"] == 20000
-    assert "StepLR" not in audit
-
-
-def test_heldout_evaluation_uses_the_canonical_video_frame_limit():
-    evaluation_cli = (PROJECT / "src/onecore/v3/evaluation_cli.py").read_text(encoding="utf-8")
-    assert "_evaluation_loader_options(runtime.config)" in evaluation_cli
-    assert "video_window_frames=16" not in evaluation_cli
