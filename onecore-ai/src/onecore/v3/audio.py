@@ -1,7 +1,8 @@
-"""Learned neural waveform codec primitives with residual vector quantization (RVQ).
+"""Experimental neural waveform codec, not registered in the canonical OneCore V3 model.
 
-This is an untrained architecture component. It replaces Griffin–Lim in the v3
-architecture path, but it is not production-quality audio until trained and evaluated.
+The active corrected-spec-3 path uses the shared audio-token projection/quantizer in
+core.py and the current mel-to-waveform Griffin–Lim inference baseline. This standalone
+codec adds parameters and must not be attached to the canonical model without a new ADR.
 """
 from __future__ import annotations
 

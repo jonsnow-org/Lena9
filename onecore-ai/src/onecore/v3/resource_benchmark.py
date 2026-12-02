@@ -7,6 +7,7 @@ five-family loader slice, and performs no optimizer steps or checkpoint writes.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -14,7 +15,6 @@ import os
 import platform
 import random
 import resource
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +22,7 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import soundfile as sf
@@ -47,10 +47,32 @@ from onecore.v3.tokenizer import sha256_file, verify_v3_tokenizer
 from onecore.v3.training import OneCoreV3Objective
 
 MIN_MEASURED_ITERATIONS = 5
+RSS_SAMPLE_INTERVAL_SECONDS = 0.25
 
 
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _github_run_identity() -> dict[str, str | None]:
+    """Bind benchmark reports to the exact GitHub Actions run and commit."""
+    return {
+        "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "github_repository": os.environ.get("GITHUB_REPOSITORY"),
+        "github_ref": os.environ.get("GITHUB_REF"),
+        "github_sha": os.environ.get("GITHUB_SHA"),
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically publish a bounded JSON progress or final evidence snapshot."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".partial")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
 
 
 def _artifact_headers(token: str) -> dict[str, str]:
@@ -77,13 +99,59 @@ PINNED_V3_BENCHMARK_ARTIFACTS: dict[str, dict[str, Any]] = {
         "digest": "sha256:151677083079aee3cfe5a39cbe07fbd47908e9c74560312cef9c137c64fcd1ba",
     },
     "tokenizer": {
-        "artifact_id": 14894835517,
-        "workflow_run_id": 45336933362,
-        "name": "onecore-v3-tokenizer-45325008221",
-        "size_in_bytes": 394_036,
-        "digest": "sha256:47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6",
+        "artifact_id": 15258954403,
+        "workflow_run_id": 46135570153,
+        "name": "onecore-v3-tokenizer-32000-adopted-45336933362",
+        "size_in_bytes": 787_772,
+        "digest": "sha256:0fb1339bded0560673dc794b02e25e72b8c2014d940d02a63940147908e809b0",
     },
 }
+
+LEGACY_V3_SOURCE_TOKENIZER_REQUEST = {
+    "artifact_id": 14894835517,
+    "workflow_run_id": 45336933362,
+}
+
+
+def _resolve_tokenizer_artifact_selection(
+    requested_artifact_id: int,
+    requested_run_id: int,
+) -> dict[str, Any]:
+    """Resolve the workflow's exact historical source pair to the adopted V3 artifact.
+
+    The existing manual-only workflow still supplies the source artifact pair.
+    That pair is accepted only as a compatibility alias; every download and
+    verification uses the separately pinned adopted corrected-spec-3 artifact.
+    """
+    if (
+        isinstance(requested_artifact_id, bool) or not isinstance(requested_artifact_id, int)
+        or isinstance(requested_run_id, bool) or not isinstance(requested_run_id, int)
+    ):
+        raise TypeError("tokenizer artifact and workflow run IDs must be integers")
+    pinned = PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    requested = (requested_artifact_id, requested_run_id)
+    adopted = (pinned["artifact_id"], pinned["workflow_run_id"])
+    legacy = (
+        LEGACY_V3_SOURCE_TOKENIZER_REQUEST["artifact_id"],
+        LEGACY_V3_SOURCE_TOKENIZER_REQUEST["workflow_run_id"],
+    )
+    if requested == adopted:
+        resolution = "pinned_adopted_artifact"
+    elif requested == legacy:
+        resolution = "exact_historical_source_pair_alias"
+    else:
+        raise RuntimeError(
+            "resource benchmark tokenizer request must match the pinned adopted artifact "
+            "or its exact historical source artifact/run pair"
+        )
+    return {
+        "requested_artifact_id": requested_artifact_id,
+        "requested_workflow_run_id": requested_run_id,
+        "resolved_artifact_id": adopted[0],
+        "resolved_workflow_run_id": adopted[1],
+        "resolution": resolution,
+    }
+
 
 
 def _artifact_metadata(
@@ -187,6 +255,85 @@ def _signed_artifact_url(repo: str, artifact_id: int, token: str) -> str:
         response.close()
 
 
+class _RefreshingArtifactSession:
+    """Refresh short-lived GitHub Actions artifact URLs after storage rejects them."""
+
+    def __init__(self, initial_url: str, refresh_url: Any, *, session: Any = None):
+        if not isinstance(initial_url, str) or not initial_url:
+            raise ValueError("initial signed artifact URL must be non-empty")
+        if not callable(refresh_url):
+            raise TypeError("refresh_url must be callable")
+        if session is None:
+            if requests is None:
+                raise RuntimeError("artifact range reads require the corpus-restore extra")
+            session = requests.Session()
+        self._url = initial_url
+        self._refresh_url = refresh_url
+        self._session = session
+        self._closed = False
+
+    def _request(self, method: str, **kwargs: Any) -> Any:
+        if self._closed:
+            raise RuntimeError("artifact session is closed")
+        request = getattr(self._session, method, None)
+        if not callable(request):
+            raise TypeError(f"artifact session does not support {method}")
+        # RemoteZip otherwise issues requests with no timeout; a stalled range read
+        # could hold the entire 24 GB artifact benchmark open indefinitely.
+        kwargs.setdefault("timeout", (20, 120))
+        response = request(self._url, **kwargs)
+        status = getattr(response, "status_code", None)
+        if status == 403:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+            self._url = self._refresh_url()
+            response = request(self._url, **kwargs)
+            status = getattr(response, "status_code", None)
+        if isinstance(status, int) and status >= 400:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+            raise RuntimeError(
+                f"HTTP {status} while reading a pinned GitHub Actions artifact; signed URL redacted"
+            )
+        return response
+
+    def get(self, _url: str, **kwargs: Any) -> Any:
+        # RemoteZip retains its original URL; this session deliberately uses the
+        # refreshed URL after a storage 403 without rebuilding the ZIP reader.
+        return self._request("get", **kwargs)
+
+    def head(self, _url: str, **kwargs: Any) -> Any:
+        return self._request("head", **kwargs)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        close = getattr(self._session, "close", None)
+        if callable(close):
+            close()
+
+
+@contextmanager
+def _open_remote_zip(repo: str, artifact_id: int, token: str):
+    if requests is None or RemoteZip is None:
+        raise RuntimeError("artifact range reads require onecore-ai[corpus-restore]")
+    initial_url = _signed_artifact_url(repo, artifact_id, token)
+    session = _RefreshingArtifactSession(
+        initial_url,
+        lambda: _signed_artifact_url(repo, artifact_id, token),
+    )
+    try:
+        with RemoteZip(
+            initial_url, session=session, support_suffix_range=False
+        ) as archive:
+            yield archive
+    finally:
+        session.close()
+
+
 def _unique_suffix(names: list[str], suffix: str) -> str:
     normalized = [str(name).replace("\\", "/") for name in names]
     matches = [name for name in normalized if name == suffix or name.endswith("/" + suffix)]
@@ -210,6 +357,50 @@ def _tokenizer_members(names: list[str], evidence: dict[str, Any]) -> tuple[str,
     return tokenizer_member, evidence_member, filename
 
 
+def _select_corrected_spec_tokenizer_evidence(
+    names: list[str], evidence_payloads: dict[str, bytes], config: V3Config,
+) -> tuple[str, dict[str, Any]]:
+    """Select the unique sidecar attested for the exact active V3 configuration.
+
+    Adopted artifacts may retain historical sidecars. Ignore valid sidecars for
+    older architectures, but fail closed for malformed payloads, ambiguous
+    corrected-spec matches, or a missing tokenizer/member pair.
+    """
+    suffix = ".json.evidence.json"
+    candidates = [
+        name for name in names
+        if PurePosixPath(str(name).replace("\\", "/")).name.endswith(suffix)
+    ]
+    matches: list[tuple[str, dict[str, Any]]] = []
+    for member in candidates:
+        payload = evidence_payloads.get(member)
+        if not isinstance(payload, bytes) or len(payload) > 2 * 1024 * 1024:
+            raise ValueError(f"tokenizer evidence sidecar is missing or exceeds size limit: {member}")
+        try:
+            evidence = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid tokenizer evidence sidecar: {member}") from exc
+        if not isinstance(evidence, dict):
+            raise ValueError(f"tokenizer evidence sidecar must contain a JSON object: {member}")
+        if (
+            evidence.get("architecture_family") != "onecore-v3"
+            or evidence.get("architecture_version") != config.architecture_version
+            or evidence.get("config_sha256") != config.fingerprint
+            or evidence.get("vocab_size_actual") != config.text_vocab_size
+        ):
+            continue
+        _, evidence_member, _ = _tokenizer_members(names, evidence)
+        if evidence_member != member:
+            raise ValueError(f"tokenizer evidence member does not match its tokenizer filename: {member}")
+        matches.append((member, evidence))
+    if len(matches) != 1:
+        raise ValueError(
+            "expected exactly one tokenizer evidence sidecar matching the active corrected-spec config; "
+            f"found {len(matches)} among {len(candidates)} JSON evidence sidecars"
+        )
+    return matches[0]
+
+
 def _safe_relative(value: Any) -> str:
     raw = str(value or "").replace("\\", "/")
     path = PurePosixPath(raw)
@@ -218,17 +409,35 @@ def _safe_relative(value: Any) -> str:
     return path.as_posix()
 
 
-def _extract_member(archive: Any, member: str, destination: Path) -> None:
+def _extract_member(
+    archive: Any,
+    member: str,
+    destination: Path,
+    *,
+    progress_callback: Callable[[int, bool], None] | None = None,
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.exists():
         raise FileExistsError(f"refusing to overwrite benchmark input: {destination}")
     temporary = destination.with_name(destination.name + ".partial")
+    copied = 0
+    next_report = 32 * 1024 * 1024
     try:
         with archive.open(member) as source, temporary.open("wb") as target:
-            shutil.copyfileobj(source, target, length=1024 * 1024)
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                target.write(chunk)
+                copied += len(chunk)
+                if progress_callback is not None and copied >= next_report:
+                    progress_callback(copied, False)
+                    next_report = copied + 32 * 1024 * 1024
             target.flush()
             os.fsync(target.fileno())
         temporary.replace(destination)
+        if progress_callback is not None:
+            progress_callback(copied, True)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
@@ -240,6 +449,8 @@ def _extract_verified_asset(
     relative: str,
     assets_root: Path,
     asset_hashes: dict[str, Any],
+    *,
+    progress_callback: Callable[[int, bool], None] | None = None,
 ) -> Path:
     safe = _safe_relative(relative)
     expected = asset_hashes.get(safe)
@@ -255,7 +466,9 @@ def _extract_verified_asset(
             raise ValueError(f"existing benchmark asset hash mismatch: {safe}")
         return destination
     member = _unique_suffix(members, f"data/assets/{safe}")
-    _extract_member(archive, member, destination)
+    _extract_member(
+        archive, member, destination, progress_callback=progress_callback,
+    )
     actual = sha256_file(destination)
     if actual != expected.lower():
         raise ValueError(f"selected corpus asset SHA-256 mismatch: {safe}")
@@ -263,9 +476,8 @@ def _extract_verified_asset(
 
 
 def _read_conversion_report(repo: str, artifact_id: int, token: str) -> tuple[dict[str, Any], bytes]:
-    url = _signed_artifact_url(repo, artifact_id, token)
     matches: list[tuple[dict[str, Any], bytes]] = []
-    with RemoteZip(url, support_suffix_range=False) as archive:
+    with _open_remote_zip(repo, artifact_id, token) as archive:
         for name in archive.namelist():
             if not str(name).lower().endswith(".json"):
                 continue
@@ -351,6 +563,7 @@ def _select_train_samples(
         "audio_duration_seconds": [], "audio_source_sample_rate": [],
         "audio_training_sample_rate": [], "audio_training_channels": [],
         "video_frame_count": [], "video_duration_seconds": [],
+        "video_width": [], "video_height": [],
         "video_megapixels_per_frame": [], "video_fps": [],
     }
 
@@ -479,6 +692,8 @@ def _select_train_samples(
             if isinstance(duration, (int, float)) and duration > 0:
                 stats["video_duration_seconds"].append(float(duration))
             if megapixels > 0:
+                stats["video_width"].append(width)
+                stats["video_height"].append(height)
                 stats["video_megapixels_per_frame"].append(megapixels)
             if isinstance(fps, (int, float)) and fps > 0:
                 stats["video_fps"].append(float(fps))
@@ -794,24 +1009,66 @@ def _load_pid_rss_bytes(pid: int) -> int:
     return 0
 
 
-def _run_monitored_subprocess(
-    command: list[str], *, timeout: int, poll_interval: float = 0.02,
-) -> tuple[subprocess.CompletedProcess[str], int]:
-    """Run one worker and sample the combined parent+child resident set.
+def _load_process_tree_rss_bytes(root_pid: int) -> int:
+    """Return the sampled RSS sum for a process and all visible descendants."""
+    if isinstance(root_pid, bool) or not isinstance(root_pid, int) or root_pid < 1:
+        raise ValueError("root_pid must be a positive process ID")
 
-    The child also reports its kernel ru_maxrss high-water mark. The sampled
-    process-tree value complements that exact per-process figure; a separate
-    sum of per-process high-water marks is reported as a conservative bound.
+    pending = [root_pid]
+    visited: set[int] = set()
+    total_rss = 0
+    while pending:
+        pid = pending.pop()
+        if pid in visited:
+            continue
+        visited.add(pid)
+        total_rss += _load_pid_rss_bytes(pid)
+
+        # A process may create children from any of its threads. Linux exposes
+        # each thread's child PIDs separately, so inspect every task directory.
+        task_root = Path(f"/proc/{pid}/task")
+        try:
+            tasks = tuple(task_root.iterdir())
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                child_values = (task / "children").read_text(encoding="utf-8").split()
+            except OSError:
+                continue
+            for child_value in child_values:
+                try:
+                    child_pid = int(child_value)
+                except ValueError:
+                    continue
+                if child_pid > 0 and child_pid not in visited:
+                    pending.append(child_pid)
+    return total_rss
+
+
+def _run_monitored_subprocess(
+    command: list[str], *, timeout: int,
+    poll_interval: float = RSS_SAMPLE_INTERVAL_SECONDS,
+    heartbeat_interval: float = 30.0,
+    heartbeat_callback: Callable[[float, int], None] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], int]:
+    """Run one worker and sample RSS for this process and every descendant.
+
+    The /proc traversal follows children created by any process thread, not only
+    the direct worker PID. The worker also reports its kernel ru_maxrss high-water
+    mark; sampled process-tree RSS complements that per-process measurement.
     """
     if not sys.platform.startswith("linux"):
         raise RuntimeError("process-tree RSS sampling requires a Linux runner")
-    if timeout < 1 or poll_interval <= 0:
-        raise ValueError("worker timeout and RSS sampling interval must be positive")
+    if timeout < 1 or poll_interval <= 0 or heartbeat_interval <= 0:
+        raise ValueError("worker timeout and RSS/heartbeat sampling intervals must be positive")
 
+    started = time.monotonic()
+    last_heartbeat = started
     process = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    peak_tree_rss = _load_current_rss_bytes() + _load_pid_rss_bytes(process.pid)
+    peak_tree_rss = _load_process_tree_rss_bytes(os.getpid())
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
@@ -829,11 +1086,17 @@ def _run_monitored_subprocess(
             break
         except subprocess.TimeoutExpired:
             current_tree_rss = (
-                _load_current_rss_bytes() + _load_pid_rss_bytes(process.pid)
+                _load_process_tree_rss_bytes(os.getpid())
             )
             peak_tree_rss = max(peak_tree_rss, current_tree_rss)
+            now = time.monotonic()
+            if heartbeat_callback is not None and now - last_heartbeat >= heartbeat_interval:
+                heartbeat_callback(now - started, peak_tree_rss)
+                last_heartbeat = now
 
-    peak_tree_rss = max(peak_tree_rss, _load_current_rss_bytes())
+    peak_tree_rss = max(peak_tree_rss, _load_process_tree_rss_bytes(os.getpid()))
+    if heartbeat_callback is not None:
+        heartbeat_callback(time.monotonic() - started, peak_tree_rss)
     completed = subprocess.CompletedProcess(
         command, process.returncode, stdout, stderr,
     )
@@ -1021,6 +1284,73 @@ def _objective_batch_for_family(
     raise ValueError(f"unsupported objective micro-batch family: {family}")
 
 
+def _diagnostic_reconstruction_loss(
+    model: Any, family: str, loaded: Any, config: V3Config,
+) -> torch.Tensor:
+    """Compute reconstruction diagnostics in each modality's native target space.
+
+    Image/video decoders emit the configured image size, while source assets may
+    be much larger. Audio decoding emits log-mel frames, not waveform samples.
+    Normalize only the temporary benchmark target; never mutate corpus assets.
+    """
+    if family == "image":
+        target = F.interpolate(
+            loaded.float(), size=(config.image_size, config.image_size),
+            mode="bilinear", align_corners=False,
+        )
+        reconstruction, _encoding = model.forward_image(loaded)
+        if reconstruction.shape != target.shape:
+            raise RuntimeError(
+                "image reconstruction shape mismatch: "
+                f"predicted={tuple(reconstruction.shape)}, target={tuple(target.shape)}"
+            )
+        return F.mse_loss(reconstruction, target)
+
+    if family == "audio":
+        target = model._waveform_to_log_mel(
+            loaded, sample_rate=config.audio_sample_rate,
+        )
+        reconstruction, encoding = model.forward_audio(
+            loaded, sample_rate=config.audio_sample_rate,
+        )
+        if reconstruction.shape != target.shape:
+            raise RuntimeError(
+                "audio log-mel reconstruction shape mismatch: "
+                f"predicted={tuple(reconstruction.shape)}, target={tuple(target.shape)}"
+            )
+        return F.mse_loss(reconstruction, target) + encoding.commitment_loss
+
+    if family == "video":
+        video, timestamps = loaded
+        batch, frames = video.shape[:2]
+        target = F.interpolate(
+            video.flatten(0, 1).float(),
+            size=(config.image_size, config.image_size),
+            mode="bilinear", align_corners=False,
+        ).reshape(batch, frames, 3, config.image_size, config.image_size)
+        offset = 0
+        losses: list[torch.Tensor] = []
+        for reconstruction in model.forward_video_chunks(
+            video, timestamps=timestamps,
+            frame_chunk_size=config.video_generation_chunk_frames,
+        ):
+            expected = target[:, offset:offset + reconstruction.shape[1]]
+            if reconstruction.shape != expected.shape:
+                raise RuntimeError(
+                    "video reconstruction shape mismatch: "
+                    f"predicted={tuple(reconstruction.shape)}, target={tuple(expected.shape)}"
+                )
+            losses.append(F.mse_loss(reconstruction, expected))
+            offset += reconstruction.shape[1]
+        if offset != frames:
+            raise RuntimeError("video benchmark did not process every selected frame")
+        if not losses:
+            raise RuntimeError("video benchmark produced no reconstruction chunks")
+        return torch.stack(losses).mean()
+
+    raise ValueError(f"unsupported reconstruction diagnostic family: {family}")
+
+
 def _worker(plan_path: Path, tokenizer_path: Path | None, threads: int,
             iterations: int) -> dict[str, Any]:
     started = time.perf_counter()
@@ -1059,36 +1389,13 @@ def _worker(plan_path: Path, tokenizer_path: Path | None, threads: int,
                 if backward:
                     loss.backward()
                 return float(loss.detach())
-            if family == "image":
-                reconstruction, _encoding = model.forward_image(tensor)
-                loss = F.mse_loss(reconstruction, tensor)
-                if backward:
-                    loss.backward()
-                return float(loss.detach())
-            if family == "audio":
-                reconstruction, encoding = model.forward_audio(
-                    tensor, sample_rate=config.audio_sample_rate,
+            if family in {"image", "audio", "video"}:
+                loss = _diagnostic_reconstruction_loss(
+                    model, family, loaded, config,
                 )
-                loss = F.mse_loss(reconstruction, tensor) + encoding.commitment_loss
                 if backward:
                     loss.backward()
                 return float(loss.detach())
-
-            offset = 0
-            losses: list[float] = []
-            for reconstruction in model.forward_video_chunks(
-                video, timestamps=timestamps,
-                frame_chunk_size=config.video_generation_chunk_frames,
-            ):
-                expected = video[:, offset:offset + reconstruction.shape[1]]
-                loss = F.mse_loss(reconstruction, expected)
-                if backward:
-                    loss.backward()
-                losses.append(float(loss.detach()))
-                offset += reconstruction.shape[1]
-            if offset != video.shape[1]:
-                raise RuntimeError("video benchmark did not process every selected frame")
-            return float(sum(losses) / max(1, len(losses)))
 
         warmup_forward_started = time.perf_counter()
         with torch.no_grad():
@@ -1312,8 +1619,8 @@ def _joint_worker(
                     "but do not form a contrastive batch for alignment loss"
                 ),
                 "optional_discriminators_included": (
-                    objective.image_discriminator is not None
-                    or objective.audio_discriminator is not None
+                    getattr(objective, "image_discriminator", None) is not None
+                    or getattr(objective, "audio_discriminator", None) is not None
                 ),
                 "gradient_accumulation": (
                     "one backward per family in text/tool/image/audio/video order; "
@@ -1690,21 +1997,26 @@ def _process_tree_memory_accounting(
         if isinstance(item.get("process_tree_peak_rss_bytes_observed"), int)
     ]
     max_worker_peak_rss = max(worker_peak_values, default=0)
+    max_worker_tree_peak_rss = max(observed_tree_peaks, default=0)
+    observed_peak = max([parent_peak_rss_bytes, *observed_tree_peaks])
+    # The sampled worker tree includes all visible descendants. Adding the
+    # independent parent high-water mark deliberately double-counts parent RSS
+    # but prevents undercounting short-lived/grandchild worker memory.
+    conservative_bound = parent_peak_rss_bytes + max_worker_tree_peak_rss
+    if conservative_bound < observed_peak:
+        raise RuntimeError("conservative process-tree RSS bound is below the sampled observed peak")
     return {
         "parent_process_peak_rss_bytes": parent_peak_rss_bytes,
         "max_worker_process_peak_rss_bytes": max_worker_peak_rss,
-        "observed_process_tree_peak_rss_bytes": max(
-            [parent_peak_rss_bytes, *observed_tree_peaks]
-        ),
-        "conservative_process_tree_rss_upper_bound_bytes": (
-            parent_peak_rss_bytes + max_worker_peak_rss
-        ),
-        "sampling_interval_seconds": 0.02,
+        "max_worker_process_tree_peak_rss_bytes_observed": max_worker_tree_peak_rss,
+        "observed_process_tree_peak_rss_bytes": observed_peak,
+        "conservative_process_tree_rss_upper_bound_bytes": conservative_bound,
+        "sampling_interval_seconds": RSS_SAMPLE_INTERVAL_SECONDS,
         "method": (
-            "Linux per-process ru_maxrss plus sampled /proc parent+worker RSS, "
-            "including per-family, five-family loader and joint workers; the conservative "
-            "upper bound sums separate per-process maxima and may exceed the true "
-            "simultaneous process-tree peak"
+            "Linux per-process ru_maxrss plus sampled /proc parent+worker process trees, "
+            "including every visible descendant for per-family, loader and joint workers; "
+            "the upper bound adds the parent high-water mark to the largest sampled "
+            "worker-tree peak, deliberately double-counting parent RSS conservatively"
         ),
     }
 
@@ -1718,7 +2030,107 @@ def _run_parent(args: argparse.Namespace) -> int:
     if output.exists():
         raise FileExistsError(f"refusing to overwrite resource benchmark report: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
+    started_monotonic = time.monotonic()
+    progress_state: dict[str, Any] = {
+        "format_version": 1,
+        "status": "in_progress",
+        "benchmark_kind": "cpu_v3_joint_loader_plus_per_family_diagnostics_and_joint_objective_without_optimizer_step",
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+        "current_stage": "validate_pinned_artifacts",
+        "completed_stages": [],
+        "active_worker": None,
+        "benchmarks": [],
+        "data_loader_benchmark": None,
+        "joint_training_memory": None,
+        "optimizer_updates": 0,
+        "checkpoint_writes": 0,
+    }
 
+    def persist_progress(
+        stage: str,
+        *,
+        active_worker: str | None = None,
+        worker_elapsed_seconds: float | None = None,
+        process_tree_peak_rss_bytes_observed: int | None = None,
+        completed_stage: str | None = None,
+    ) -> None:
+        if completed_stage and completed_stage not in progress_state["completed_stages"]:
+            progress_state["completed_stages"].append(completed_stage)
+        progress_state.update({
+            "status": "in_progress",
+            "current_stage": stage,
+            "active_worker": active_worker,
+            "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "elapsed_seconds": round(time.monotonic() - started_monotonic, 3),
+            "optimizer_updates": 0,
+            "checkpoint_writes": 0,
+        })
+        if active_worker is None:
+            progress_state.pop("active_worker_elapsed_seconds", None)
+            progress_state.pop("active_worker_process_tree_peak_rss_bytes_observed", None)
+        if worker_elapsed_seconds is not None:
+            progress_state["active_worker_elapsed_seconds"] = round(worker_elapsed_seconds, 3)
+        if process_tree_peak_rss_bytes_observed is not None:
+            progress_state["active_worker_process_tree_peak_rss_bytes_observed"] = int(
+                process_tree_peak_rss_bytes_observed
+            )
+        _write_json_atomic(output, progress_state)
+
+    def heartbeat_for(stage: str, worker: str):
+        def update(elapsed_seconds: float, peak_rss_bytes: int) -> None:
+            persist_progress(
+                stage,
+                active_worker=worker,
+                worker_elapsed_seconds=elapsed_seconds,
+                process_tree_peak_rss_bytes_observed=peak_rss_bytes,
+            )
+        return update
+
+    transfer_state = {"completed_members": 0}
+
+    def transfer_progress(stage: str, member: str):
+        last_reported = [0]
+
+        def update(copied_bytes: int, complete: bool) -> None:
+            if complete:
+                transfer_state["completed_members"] += 1
+            should_report = (
+                (not complete and copied_bytes - last_reported[0] >= 32 * 1024 * 1024)
+                or (complete and transfer_state["completed_members"] % 10 == 0)
+            )
+            if not should_report:
+                return
+            last_reported[0] = copied_bytes
+            progress_state.update({
+                "status": "in_progress",
+                "current_stage": stage,
+                "active_member": member,
+                "active_member_bytes_copied": int(copied_bytes),
+                "completed_members": transfer_state["completed_members"],
+                "elapsed_seconds": round(time.monotonic() - started_monotonic, 3),
+                "updated_at_utc": datetime.now(timezone.utc).isoformat(),
+                "optimizer_updates": 0,
+                "checkpoint_writes": 0,
+            })
+            _write_json_atomic(output, progress_state)
+            print(json.dumps({
+                "status": "progress",
+                "stage": stage,
+                "member": member,
+                "bytes_copied": int(copied_bytes),
+                "completed_members": transfer_state["completed_members"],
+                "elapsed_seconds": progress_state["elapsed_seconds"],
+            }, ensure_ascii=False), flush=True)
+
+        return update
+
+    persist_progress("validate_pinned_artifacts")
+
+    tokenizer_selection = _resolve_tokenizer_artifact_selection(
+        args.tokenizer_artifact_id, args.expected_tokenizer_run_id,
+    )
     artifact_info = {
         "corpus": _pinned_artifact_metadata(
             args.github_repo, args.github_token, "corpus",
@@ -1730,9 +2142,13 @@ def _run_parent(args: argparse.Namespace) -> int:
         ),
         "tokenizer": _pinned_artifact_metadata(
             args.github_repo, args.github_token, "tokenizer",
-            args.tokenizer_artifact_id, args.expected_tokenizer_run_id,
+            tokenizer_selection["resolved_artifact_id"],
+            tokenizer_selection["resolved_workflow_run_id"],
         ),
     }
+    progress_state["tokenizer_artifact_selection"] = tokenizer_selection
+    progress_state["artifacts"] = artifact_info
+    persist_progress("validate_conversion_report")
     with tempfile.TemporaryDirectory(prefix="onecore-v3-resource-benchmark-") as temporary:
         root = Path(temporary)
         gate_report, gate_payload = _read_conversion_report(
@@ -1751,18 +2167,21 @@ def _run_parent(args: argparse.Namespace) -> int:
                 if count < minimum:
                     raise RuntimeError(f"V3 manifest gate coverage below quota: {split}/{family}={count}")
 
-        corpus_url = _signed_artifact_url(args.github_repo, args.corpus_artifact_id, args.github_token)
         data_root = root / "corpus" / "data"
         data_root.mkdir(parents=True)
         manifest_paths: dict[str, Path] = {}
         loader_manifest_paths: dict[str, Path] = {}
         loader_selection: dict[str, Any] = {}
-        with RemoteZip(corpus_url, support_suffix_range=False) as archive:
+        persist_progress("extract_validated_corpus_and_media_assets")
+        with _open_remote_zip(args.github_repo, args.corpus_artifact_id, args.github_token) as archive:
             names = archive.namelist()
             for split in ("train", "validation", "test"):
                 member = _unique_suffix(names, f"data/{split}.jsonl")
                 destination = data_root / f"{split}.jsonl"
-                _extract_member(archive, member, destination)
+                _extract_member(
+                    archive, member, destination,
+                    progress_callback=transfer_progress("extract_validated_corpus_and_media_assets", member),
+                )
                 manifest_paths[split] = destination
 
             selected, distributions = _select_train_samples(
@@ -1779,6 +2198,7 @@ def _run_parent(args: argparse.Namespace) -> int:
                 for relative in sample["asset_paths"]:
                     destination = _extract_verified_asset(
                         archive, names, relative, assets_root, gate["asset_hashes"],
+                        progress_callback=transfer_progress("extract_train_media_samples", relative),
                     )
                     local_paths.append(str(destination))
                 sample["local_paths"] = local_paths
@@ -1802,35 +2222,38 @@ def _run_parent(args: argparse.Namespace) -> int:
                                 continue
                             _extract_verified_asset(
                                 archive, names, relative, assets_root, gate["asset_hashes"],
+                                progress_callback=transfer_progress("extract_loader_media_samples", relative),
                             )
                             extracted_loader_assets.add(relative)
 
-        tokenizer_url = _signed_artifact_url(args.github_repo, args.tokenizer_artifact_id, args.github_token)
         tokenizer_root = root / "tokenizer"
         tokenizer_root.mkdir()
-        with RemoteZip(tokenizer_url, support_suffix_range=False) as archive:
+        with _open_remote_zip(args.github_repo, artifact_info["tokenizer"]["id"], args.github_token) as archive:
             names = archive.namelist()
             evidence_candidates = [
                 name for name in names
                 if PurePosixPath(str(name).replace("\\", "/")).name.endswith(".json.evidence.json")
             ]
-            if len(evidence_candidates) != 1:
-                raise ValueError(
-                    "tokenizer artifact must contain exactly one JSON evidence sidecar; "
-                    f"found {len(evidence_candidates)}"
-                )
-            with archive.open(evidence_candidates[0]) as stream:
-                evidence_payload = stream.read(2 * 1024 * 1024 + 1)
-            if len(evidence_payload) > 2 * 1024 * 1024:
-                raise ValueError("tokenizer evidence sidecar exceeds the bounded size limit")
-            evidence_metadata = json.loads(evidence_payload.decode("utf-8"))
+            evidence_payloads: dict[str, bytes] = {}
+            for candidate in evidence_candidates:
+                with archive.open(candidate) as stream:
+                    evidence_payloads[candidate] = stream.read(2 * 1024 * 1024 + 1)
+            evidence_member, evidence_metadata = _select_corrected_spec_tokenizer_evidence(
+                names, evidence_payloads, V3Config(),
+            )
             tokenizer_member, evidence_member, tokenizer_filename = _tokenizer_members(
                 names, evidence_metadata,
             )
             tokenizer_path = tokenizer_root / tokenizer_filename
             evidence_path = tokenizer_path.with_name(tokenizer_path.name + ".evidence.json")
-            _extract_member(archive, tokenizer_member, tokenizer_path)
-            _extract_member(archive, evidence_member, evidence_path)
+            _extract_member(
+                archive, tokenizer_member, tokenizer_path,
+                progress_callback=transfer_progress("extract_adopted_tokenizer", tokenizer_member),
+            )
+            _extract_member(
+                archive, evidence_member, evidence_path,
+                progress_callback=transfer_progress("extract_adopted_tokenizer_evidence", evidence_member),
+            )
 
         train_manifest_sha = sha256_file(manifest_paths["train"])
         tokenizer_evidence = verify_v3_tokenizer(
@@ -1842,6 +2265,13 @@ def _run_parent(args: argparse.Namespace) -> int:
         sequence_distributions = _sequence_length_distributions(
             manifest_paths["train"], tokenizer_path,
         )
+
+        progress_state["manifest_bundle_sha256"] = manifest_bundle_sha
+        progress_state["train_manifest_sha256"] = train_manifest_sha
+        progress_state["tokenizer"] = tokenizer_evidence
+        progress_state["shape_distributions"] = distributions
+        progress_state["sequence_length_distributions"] = sequence_distributions
+        persist_progress("benchmark_production_v3_joint_data_loader")
 
         loader_plan_path = root / "loader-benchmark-plan.json"
         loader_plan_path.write_text(json.dumps({
@@ -1863,7 +2293,9 @@ def _run_parent(args: argparse.Namespace) -> int:
             "--threads", str(args.threads),
         ]
         loader_completed, loader_process_tree_peak = _run_monitored_subprocess(
-            loader_command, timeout=args.worker_timeout_seconds,
+            loader_command,
+            timeout=args.worker_timeout_seconds,
+            heartbeat_callback=heartbeat_for("benchmark_production_v3_joint_data_loader", "V3JointDataLoader"),
         )
         try:
             loader_result = json.loads(loader_completed.stdout.strip())
@@ -1881,6 +2313,11 @@ def _run_parent(args: argparse.Namespace) -> int:
             loader_result["error"] = f"loader worker exit code {loader_completed.returncode}"
         loader_result["process_tree_peak_rss_bytes_observed"] = loader_process_tree_peak
         loader_result["sample_selection"] = loader_selection
+        progress_state["data_loader_benchmark"] = loader_result
+        persist_progress(
+            "benchmark_per_family_model_paths",
+            completed_stage="benchmark_production_v3_joint_data_loader",
+        )
 
         for family in ("text", "tool"):
             sample = selected[family]
@@ -1888,6 +2325,8 @@ def _run_parent(args: argparse.Namespace) -> int:
         plans = _build_plans(selected, tokenizer_path, args.max_video_frames)
         benchmark_results: list[dict[str, Any]] = []
         for index, plan in enumerate(plans, 1):
+            family_name = str(plan.get("family", f"case-{index}"))
+            persist_progress("benchmark_per_family_model_paths", active_worker=family_name)
             plan_path = root / f"worker-plan-{index:02d}.json"
             plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
             command = [
@@ -1898,7 +2337,9 @@ def _run_parent(args: argparse.Namespace) -> int:
                 "--iterations", str(args.iterations),
             ]
             completed, process_tree_peak = _run_monitored_subprocess(
-                command, timeout=args.worker_timeout_seconds,
+                command,
+                timeout=args.worker_timeout_seconds,
+                heartbeat_callback=heartbeat_for("benchmark_per_family_model_paths", family_name),
             )
             try:
                 worker_result = json.loads(completed.stdout.strip())
@@ -1915,7 +2356,13 @@ def _run_parent(args: argparse.Namespace) -> int:
             worker_result["process_tree_peak_rss_bytes_observed"] = process_tree_peak
             worker_result["case_index"] = index
             benchmark_results.append(worker_result)
+            progress_state["benchmarks"] = benchmark_results
+            persist_progress(
+                "benchmark_per_family_model_paths",
+                completed_stage=f"family:{family_name}",
+            )
 
+        persist_progress("benchmark_joint_five_family_objective", active_worker="joint_five_family")
         joint_plan = _build_joint_plan(
             selected,
             tokenizer_path,
@@ -1933,7 +2380,9 @@ def _run_parent(args: argparse.Namespace) -> int:
             "--threads", str(args.threads),
         ]
         joint_completed, joint_process_tree_peak = _run_monitored_subprocess(
-            joint_command, timeout=args.worker_timeout_seconds,
+            joint_command,
+            timeout=args.worker_timeout_seconds,
+            heartbeat_callback=heartbeat_for("benchmark_joint_five_family_objective", "joint_five_family"),
         )
         try:
             joint_result = json.loads(joint_completed.stdout.strip())
@@ -1950,6 +2399,11 @@ def _run_parent(args: argparse.Namespace) -> int:
             joint_result["status"] = "failed"
             joint_result["error"] = f"joint worker exit code {joint_completed.returncode}"
         joint_result["process_tree_peak_rss_bytes_observed"] = joint_process_tree_peak
+        progress_state["joint_training_memory"] = joint_result
+        persist_progress(
+            "assemble_final_resource_report",
+            completed_stage="benchmark_joint_five_family_objective",
+        )
 
         model_report = build_report()
         failed = [item for item in benchmark_results if item.get("status") != "success"]
@@ -1966,8 +2420,9 @@ def _run_parent(args: argparse.Namespace) -> int:
             "status": "blocked" if failed else "measured",
             "benchmark_kind": "cpu_v3_joint_loader_plus_per_family_diagnostics_and_joint_objective_without_optimizer_step",
             "created_at_utc": datetime.now(timezone.utc).isoformat(),
-            "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+            **_github_run_identity(),
             "artifacts": artifact_info,
+            "tokenizer_artifact_selection": tokenizer_selection,
             "conversion_report_sha256": _sha256(gate_payload),
             "manifest_gate": {
                 "passed": True,
@@ -1983,6 +2438,7 @@ def _run_parent(args: argparse.Namespace) -> int:
             "config_sha256": V3Config().fingerprint,
             "model_report": model_report,
             "memory_accounting": memory_accounting,
+            "process_tree_rss_sampling_interval_seconds": RSS_SAMPLE_INTERVAL_SECONDS,
             "cpu": {
                 "platform": platform.platform(),
                 "machine": platform.machine(),
@@ -2013,16 +2469,11 @@ def _run_parent(args: argparse.Namespace) -> int:
                 "The joint case uses one bounded real train micro-batch per family; optional GAN discriminators and paired alignment loss are absent unless the selected sample provides condition_ids. It is a measured resource sample, not a full training run or a quality result.",
                 "The production V3JointDataLoader is separately measured on a deterministic quota-complete 100/10/10-per-family sample; it measures data materialization only and does not represent a full-corpus epoch or model compute.",
                 "Image resolution is native; audio is the preserved 24 kHz training derivative; video uses original stored frame PNGs and timestamps.",
-                "Per-worker peak RSS is the Linux kernel ru_maxrss value; sampled process-tree RSS includes the parent and active worker, while the conservative bound sums separate per-process maxima and may overestimate simultaneous use.",
+                "Per-worker peak RSS is the Linux kernel ru_maxrss value; sampled process-tree RSS includes the parent and active worker at 0.25-second intervals, while the conservative bound sums separate per-process maxima and may overestimate simultaneous use.",
                 "No source acquisition, corpus conversion, tokenizer fitting, V2 import, or checkpoint mutation occurs.",
             ],
         }
-        temporary_output = output.with_name(output.name + ".partial")
-        temporary_output.write_text(
-            json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        temporary_output.replace(output)
+        _write_json_atomic(output, result)
         print(json.dumps({
             "status": result["status"],
             "report": str(output),
@@ -2050,8 +2501,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-corpus-run-id", type=int, default=45325008221)
     parser.add_argument("--report-artifact-id", type=int, default=14893020087)
     parser.add_argument("--expected-report-run-id", type=int, default=45325008221)
-    parser.add_argument("--tokenizer-artifact-id", type=int, default=14894835517)
-    parser.add_argument("--expected-tokenizer-run-id", type=int, default=45336933362)
+    parser.add_argument("--tokenizer-artifact-id", type=int, default=15258954403)
+    parser.add_argument("--expected-tokenizer-run-id", type=int, default=46135570153)
     parser.add_argument("--output", default="onecore-v3-resource-benchmark.json")
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--iterations", type=int, default=MIN_MEASURED_ITERATIONS)
@@ -2111,18 +2562,34 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_parent(args)
     except Exception as exc:
+        output = Path(args.output).resolve()
         failure = {
-            "format_version": 1,
             "status": "failed",
-            "created_at_utc": datetime.now(timezone.utc).isoformat(),
+            "failed_at_utc": datetime.now(timezone.utc).isoformat(),
+            "updated_at_utc": datetime.now(timezone.utc).isoformat(),
             "error": f"{type(exc).__name__}: {str(exc)}",
             "traceback": traceback.format_exc()[-6000:],
             "optimizer_updates": 0,
+            "checkpoint_writes": 0,
         }
-        output = Path(args.output).resolve()
-        if not output.exists():
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json.dumps(failure, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if output.exists():
+            try:
+                existing = json.loads(output.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existing = {}
+            current_run = os.environ.get("GITHUB_RUN_ID")
+            belongs_to_current_run = (
+                existing.get("status") == "in_progress"
+                and current_run is not None
+                and str(existing.get("github_run_id")) == current_run
+            )
+            if belongs_to_current_run:
+                existing.update(failure)
+                _write_json_atomic(output, existing)
+        else:
+            failure["format_version"] = 1
+            failure["created_at_utc"] = failure["failed_at_utc"]
+            _write_json_atomic(output, failure)
         print(json.dumps(failure, ensure_ascii=False, indent=2))
         return 1
 

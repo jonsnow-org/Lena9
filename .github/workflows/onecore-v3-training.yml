@@ -1,4 +1,5 @@
 name: OneCore V3 — real five-family CPU training
+run-name: OneCore V3 first-five segment from initialization run ${{ inputs.checkpoint_audit_run_id }}
 
 # Staged only. Training remains disabled until the real CPU benchmark and
 # full artifact-backed V3 checkpoint save/restore audit both pass.
@@ -10,6 +11,16 @@ on:
         required: false
         default: ""
         type: string
+      checkpoint_audit_run_id:
+        description: "Completed OneCore CI run containing the automatically selected donor-cycle step-zero checkpoint artifact"
+        required: false
+        default: ""
+        type: string
+      authorize_first_five_updates:
+        description: "Owner authorization to run exactly the first five V3 joint optimizer updates from the audited donor initialization"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -51,7 +62,7 @@ jobs:
   train:
     name: Train OneCore V3 from the pinned external corpus
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && false  # Keep blocked until resource and checkpoint audits are approved.
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && inputs.authorize_first_five_updates == true
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -74,16 +85,33 @@ jobs:
         id: request
         run: |
           python - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
-          request = json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
+          request_path = Path("onecore-ai/v3-training-request.json")
+          request_bytes = request_path.read_bytes()
+          request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+          request = json.loads(request_bytes)
           expected = {
               "corpus_run_id": 45325008221,
               "corpus_artifact_id": 14892594659,
               "corpus_artifact_name": "onecore-v3-corpus-45325008221",
               "tokenizer_run_id": 45336933362,
+              "tokenizer_artifact_id": 14894835517,
               "tokenizer_artifact_name": "onecore-v3-tokenizer-45325008221",
+              "tokenizer_artifact_digest": "sha256:47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6",
+              "tokenizer_artifact_size_bytes": 394036,
+              "tokenizer_source_head_sha": "065daaa646a9b8ba1a3908476202bb4acddecd5c",
+              "tokenizer_source_file_name": "onecore-v3-tokenizer-run605-vocab32000.json",
+              "tokenizer_source_evidence_sha256": "b60e5077767f79b1316635ed45343ed5c59ce2602f41d24759a25a386ea33e16",
+              "tokenizer_file_name": "onecore-tokenizer-text32000-adopted-20261128.json",
               "tokenizer_sha256": "569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76",
+              "tokenizer_vocab_size": 32000,
+              "tokenizer_external_train_text_records": 591525,
+              "tokenizer_train_manifest_sha256": "d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205",
+              "tokenizer_external_text_rows_sha256": "6d60d6a07fbd82932373c449735d1b73cd882bcd14390e07a60400c2cc97e720",
+              "tokenizer_validation_or_test_rows_used": 0,
+              "v2_tokenizer_imported": false,
+              "tokenizer_fit_revision": 605,
               "conversion_report_artifact_name": "onecore-v3-conversion-report-45325008221",
           }
           for key, value in expected.items():
@@ -92,21 +120,36 @@ jobs:
           steps = request.get("steps")
           total = request.get("total_steps")
           warmup = request.get("warmup_steps")
-          if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 250:
-              raise SystemExit("steps must be an integer from 1 to 250 per bounded CPU session")
+          if steps != 5 or isinstance(steps, bool):
+              raise SystemExit("donor initialization is authorized only for the first five joint optimizer updates")
           if total != 20000 or warmup != 200:
               raise SystemExit("the first V3 schedule is pinned to total_steps=20000 and warmup_steps=200")
           if request.get("learning_rate") != 0.0003 or request.get("weight_decay") != 0.1:
-              raise SystemExit("unexpected V3 optimizer hyperparameters")
+              raise SystemExit("unexpected OneCore optimizer hyperparameters")
+          if request.get("tldm_diffusion_weight") != 0.15:
+              raise SystemExit("native OneCore T-LDM weight must be explicitly pinned to 0.15")
           if request.get("max_grad_norm") != 1.0 or request.get("checkpoint_every") != 1:
               raise SystemExit("the first real V3 run must checkpoint every update with grad clip 1.0")
           if request.get("resume_artifact_run_id") is not None:
-              raise SystemExit("initial V3 training must start from random initialization, not a foreign checkpoint")
+              raise SystemExit("resume_artifact_run_id must remain null; donor initialization is supplied by the separately verified step-zero checkpoint")
+          if request_sha256 != "9426fbb26a631288ed46f23c3a2c0b42e986519b64b9f3005c80307219a9a7f9":
+              raise SystemExit("the canonical V3 training request hash changed")
+          if request.get("tokenizer_vocab_size") != 32000 or request.get("tokenizer_validation_or_test_rows_used") != 0:
+              raise SystemExit("corrected OneCore training requires exactly 32000 TRAIN-only text tokens")
+          if request.get("tokenizer_external_train_text_records") != 591525 or request.get("v2_tokenizer_imported") is not False:
+              raise SystemExit("the immutable tokenizer must preserve the pinned external TRAIN-only evidence; re-attestation is not a refit")
+          if request.get("tokenizer_artifact_size_bytes") != 394036 or request.get("tokenizer_fit_revision") != 605:
+              raise SystemExit("tokenizer artifact metadata or fit revision changed")
           outputs = {
               "steps": steps, "total_steps": total, "warmup_steps": warmup,
+              "training_request_sha256": request_sha256,
               "learning_rate": request["learning_rate"], "weight_decay": request["weight_decay"],
               "max_grad_norm": request["max_grad_norm"], "checkpoint_every": request["checkpoint_every"],
+              "tldm_diffusion_weight": request["tldm_diffusion_weight"],
               "seed": request.get("seed", 20261124), "threads": request.get("threads", 4),
+              "tokenizer_run_id": request["tokenizer_run_id"],
+              "tokenizer_artifact_name": request["tokenizer_artifact_name"],
+              "tokenizer_file_name": request["tokenizer_file_name"],
           }
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               for key, value in outputs.items():
@@ -136,8 +179,10 @@ jobs:
         id: resource-report
         run: |
           python - <<'PY'
-          import hashlib, json, os, shutil
+          import hashlib, json, os, shutil, sys
           from pathlib import Path
+          sys.path.insert(0, "onecore-ai/src")
+          from onecore.v3.resource_evidence import verify_resource_benchmark_report_integrity, verify_resource_benchmark_report_binding
           root = Path(os.environ["RUNNER_TEMP"])
           reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
           metadata_path = root / "onecore-v3-resource-artifact.json"
@@ -146,6 +191,8 @@ jobs:
           metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
           report_path = reports[0]
           report = json.loads(report_path.read_text(encoding="utf-8"))
+          verify_resource_benchmark_report_binding(report, metadata)
+          verify_resource_benchmark_report_integrity(report)
           if report.get("status") != "measured" or report.get("optimizer_updates") != 0:
               raise SystemExit("resource report is not a measured zero-optimizer-update CPU benchmark")
           expected_name = f"onecore-v3-resource-benchmark-{metadata.get('run_id')}"
@@ -167,11 +214,136 @@ jobs:
               "benchmark_head_sha": metadata.get("head_sha"),
           })
           PY
-      - name: Download the independently trained V3 tokenizer
+      - name: Verify the completed donor-cycle V3 initialization audit run and artifact
+        id: initialization-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CHECKPOINT_AUDIT_RUN_ID: ${{ inputs.checkpoint_audit_run_id }}
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python -m onecore.v3.initialization_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"
+      - name: Download the exact audited donor-cycle V3 initialization artifact
         uses: actions/download-artifact@v7
         with:
-          name: onecore-v3-tokenizer-45325008221
-          run-id: 45336933362
+          name: ${{ steps.initialization-evidence.outputs.artifact_name }}
+          run-id: ${{ inputs.checkpoint_audit_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-initialization
+      - name: Verify candidate tensor, step-zero checkpoint and corpus lineage
+        id: initialization
+        env:
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, shutil
+          from pathlib import Path
+          from onecore.v3.initialization_evidence import verify_candidate_initialization_report
+          from onecore.v3.checkpoint_evidence import verify_training_gate_alignment
+          root = Path(os.environ["RUNNER_TEMP"])
+          metadata_path = root / "onecore-v3-initialization-artifact.json"
+          audit_reports = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate-audit.json"))
+          checkpoints = list((root / "onecore-v3-initialization").rglob("checkpoint-audit-step-000000.pt"))
+          candidates = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate.pt"))
+          resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
+          if not metadata_path.is_file() or len(audit_reports) != 1 or len(checkpoints) != 1 or len(candidates) != 1 or len(resource_reports) != 1:
+              raise SystemExit(f"expected exact initialization artifact/report/checkpoint/candidate/resource report; got {audit_reports}, {checkpoints}, {candidates}, {resource_reports}")
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          report_path, checkpoint_path, candidate_path = audit_reports[0], checkpoints[0], candidates[0]
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          verify_candidate_initialization_report(report, metadata)
+          resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
+          verify_training_gate_alignment(resource_report, report)
+          digests = {
+              "checkpoint": hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(),
+              "candidate": hashlib.sha256(candidate_path.read_bytes()).hexdigest(),
+              "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+          }
+          expected = {
+              "checkpoint": report.get("checkpoint_sha256"),
+              "candidate": report.get("candidate_weights_sha256"),
+          }
+          if digests["checkpoint"] != expected["checkpoint"] or digests["candidate"] != expected["candidate"]:
+              raise SystemExit(f"candidate/checkpoint bytes do not match the retained step-zero audit report: {digests}")
+          report_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
+          if len(report_sha) != 64 or report.get("checkpoint_bytes") != checkpoint_path.stat().st_size:
+              raise SystemExit("step-zero checkpoint report hash or file size is invalid")
+          if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
+              raise SystemExit("donor initialization must be a retained, empty-optimizer step-zero checkpoint")
+          state_dir = Path("onecore-ai/run-state/v3")
+          state_dir.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(metadata_path, state_dir / "initialization-artifact.json")
+          shutil.copy2(report_path, state_dir / "initialization-audit-report.json")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"checkpoint_path={checkpoint_path.resolve()}\n")
+              output.write(f"checkpoint_sha256={digests['checkpoint']}\n")
+              output.write(f"candidate_sha256={digests['candidate']}\n")
+              output.write(f"checkpoint_report_sha256={report_sha}\n")
+          print({
+              "initialization_run_id": metadata["run_id"],
+              "artifact_id": metadata["artifact_id"],
+              "checkpoint_sha256": digests["checkpoint"],
+              "candidate_weights_sha256": digests["candidate"],
+              "request_sha256": report["training_request_sha256"],
+              "global_step": report["global_step"],
+              "optimizer_state_entries": report["optimizer_state_entries"],
+          })
+          PY
+      - name: Verify the immutable corrected-spec tokenizer run and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          request = json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
+          headers = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"}
+          def get(path):
+              with urlopen(Request(f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}{path}", headers=headers), timeout=45) as response:
+                  return json.loads(response.read().decode("utf-8"))
+          run = get(f"/actions/runs/{request['tokenizer_run_id']}")
+          expected_run = {
+              "id": request["tokenizer_run_id"],
+              "head_branch": "research/onecore-v3-implementation",
+              "head_sha": request["tokenizer_source_head_sha"],
+              "path": ".github/workflows/onecore-v3-tokenizer.yml",
+              "event": "push",
+              "status": "completed",
+              "conclusion": "success",
+          }
+          actual_run = {key: run.get(key) for key in expected_run}
+          if actual_run != expected_run:
+              raise SystemExit(f"corrected tokenizer run metadata mismatch: {actual_run}")
+          artifacts = get(f"/actions/runs/{request['tokenizer_run_id']}/artifacts?per_page=100").get("artifacts", [])
+          matches = [item for item in artifacts if int(item.get("id", 0)) == int(request["tokenizer_artifact_id"])]
+          if len(matches) != 1:
+              raise SystemExit("pinned corrected tokenizer artifact is missing or ambiguous")
+          item = matches[0]
+          expected_artifact = {
+              "name": request["tokenizer_artifact_name"],
+              "digest": request["tokenizer_artifact_digest"],
+              "size_in_bytes": request["tokenizer_artifact_size_bytes"],
+              "expired": False,
+          }
+          actual_artifact = {
+              "name": item.get("name"),
+              "digest": item.get("digest"),
+              "size_in_bytes": int(item.get("size_in_bytes", 0)),
+              "expired": item.get("expired"),
+          }
+          if actual_artifact != expected_artifact:
+              raise SystemExit(f"corrected tokenizer artifact metadata mismatch: {actual_artifact}")
+          print({"tokenizer_run_id": run["id"], "tokenizer_artifact": actual_artifact, "tokenizer_head_sha": run["head_sha"]})
+          PY
+
+      - name: Download the single corrected-spec OneCore tokenizer
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ steps.request.outputs.tokenizer_artifact_name }}
+          run-id: ${{ steps.request.outputs.tokenizer_run_id }}
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/onecore-v3-tokenizer
@@ -183,23 +355,51 @@ jobs:
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/onecore-v3-conversion-report
-      - name: Verify tokenizer bytes and conversion report
+      - name: Re-attest the unchanged historical 32K tokenizer and verify all evidence
         id: inputs
+        env:
+          PYTHONPATH: onecore-ai/src
         run: |
           python - <<'PY'
           import hashlib, json, os
           from pathlib import Path
+          from onecore.v3.config import V3Config
+          from onecore.v3.tokenizer import adopt_v3_tokenizer, verify_v3_tokenizer
           root = Path(os.environ["RUNNER_TEMP"])
-          tokenizer_path = root / "onecore-v3-tokenizer" / "onecore-v3-tokenizer-run605-vocab32000.json"
-          token_files = [tokenizer_path] if tokenizer_path.is_file() else []
-          sidecar = Path(str(tokenizer_path) + ".evidence.json")
-          reports = list((root / "onecore-v3-conversion-report").glob("*.json"))
-          if len(token_files) != 1 or not sidecar.is_file() or len(reports) != 1:
-              raise SystemExit(f"expected pinned tokenizer, its evidence sidecar and one conversion report, got {token_files}, {sidecar}, {reports}")
-          token_sha = hashlib.sha256(token_files[0].read_bytes()).hexdigest()
           request = json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
-          if token_sha != request["tokenizer_sha256"]:
-              raise SystemExit(f"V3 tokenizer SHA mismatch: {token_sha}")
+          source = root / "onecore-v3-tokenizer" / request["tokenizer_source_file_name"]
+          source_sidecar = Path(str(source) + ".evidence.json")
+          output = root / "onecore-v3-tokenizer" / request["tokenizer_file_name"]
+          reports = list((root / "onecore-v3-conversion-report").glob("*.json"))
+          if not source.is_file() or not source_sidecar.is_file() or len(reports) != 1:
+              raise SystemExit(f"expected pinned source tokenizer, evidence sidecar and one conversion report; got {source}, {source_sidecar}, {reports}")
+          adopted = adopt_v3_tokenizer(
+              source, source_sidecar, output, config=V3Config(),
+              expected_source_tokenizer_sha256=request["tokenizer_sha256"],
+              expected_source_evidence_sha256=request["tokenizer_source_evidence_sha256"],
+              expected_train_manifest_sha256=request["tokenizer_train_manifest_sha256"],
+              expected_external_text_rows_sha256=request["tokenizer_external_text_rows_sha256"],
+              expected_external_train_text_records=request["tokenizer_external_train_text_records"],
+              source_run_id=request["tokenizer_run_id"],
+              source_artifact_id=request["tokenizer_artifact_id"],
+              source_artifact_sha256=request["tokenizer_artifact_digest"],
+          )
+          token_sha = hashlib.sha256(output.read_bytes()).hexdigest()
+          verified = verify_v3_tokenizer(output, config=V3Config(),
+              expected_train_manifest_sha256=request["tokenizer_train_manifest_sha256"])
+          if not adopted["source_tokenizer_bytes_preserved"] or token_sha != request["tokenizer_sha256"]:
+              raise SystemExit("32K tokenizer bytes were changed during adoption")
+          evidence_checks = {
+              "vocab_size_actual": 32000,
+              "external_train_text_records": request["tokenizer_external_train_text_records"],
+              "train_manifest_sha256": request["tokenizer_train_manifest_sha256"],
+              "external_text_rows_sha256": request["tokenizer_external_text_rows_sha256"],
+              "validation_or_test_rows_used": 0,
+              "v2_tokenizer_imported": False,
+          }
+          for key, expected_value in evidence_checks.items():
+              if verified.get(key) != expected_value:
+                  raise SystemExit(f"adopted tokenizer evidence mismatch for {key}: {verified.get(key)!r}")
           report = json.loads(reports[0].read_text(encoding="utf-8"))
           gate = report.get("manifest_gate")
           expected_coverage = {
@@ -208,7 +408,7 @@ jobs:
               "test": {"text": 22758, "tool": 400, "image": 10, "audio": 148, "video": 10},
           }
           if not isinstance(gate, dict) or gate.get("passed") is not True or gate.get("coverage") != expected_coverage:
-              raise SystemExit("pinned V3 conversion report does not match the complete external-only five-family coverage")
+              raise SystemExit("pinned V3 conversion report does not match complete external-only five-family coverage")
           if report.get("blocked") is not False or report.get("errors") != []:
               raise SystemExit("pinned V3 conversion report is blocked or contains restoration errors")
           if report.get("synthetic_records_added", 0) != 0 or report.get("acquisition_incomplete") is not False:
@@ -216,19 +416,14 @@ jobs:
           skipped = report.get("skipped") or {}
           if skipped.get("not_external_data_class") != 1302 or skipped.get("pinned_source_row_not_found") != 37:
               raise SystemExit("pinned V3 skipped-row provenance audit changed")
-          asset_hashes = gate.get("asset_hashes")
-          if not isinstance(asset_hashes, dict) or len(asset_hashes) != 20607:
-              raise SystemExit("conversion report asset hash map does not match the validated 20,607 media assets")
+          if len(gate.get("asset_hashes") or {}) != 20607:
+              raise SystemExit("conversion report asset hash map does not match 20,607 validated media assets")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-              stream.write(f"tokenizer={token_files[0]}\n")
+              stream.write(f"tokenizer={output}\n")
               stream.write(f"conversion_report={reports[0]}\n")
-          print({
-              "tokenizer_sha256": token_sha,
-              "manifest_gate_passed": True,
-              "validated_asset_hashes": len(asset_hashes),
-              "full_24GB_corpus_downloaded": False,
-              "all_five_families_and_three_splits_verified": True,
-          })
+          print(json.dumps({"tokenizer_sha256": token_sha, "vocab_size": verified["vocab_size_actual"],
+              "train_rows": verified["external_train_text_records"], "validation_test_rows": 0,
+              "tokenizer_bytes_modified": False, "refit_performed": False}, indent=2))
           PY
       - name: Run the first real five-family optimizer update
         env:
@@ -255,7 +450,49 @@ jobs:
             --run-id "$GITHUB_RUN_ID" \
             --resource-evidence "${{ steps.resource-report.outputs.path }}" \
             --seed "${{ steps.request.outputs.seed }}" \
-            --threads "${{ steps.request.outputs.threads }}"
+            --threads "${{ steps.request.outputs.threads }}" \
+            --tldm-diffusion-weight "${{ steps.request.outputs.tldm_diffusion_weight }}" \
+            --initialization-checkpoint "${{ steps.initialization.outputs.checkpoint_path }}" \
+            --expected-initialization-checkpoint-sha256 "${{ steps.initialization.outputs.checkpoint_sha256 }}" \
+            --expected-candidate-weights-sha256 "${{ steps.initialization.outputs.candidate_sha256 }}" \
+            --expected-training-request-sha256 "${{ steps.request.outputs.training_request_sha256 }}" \
+            --owner-authorized-initial-updates 5
+      - name: Audit real non-zero-step AdamW and five-family continuation
+        env:
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          state = Path("onecore-ai/run-state/v3")
+          result = json.loads((state / "train_result.json").read_text(encoding="utf-8"))
+          if result.get("status") != "completed_segment" or result.get("global_step") != 5:
+              raise SystemExit("the bounded initialization segment did not complete exactly five updates")
+          values = {
+              "checkpoint": result.get("checkpoint", {}).get("sha256"),
+              "initialization": result.get("initialization_checkpoint_sha256"),
+              "candidate": result.get("candidate_weights_sha256"),
+              "request": result.get("training_request_sha256"),
+              "tokenizer": result.get("tokenizer_sha256"),
+          }
+          for name, value in values.items():
+              if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                  raise SystemExit(f"training result has no valid {name} SHA-256")
+          command = [
+              sys.executable, "-m", "onecore.v3.continuation_audit",
+              "--checkpoint", str(state / "checkpoint.pt"),
+              "--checkpoint-sha256", values["checkpoint"],
+              "--initialization-checkpoint-sha256", values["initialization"],
+              "--candidate-weights-sha256", values["candidate"],
+              "--training-request-sha256", values["request"],
+              "--tokenizer-sha256", values["tokenizer"],
+              "--tokenizer", str(state / "tokenizer.json"),
+              "--train-result", str(state / "train_result.json"),
+              "--output", str(state / "continuation-audit.json"),
+          ]
+          subprocess.run(command, check=True)
+          print((state / "continuation-audit.json").read_text(encoding="utf-8"))
+          PY
       - name: Upload the real V3 checkpoint and training evidence
         if: always() && hashFiles('onecore-ai/run-state/v3/checkpoint.pt') != ''
         uses: actions/upload-artifact@v4
@@ -267,6 +504,9 @@ jobs:
             onecore-ai/run-state/v3/tokenizer.evidence.json
             onecore-ai/run-state/v3/train_result.json
             onecore-ai/run-state/v3/resource-evidence-artifact.json
+            onecore-ai/run-state/v3/initialization-artifact.json
+            onecore-ai/run-state/v3/initialization-audit-report.json
+            onecore-ai/run-state/v3/continuation-audit.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish training result summary

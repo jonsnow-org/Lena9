@@ -3,6 +3,12 @@ import hashlib
 import pytest
 from PIL import Image
 
+from onecore.data import (
+    classify_record_data,
+    external_record_is_trainable,
+    has_immutable_external_provenance,
+)
+
 from onecore.v3.manifest import assert_v3_external_coverage, validate_v3_manifest
 
 
@@ -14,6 +20,33 @@ def _external(source_id, row_id):
         "source_revision": "b" * 40,
         "source_row_id_sha256": hashlib.sha256(row_id.encode()).hexdigest(),
     }
+
+
+@pytest.mark.parametrize(
+    ("source_url", "expected_class"),
+    [
+        ("local://onecore-bootstrap", "bootstrap"),
+        ("local://onecore-verified-curriculum/v1", "synthetic"),
+        ("local://owner-created-notes", "owner_curated"),
+        ("local://unrecognized-fixture", "other"),
+    ],
+)
+@pytest.mark.parametrize("explicit_class", ["external", "external_staged", "external_reviewed"])
+def test_local_source_uri_cannot_be_promoted_by_external_class(
+    source_url, expected_class, explicit_class
+):
+    record = {
+        "source_url": source_url,
+        "data_class": explicit_class,
+        # Even well-formed revision/hash metadata cannot override local provenance.
+        "source_id": "mislabelled-local-fixture",
+        "source_revision": "a" * 40,
+        "source_row_id_sha256": "b" * 64,
+    }
+
+    assert has_immutable_external_provenance(record)
+    assert classify_record_data(record) == expected_class
+    assert not external_record_is_trainable(record)
 
 
 def _records(root):
