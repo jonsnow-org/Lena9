@@ -2,10 +2,10 @@
   "schema_version": 1,
   "status": "active",
   "holder": "ChatGPT",
-  "session_id": "onecore-v3-rights-criteria-removal-cpu-training-bot-20261202-01",
+  "session_id": "onecore-v3-weight-reconstruction-extension-20261202-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-01T23:36:00.000Z",
-  "lease_expires_at_utc": "2026-12-02T00:31:00.000Z",
-  "base_head_sha": "ef02dc87418b8f563c0735abdb8026df11585000",
-  "planned_scope": "Remove commercial-rights review language/gates per owner instruction; resolve donor candidate step-zero training resume path; run current corrected-spec-3 CPU benchmark and authorized bounded five-step training only if technical gates pass; validate candidate checkpoint and prepare isolated @Cerator00bot endpoint integration without touching Nova/Sham or the existing mini-app."
+  "started_at_utc": "2026-12-02T10:09:00.000Z",
+  "lease_expires_at_utc": "2026-12-02T10:59:00.000Z",
+  "base_head_sha": "f7ef0c6290a44abd9d4d1eac7382680c9a94b0b1",
+  "planned_scope": "Review and extend the authorized V3-only donor SwiGLU decomposition/repair and non-training merge validation. Permit only isolated candidate/in-memory research and tests/docs inside onecore-ai/. Do not modify canonical V3 weights/checkpoints, tokenizer, corpus, training request or training workflow; do not start optimizer/training or CPU benchmark; do not change main, V2, or paths outside onecore-ai/."
 }
