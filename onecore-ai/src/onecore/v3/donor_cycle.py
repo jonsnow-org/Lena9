@@ -452,6 +452,10 @@ def run_donor_cycle(
         _write_report(report_output, report)
         return report
 
+    # Persist a passed cycle status before serializing the evidence into the
+    # candidate metadata; it must not retain the earlier pending/blocked state.
+    report["status"] = "passed"
+    report["candidate_exported"] = True
     evaluation = dict(source_metadata["evaluation"])
     evaluation.update({
         "preliminary_graft_screen_passed": True,
