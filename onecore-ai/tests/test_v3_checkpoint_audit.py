@@ -267,13 +267,15 @@ def test_checkpoint_audit_seeds_model_from_the_canonical_training_request_before
 
     config = _config()
     observed_seeds = []
-    original_build = config.build_model
+    config_type = type(config)
+    original_build = config_type.build_model
 
-    def observed_build():
+    def observed_build(self):
         observed_seeds.append(torch.initial_seed())
-        return original_build()
+        return original_build(self)
 
-    monkeypatch.setattr(config, "build_model", observed_build)
+    # V3Config is a frozen dataclass; patch its class method, not the instance.
+    monkeypatch.setattr(config_type, "build_model", observed_build)
     manifest_sha = "f" * 64
     seed = 20261124
     request_sha = "a" * 64
