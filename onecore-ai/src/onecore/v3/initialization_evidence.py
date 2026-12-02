@@ -40,6 +40,7 @@ EXPECTED_DONOR = {
     "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
     "weight_sha256": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
     "selected_layers": [3, 10, 17, 24],
+    "weight_scope": "SwiGLU gate_proj/up_proj/down_proj only",
 }
 EXPECTED_PROBE = {
     "repo_id": "HuggingFaceFW/fineweb-2",
