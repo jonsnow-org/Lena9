@@ -134,7 +134,11 @@ jobs:
           core = (root / "src/onecore/v3/core.py").read_text(encoding="utf-8")
           assert "def forward_tldm(" in core and "def generate_tldm(" in core
           training = Path(".github/workflows/onecore-v3-training.yml").read_text(encoding="utf-8")
-          assert "&& false" in training
+          assert "on:\n  workflow_dispatch:" in training
+assert "\n  push:" not in training
+assert "authorize_first_five_updates:" in training
+assert "default: false" in training
+assert "inputs.authorize_first_five_updates == true" in training
           assert "--tldm-diffusion-weight" in training
           request = json.loads((root / "v3-training-request.json").read_text(encoding="utf-8"))
           assert request["tldm_diffusion_weight"] == 0.15

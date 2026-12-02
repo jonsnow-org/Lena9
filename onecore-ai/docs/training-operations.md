@@ -79,7 +79,7 @@ Before any longer run, perform a separate non-zero-step continuation audit. It m
 - Source package run **46135570132**: success; artifact **15259536745**, size 243,121 bytes, SHA-256 `578e0e80e05f937c1cccc283ca92219a91490e28d1cc1aebe39f21ebf3aa1c41`. It is source-only.
 - The CPU benchmark, step-zero checkpoint audit, current corpus restoration job and held-out evaluation jobs in CI **were skipped**. They are not passes.
 - No optimizer update has been performed. No trained checkpoint, non-zero continuation audit or independent held-out quality evaluation exists.
-- Keep the `&& false` guard in `onecore-v3-training.yml` intact until the gates above pass and the owner explicitly authorizes training.
+- Keep optimizer training fail-closed through the explicit `authorize_first_five_updates` input, whose default is `false`. The first bounded segment runs only when the resource benchmark and exact initialization checkpoint audit are supplied and the owner explicitly authorizes it; the continuation audit must pass before longer training.
 
 The conversion provenance caveat remains: 37 historical source rows were not found and 1,302 non-external rows were excluded; no synthetic records were added. Do not claim complete restoration of every historical source row.
 
