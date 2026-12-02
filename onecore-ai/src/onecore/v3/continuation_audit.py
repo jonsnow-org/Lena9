@@ -71,9 +71,10 @@ def audit_first_five_update_checkpoint(
     if not isinstance(training, dict):
         raise ValueError("V3 training result must be a JSON object")
 
+    config = config or V3Config()
     required_training = {
         "status": "completed_segment",
-        "architecture_version": "onecore-v3-corrected-spec-3",
+        "architecture_version": config.architecture_version,
         "optimizer": "AdamW",
         "initialization_kind": "donor_derived_calibrated_mlp",
         "global_step": 5,
@@ -91,15 +92,20 @@ def audit_first_five_update_checkpoint(
             raise ValueError(f"V3 training result has an invalid {field}: {training.get(field)!r}")
     if training.get("training_request_sha256") != expected_training_request_sha256:
         raise ValueError("V3 training result training-request SHA-256 mismatch")
+    if training.get("checkpoint", {}).get("sha256") != expected_checkpoint_sha256:
+        raise ValueError("V3 train_result checkpoint SHA-256 does not match the selected checkpoint")
+    if type(training.get("optimizer_state_entries")) is not int or training["optimizer_state_entries"] < 1:
+        raise ValueError("V3 training result reports no populated optimizer state")
     seed = training.get("seed")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed != 20261124:
         raise ValueError("V3 first-segment seed does not match the canonical training request")
     if training.get("quality_certified") is not False:
         raise ValueError("first five-update training segment must not claim quality certification")
 
-    config = config or V3Config()
-    if not config.is_canonical or training.get("config_sha256") != config.fingerprint:
-        raise ValueError("trained checkpoint is not bound to the canonical corrected-spec-3 config")
+    if training.get("config_sha256") != config.fingerprint:
+        raise ValueError("trained checkpoint is not bound to the requested V3 config")
+    if config.is_canonical and training.get("architecture_version") != "onecore-v3-corrected-spec-3":
+        raise ValueError("trained checkpoint is not bound to canonical corrected-spec-3")
     manifest_sha256 = _require_sha256(training.get("manifest_sha256"), "training manifest_sha256")
     train_manifest_sha256 = _require_sha256(
         training.get("train_manifest_sha256"), "training train_manifest_sha256"
@@ -189,7 +195,9 @@ def audit_first_five_update_checkpoint(
         if not isinstance(cursor, dict) or type(cursor.get("rows_consumed")) is not int or cursor["rows_consumed"] < 5:
             raise ValueError(f"V3 family cursor did not advance through five joint updates: {family}")
     source_cursors = data_state.get("source_cursors")
-    if not isinstance(source_cursors, dict) or len(source_cursors) != 22:
+    if not isinstance(source_cursors, dict) or not source_cursors:
+        raise ValueError("continuation checkpoint is missing source cursors")
+    if config.is_canonical and len(source_cursors) != 22:
         raise ValueError("continuation checkpoint source cursor count differs from the pinned V3 corpus")
     if any(
         not isinstance(cursor, dict) or type(cursor.get("rows_consumed")) is not int or cursor["rows_consumed"] < 5
