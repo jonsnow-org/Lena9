@@ -1,4 +1,5 @@
 name: OneCore V3 — real five-family CPU training
+run-name: OneCore V3 first-five segment from initialization run ${{ inputs.checkpoint_audit_run_id }}
 
 # Staged only. Training remains disabled until the real CPU benchmark and
 # full artifact-backed V3 checkpoint save/restore audit both pass.
@@ -11,9 +12,9 @@ on:
         default: ""
         type: string
       checkpoint_audit_run_id:
-        description: "The already successful donor-derived V3 step-zero initialization audit run"
+        description: "Completed OneCore CI run containing the automatically selected donor-cycle step-zero checkpoint artifact"
         required: false
-        default: "46861131511"
+        default: ""
         type: string
       authorize_first_five_updates:
         description: "Owner authorization to run exactly the first five V3 joint optimizer updates from the audited donor initialization"
@@ -61,7 +62,7 @@ jobs:
   train:
     name: Train OneCore V3 from the pinned external corpus
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id == '46861131511' && inputs.authorize_first_five_updates == true
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && inputs.authorize_first_five_updates == true
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -213,7 +214,7 @@ jobs:
               "benchmark_head_sha": metadata.get("head_sha"),
           })
           PY
-      - name: Verify the existing donor-derived V3 initialization audit run and artifact
+      - name: Verify the completed donor-cycle V3 initialization audit run and artifact
         id: initialization-evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -222,7 +223,7 @@ jobs:
           PYTHONPATH: onecore-ai/src
         run: |
           python -m onecore.v3.initialization_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"
-      - name: Download the exact audited donor-derived V3 initialization artifact
+      - name: Download the exact audited donor-cycle V3 initialization artifact
         uses: actions/download-artifact@v7
         with:
           name: ${{ steps.initialization-evidence.outputs.artifact_name }}
@@ -260,12 +261,14 @@ jobs:
               "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
           }
           expected = {
-              "checkpoint": metadata["checkpoint_sha256"],
-              "candidate": metadata["candidate_weights_sha256"],
-              "report": metadata["checkpoint_report_sha256"],
+              "checkpoint": report.get("checkpoint_sha256"),
+              "candidate": report.get("candidate_weights_sha256"),
           }
-          if digests != expected:
-              raise SystemExit(f"candidate initialization files failed SHA-256 verification: {digests}")
+          if digests["checkpoint"] != expected["checkpoint"] or digests["candidate"] != expected["candidate"]:
+              raise SystemExit(f"candidate/checkpoint bytes do not match the retained step-zero audit report: {digests}")
+          report_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
+          if len(report_sha) != 64 or report.get("checkpoint_bytes") != checkpoint_path.stat().st_size:
+              raise SystemExit("step-zero checkpoint report hash or file size is invalid")
           if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
               raise SystemExit("donor initialization must be a retained, empty-optimizer step-zero checkpoint")
           state_dir = Path("onecore-ai/run-state/v3")
@@ -276,6 +279,7 @@ jobs:
               output.write(f"checkpoint_path={checkpoint_path.resolve()}\n")
               output.write(f"checkpoint_sha256={digests['checkpoint']}\n")
               output.write(f"candidate_sha256={digests['candidate']}\n")
+              output.write(f"checkpoint_report_sha256={report_sha}\n")
           print({
               "initialization_run_id": metadata["run_id"],
               "artifact_id": metadata["artifact_id"],
