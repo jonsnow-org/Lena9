@@ -4,8 +4,8 @@
   "holder": "ChatGPT",
   "session_id": "onecore-donor-pipeline-handoff-20261202-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-02T11:51:45.000Z",
-  "lease_expires_at_utc": "2026-12-02T12:51:45.000Z",
-  "base_head_sha": "56b3358127c1513caafbd0ab42d08180cd7c382e",
-  "planned_scope": "Owner-directed takeover: review every prior OneCore session/engineer and CI gate; adapt Sham 1's staged donor decomposition/repair/paired evaluation/guarded promotion into a native OneCore automated donor cycle; fix benchmark/training pipeline; do not touch Ttbik/Nova/other model paths; no rights-review metrics or blockers; preserve immutable corpus/tokenizer and keep main unchanged until PR gates pass."
+  "started_at_utc": "2026-12-02T12:03:00.000Z",
+  "lease_expires_at_utc": "2026-12-02T13:03:00.000Z",
+  "base_head_sha": "34ceaec6ad925b1cb79621170d3950eefb4299ff",
+  "planned_scope": "Owner-directed takeover: review every prior OneCore session/engineer and CI gate; adapt Sham 1's staged donor decomposition/repair/paired evaluation/guarded promotion into a native OneCore automated donor cycle; fix benchmark/training pipeline; do not touch Ttbik/Nova/other model paths; no rights-review metrics or blockers; preserve immutable corpus/tokenizer and keep main unchanged until PR gates pass. Lease renewed after verifying no active OneCore writer; branch head advanced only by our previous lock commit."
 }
