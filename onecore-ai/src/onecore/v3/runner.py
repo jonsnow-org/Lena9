@@ -122,6 +122,7 @@ def _restore_candidate_initialization_checkpoint(
         "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
         "weight_sha256": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
         "selected_layers": [3, 10, 17, 24],
+        "weight_scope": "SwiGLU gate_proj/up_proj/down_proj only",
     }
     if donor != expected_donor:
         raise ValueError("candidate donor lineage does not match the pinned Qwen3 source")
@@ -702,6 +703,7 @@ def run_v3_training(
                     "resource_evidence_sha256": resource_evidence_sha256,
                     "parameter_count": parameter_count,
                     "optimizer_step": global_step,
+                    "global_step": global_step,
                     "segment_start_step": segment_start,
                     "segment_updates": global_step - segment_start,
                     "total_steps": total_steps,
@@ -714,6 +716,8 @@ def run_v3_training(
                     "optimizer_betas": [0.9, 0.95],
                     "scheduler": "linear_warmup_cosine_decay_floor_0.1",
                     "checkpoint": checkpoint_info,
+                    "optimizer_state_entries": len(optimizer.state),
+                    "tokenizer_path": str(tokenizer),
                     "tokenizer_sha256": loader.tokenizer_sha256,
                     "manifest_sha256": loader.manifest_sha256,
                     "train_manifest_sha256": loader.train_manifest_sha256,
@@ -734,6 +738,10 @@ def run_v3_training(
                     ),
                     "candidate_weights_sha256": (
                         initialization_context.get("candidate_weights_sha256")
+                        if initialization_context is not None else None
+                    ),
+                    "training_request_sha256": (
+                        initialization_context.get("training_request_sha256")
                         if initialization_context is not None else None
                     ),
                     "owner_authorized_initial_updates": (
