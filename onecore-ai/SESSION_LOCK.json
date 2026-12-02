@@ -1,32 +1,11 @@
 {
   "schema_version": 1,
-  "status": "released",
-  "holder": null,
-  "session_id": null,
-  "client": null,
-  "started_at_utc": "2026-12-02T10:09:00.000Z",
-  "lease_expires_at_utc": null,
-  "released_at_utc": "2026-12-02T10:34:00.000Z",
-  "released_from_head_sha": "8fbedce8516e037a5c543502ea6ac570488a4463",
-  "verified_code_head": "8fbedce8516e037a5c543502ea6ac570488a4463",
-  "planned_scope": "V3 donor SwiGLU reconstruction repair and non-training candidate checkpoint validation, strictly within onecore-ai/.",
-  "result": "Seed-aligned V3 donor-derived step-zero initialization checkpoint audited and retained as a research-only artifact. No canonical promotion, optimizer update, training, CPU benchmark, or commercial rights approval.",
-  "verification": {
-    "push_verify_run_id": 46861131511,
-    "push_verify_job_id": 143390406453,
-    "pull_request_verify_run_id": 46861143761,
-    "pull_request_verify_job_id": 143390447340,
-    "source_package_run_id": 46861131486,
-    "candidate_checkpoint_audit_job_id": 143391145896,
-    "tests": "398 passed on Push Verify #1151 and PR Verify #1152",
-    "candidate_checkpoint_artifact_id": 15591929962,
-    "candidate_checkpoint_artifact_sha256": "6d500adeaba5aa5e0f161a307995b5915f1d85c809f249a19fc6ddc902cb25ba"
-  },
-  "remaining_gates": [
-    "human review of donor/upstream training data and corpus data rights",
-    "reconcile StackV2 historical source snapshot against actual corpus provenance",
-    "whole-model held-out evaluation using an appropriate completed trained checkpoint",
-    "explicit owner authorization before any optimizer update",
-    "non-zero-step AdamW/cursor/RNG checkpoint continuation audit after any authorized first update"
-  ]
+  "status": "active",
+  "holder": "ChatGPT",
+  "session_id": "onecore-v3-donor-init-training-integration-20261202-02",
+  "client": "ChatGPT GitHub connector",
+  "started_at_utc": "2026-12-02T11:06:49.000Z",
+  "lease_expires_at_utc": "2026-12-02T11:56:00.000Z",
+  "base_head_sha": "ad31ee61b2316de164042b05649c5cde1a5772d6",
+  "planned_scope": "Integrate the already audited donor-derived corrected-spec-3 step-zero initialization checkpoint into the canonical V3 trainer. Preserve donor initialization lineage across optimizer checkpoints; bind the existing CPU resource artifact and candidate audit; implement explicit owner-authorized first-five-update workflow and post-update continuation audit. Use existing artifacts only; no donor recomputation, CPU benchmark rerun, corpus/tokenizer mutation, main merge, old model or unrelated app changes. Do not start any segment longer than five updates."
 }
