@@ -290,10 +290,10 @@ def test_checkpoint_audit_seeds_model_from_the_canonical_training_request_before
         training_request_sha256=request_sha,
     )
 
-    # First build is the model being audited; the second is a fresh restore
-    # target after the audit deliberately perturbs all RNG streams.
-    assert observed_seeds[0] == seed
-    assert observed_seeds[1] == 9981
+    # Both the original and fresh restore model are constructed while the
+    # process seed remains the training-request seed; checkpoint loading then
+    # restores the saved RNG state after construction.
+    assert observed_seeds == [seed, seed]
     assert result["initialization_seed"] == seed
     assert result["training_request_sha256"] == request_sha
     assert result["global_step"] == 0
