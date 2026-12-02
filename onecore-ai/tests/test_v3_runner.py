@@ -317,3 +317,218 @@ def test_v3_resource_evidence_requires_verified_artifact_metadata_sidecar(tmp_pa
             tokenizer_sha256="d" * 64,
             threads=4,
         )
+
+
+def _initialization_test_config():
+    from onecore.v3.config import V3Config
+    return V3Config(
+        architecture_version="onecore-v3-test-fixture", width=32, unique_blocks=1,
+        recurrent_cycles=2, attention_heads=4, max_sequence_length=128, text_vocab_size=64,
+        vision_codebook_size=16, audio_codebook_size=8, motion_codebook_size=8,
+        special_tokens=24, patch_size=8, image_size=32, audio_bins=8,
+        audio_group_frames=2, audio_sample_rate=24000, audio_channels=1,
+        max_video_frames=4, tldm_latent_slots=4, dropout=0.0,
+    )
+
+
+def _initialization_tokenizer(vocab_size):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    vocab = {"[UNK]": 0}
+    vocab.update({f"piece_{index}": index for index in range(1, vocab_size)})
+    tokenizer = Tokenizer(models.BPE(vocab=vocab, merges=[], unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    return tokenizer.to_str().encode("utf-8")
+
+
+def _initialization_data_state(manifest_sha):
+    families = {}
+    source_cursors = {}
+    for family in ("text", "tool", "image", "audio", "video"):
+        source_id = f"fixture-{family}"
+        revision = "c" * 40
+        families[family] = {"rows_consumed": 0, "last_record_id": None}
+        source_cursors[f"{family}::{source_id}@{revision}"] = {
+            "family": family, "source_id": source_id, "source_revision": revision,
+            "source_url": f"https://example.org/{source_id}", "data_class": "external",
+            "split": "train", "rows_consumed": 0,
+            "cursor_state": {"mode": "offset", "offset": 0},
+            "last_source_row_id_sha256": None,
+        }
+    return {
+        "format_version": 1, "manifest_sha256": manifest_sha, "split": "train",
+        "families": families, "source_cursors": source_cursors,
+    }
+
+
+def _save_initialization_checkpoint(tmp_path, *, global_step=0):
+    import torch
+    from onecore.v3.checkpoint import save_v3_checkpoint, sha256_file
+    from onecore.v3.scheduler import build_v3_scheduler
+
+    config = _initialization_test_config()
+    torch.manual_seed(20261124)
+    model = config.build_model()
+    with torch.no_grad():
+        model.blocks[0].mlp.gate.weight.fill_(0.125)
+        model.blocks[0].mlp.up.weight.fill_(0.25)
+        model.blocks[0].mlp.down.weight.fill_(0.375)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=2, total_steps=20)
+    manifest_sha = "a" * 64
+    request_sha = "9" * 64
+    candidate_sha = "8" * 64
+    donor = {
+        "repo_id": "Qwen/Qwen3-0.6B-Base",
+        "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+        "weight_sha256": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+        "selected_layers": [3, 10, 17, 24],
+        "weight_scope": "SwiGLU gate_proj/up_proj/down_proj only",
+    }
+    initialization = {
+        "kind": "donor_derived_calibrated_mlp",
+        "candidate_sha256": candidate_sha,
+        "approved_for_training": False,
+        "whole_model_quality_certified": False,
+        "donor": donor,
+        "probe": {
+            "repo_id": "HuggingFaceFW/fineweb-2", "config": "arb_Arab",
+            "split": "train", "revision": "af9c13333eb981300149d5ca60a8e9d659b276b9",
+        },
+        "evaluation": {
+            "preliminary_graft_screen_passed": True,
+            "whole_model_quality_gate_passed": False,
+        },
+        "tensor_sha256": {"0": {"gate": "1" * 64, "up": "2" * 64, "down": "3" * 64}},
+    }
+    lineage = {
+        "run_id": "46861131511", "session": 1, "parent_checkpoint_sha256": None,
+        "initialization_seed": 20261124,
+        "training_request_sha256": request_sha,
+        "initialization": initialization,
+    }
+    rows = 1 if global_step else 0
+    data_state = _initialization_data_state(manifest_sha)
+    if rows:
+        for family in data_state["families"].values():
+            family["rows_consumed"] = rows
+            family["last_record_id"] = "row-1"
+        for cursor in data_state["source_cursors"].values():
+            cursor["rows_consumed"] = rows
+            cursor["cursor_state"]["offset"] = rows
+            cursor["last_source_row_id_sha256"] = "4" * 64
+    path = tmp_path / "initialization-checkpoint.pt"
+    save_v3_checkpoint(
+        path, model, optimizer, scheduler, global_step, config,
+        tokenizer_json=_initialization_tokenizer(config.text_vocab_size),
+        manifest_sha256=manifest_sha, data_state=data_state, lineage=lineage,
+    )
+    return {
+        "path": path, "sha": sha256_file(path), "candidate_sha": candidate_sha,
+        "request_sha": request_sha, "manifest_sha": manifest_sha,
+        "config": config, "model_state": {k:v.detach().clone() for k,v in model.state_dict().items()},
+        "donor": donor,
+    }
+
+
+def test_runner_loads_only_the_exact_seeded_donor_initialization_checkpoint(tmp_path):
+    import torch
+    from onecore.v3.runner import _restore_candidate_initialization_checkpoint
+    from onecore.v3.scheduler import build_v3_scheduler
+
+    fixture = _save_initialization_checkpoint(tmp_path)
+    config = fixture["config"]
+    model = config.build_model()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=2, total_steps=20)
+    context = _restore_candidate_initialization_checkpoint(
+        fixture["path"],
+        expected_checkpoint_sha256=fixture["sha"],
+        expected_candidate_weights_sha256=fixture["candidate_sha"],
+        expected_training_request_sha256=fixture["request_sha"],
+        expected_seed=20261124,
+        model=model, optimizer=optimizer, scheduler=scheduler, config=config,
+        manifest_sha256=fixture["manifest_sha"],
+        tokenizer_sha256=__import__("hashlib").sha256(_initialization_tokenizer(config.text_vocab_size)).hexdigest(),
+    )
+    assert all(torch.equal(value, model.state_dict()[key]) for key, value in fixture["model_state"].items())
+    assert optimizer.state == {}
+    assert context["initialization"]["candidate_sha256"] == fixture["candidate_sha"]
+    assert context["initialization_checkpoint_sha256"] == fixture["sha"]
+    assert context["initialization_seed"] == 20261124
+    assert context["training_request_sha256"] == fixture["request_sha"]
+    assert context["owner_authorized_initial_updates"] == 5
+    assert all(cursor["rows_consumed"] == 0 for cursor in context["data_state"]["families"].values())
+
+
+def test_runner_rejects_mismatched_candidate_or_training_request_digest(tmp_path):
+    import torch
+    from onecore.v3.runner import _restore_candidate_initialization_checkpoint
+    from onecore.v3.scheduler import build_v3_scheduler
+
+    fixture = _save_initialization_checkpoint(tmp_path)
+    config = fixture["config"]
+    for candidate_sha, request_sha, expected_error in (
+        ("0" * 64, fixture["request_sha"], "candidate tensor artifact SHA-256 mismatch"),
+        (fixture["candidate_sha"], "0" * 64, "training-request SHA-256 mismatch"),
+    ):
+        model = config.build_model()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+        scheduler = build_v3_scheduler(optimizer, warmup_steps=2, total_steps=20)
+        with pytest.raises(ValueError, match=expected_error):
+            _restore_candidate_initialization_checkpoint(
+                fixture["path"],
+                expected_checkpoint_sha256=fixture["sha"],
+                expected_candidate_weights_sha256=candidate_sha,
+                expected_training_request_sha256=request_sha,
+                expected_seed=20261124,
+                model=model, optimizer=optimizer, scheduler=scheduler, config=config,
+                manifest_sha256=fixture["manifest_sha"],
+                tokenizer_sha256=__import__("hashlib").sha256(_initialization_tokenizer(config.text_vocab_size)).hexdigest(),
+            )
+
+
+def test_runner_rejects_nonzero_step_as_an_initialization_checkpoint(tmp_path):
+    import torch
+    from onecore.v3.runner import _restore_candidate_initialization_checkpoint
+    from onecore.v3.scheduler import build_v3_scheduler
+
+    fixture = _save_initialization_checkpoint(tmp_path, global_step=1)
+    config = fixture["config"]
+    model = config.build_model()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=2, total_steps=20)
+    with pytest.raises(ValueError, match="global_step=0"):
+        _restore_candidate_initialization_checkpoint(
+            fixture["path"],
+            expected_checkpoint_sha256=fixture["sha"],
+            expected_candidate_weights_sha256=fixture["candidate_sha"],
+            expected_training_request_sha256=fixture["request_sha"],
+            expected_seed=20261124,
+            model=model, optimizer=optimizer, scheduler=scheduler, config=config,
+            manifest_sha256=fixture["manifest_sha"],
+            tokenizer_sha256=__import__("hashlib").sha256(_initialization_tokenizer(config.text_vocab_size)).hexdigest(),
+        )
+
+
+def test_checkpoint_lineage_builder_preserves_donor_initialization_across_segments():
+    from onecore.v3.runner import _checkpoint_lineage_for_segment
+
+    initialization = {"kind": "donor_derived_calibrated_mlp", "candidate_sha256": "8" * 64}
+    context = {
+        "initialization": initialization,
+        "initialization_seed": 20261124,
+        "training_request_sha256": "9" * 64,
+        "initialization_checkpoint_sha256": "a" * 64,
+        "candidate_weights_sha256": "8" * 64,
+        "owner_authorized_initial_updates": 5,
+    }
+    lineage = _checkpoint_lineage_for_segment(
+        run_id="training-run-5", session=2, parent_checkpoint_sha256="b" * 64,
+        initialization_context=context,
+    )
+    assert lineage["initialization"] == initialization
+    assert lineage["initialization_seed"] == 20261124
+    assert lineage["training_request_sha256"] == "9" * 64
+    assert lineage["initialization_checkpoint_sha256"] == "a" * 64
+    assert lineage["candidate_weights_sha256"] == "8" * 64
+    assert lineage["owner_authorized_initial_updates"] == 5

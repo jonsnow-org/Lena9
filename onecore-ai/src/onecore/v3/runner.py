@@ -508,6 +508,8 @@ def run_v3_training(
         raise ValueError("tldm_diffusion_weight must be finite and non-negative")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id must be non-empty")
+    if isinstance(owner_authorized_initial_updates, bool) or not isinstance(owner_authorized_initial_updates, int) or owner_authorized_initial_updates < 0:
+        raise ValueError("owner_authorized_initial_updates must be a non-negative integer")
     if resume_checkpoint is None and expected_parent_checkpoint_sha256 is not None:
         raise ValueError("a parent checkpoint SHA is valid only when resuming")
     if resume_checkpoint is not None and initialization_checkpoint is not None:
