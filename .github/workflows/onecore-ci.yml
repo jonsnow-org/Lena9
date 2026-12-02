@@ -773,8 +773,10 @@ jobs:
 
 
   v3-donor-weight-decomposition:
-    name: Decompose pinned donor SwiGLU weights against real Arabic train probes
+    name: Decompose and automatically select donor SwiGLU candidates
     needs: verify
+    outputs:
+      candidate_ready: ${{ steps.cycle.outputs.passed }}
     if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -821,6 +823,41 @@ jobs:
           else
             echo "Candidate export unavailable (blocked or serialization failure). Inspect candidate_export_blocked_reasons and candidate_export_error in the retained report." >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Run automatic paired scan, fresh confirmation, composition and guard
+        id: cycle
+        env:
+          PYTHONPATH: onecore-ai/src
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          CANDIDATE="$RUNNER_TEMP/onecore-v3-donor-candidate.pt"
+          REPORT="$RUNNER_TEMP/onecore-v3-donor-cycle-report.json"
+          CYCLE_CANDIDATE="$RUNNER_TEMP/onecore-v3-donor-cycle-candidate.pt"
+          DIGEST="$(cut -d' ' -f1 "$RUNNER_TEMP/onecore-v3-donor-candidate.sha256")"
+          set +e
+          python -m onecore.v3.donor_cycle \
+            --candidate "$CANDIDATE" \
+            --candidate-sha256 "$DIGEST" \
+            --tokenizer "$RUNNER_TEMP/onecore-v3-tokenizer/onecore-tokenizer-text32000-adopted-20261128.json" \
+            --tokenizer-sha256 569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76 \
+            --candidate-output "$CYCLE_CANDIDATE" \
+            --report "$REPORT" \
+            --run-id "$GITHUB_RUN_ID"
+          RESULT=$?
+          set -e
+          if [ "$RESULT" -ne 0 ]; then
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            if [ -f "$REPORT" ]; then cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+            echo "Automatic donor cycle is blocked; no candidate will be sent to checkpoint audit or training." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test -s "$CYCLE_CANDIDATE"
+          mv "$CYCLE_CANDIDATE" "$CANDIDATE"
+          (cd "$RUNNER_TEMP" && sha256sum onecore-v3-donor-candidate.pt > onecore-v3-donor-candidate.sha256)
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload donor decomposition evidence (candidate is optional)
         if: always()
         uses: actions/upload-artifact@v4
@@ -830,5 +867,127 @@ jobs:
             ${{ runner.temp }}/onecore-v3-donor-candidate.pt
             ${{ runner.temp }}/onecore-v3-donor-candidate.sha256
             ${{ runner.temp }}/onecore-v3-donor-weight-decomposition.json
+            ${{ runner.temp }}/onecore-v3-donor-cycle-report.json
           if-no-files-found: warn
+          retention-days: 90
+
+
+  v3-donor-cycle-checkpoint-audit:
+    name: Audit automatically selected donor-cycle candidate and retain step-zero checkpoint
+    needs: [verify, v3-donor-weight-decomposition]
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && needs.v3-donor-weight-decomposition.outputs.candidate_ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PYTHONPATH: onecore-ai/src
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout canonical OneCore V3
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: onecore-ai/pyproject.toml
+      - name: Install CPU-only PyTorch and audit dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e "onecore-ai[dev,corpus-restore]"
+      - name: Download this run's fully selected donor candidate and cycle evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-donor-decomposition-${{ github.run_id }}
+          run-id: ${{ github.run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-donor-candidate
+      - name: Download the adopted corrected-spec tokenizer
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-tokenizer-32000-adopted-45336933362
+          run-id: 46135570153
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-tokenizer
+      - name: Download the pinned V3 corpus conversion evidence
+        uses: actions/download-artifact@v7
+        with:
+          name: onecore-v3-conversion-report-45325008221
+          run-id: 45325008221
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/onecore-v3-conversion-report
+      - name: Verify selected cycle, tensor candidate and immutable file digests
+        run: |
+          python - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+          sys.path.insert(0, "onecore-ai/src")
+          from onecore.v3.candidate import load_calibrated_mlp_candidate
+          from onecore.v3.config import V3Config
+          from onecore.v3.tokenizer import sha256_file
+          root = Path(os.environ["RUNNER_TEMP"])
+          folder = root / "onecore-v3-donor-candidate"
+          candidate = folder / "onecore-v3-donor-candidate.pt"
+          checksum = folder / "onecore-v3-donor-candidate.sha256"
+          cycle_path = folder / "onecore-v3-donor-cycle-report.json"
+          if not all(path.is_file() for path in (candidate, checksum, cycle_path)):
+              raise SystemExit("selected donor candidate, checksum and complete cycle report are required")
+          expected_sha = checksum.read_text(encoding="utf-8").split()[0]
+          if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or sha256_file(candidate) != expected_sha:
+              raise SystemExit("selected donor candidate SHA-256 mismatch")
+          cycle = json.loads(cycle_path.read_text(encoding="utf-8"))
+          if cycle.get("status") != "passed" or cycle.get("candidate_exported") is not True:
+              raise SystemExit("automatic donor scan/confirmation/composition/guard did not pass")
+          for key in ("confirmation", "composition", "guard"):
+              if cycle.get(key, {}).get("status") != "passed":
+                  raise SystemExit(f"automatic donor cycle stage {key} did not pass")
+          if cycle.get("probe", {}).get("reused_original_decomposition_documents") is not False:
+              raise SystemExit("automatic donor cycle reused decomposition documents")
+          tokenizer = root / "onecore-v3-tokenizer" / "onecore-tokenizer-text32000-adopted-20261128.json"
+          weights, metadata = load_calibrated_mlp_candidate(
+              candidate,
+              expected_candidate_sha256=expected_sha,
+              config=V3Config(),
+              expected_tokenizer_sha256="569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76",
+          )
+          automatic = metadata.get("evaluation", {}).get("automatic_donor_cycle")
+          if not isinstance(automatic, dict) or automatic.get("status") != "passed":
+              raise SystemExit("candidate metadata does not preserve the passed automatic donor-cycle evidence")
+          if metadata.get("approved_for_training") is not False or metadata.get("whole_model_quality_certified") is not False:
+              raise SystemExit("donor candidate incorrectly claims training approval or whole-model quality")
+          print({"candidate_sha256": expected_sha, "blocks": len(weights), "cycle_status": cycle["status"],
+                 "confirmation": cycle["confirmation"]["status"], "composition": cycle["composition"]["status"],
+                 "guard": cycle["guard"]["status"], "candidate_only": True, "canonical_checkpoint_modified": False})
+          PY
+      - name: Audit selected donor candidate and save a real step-zero checkpoint
+        run: |
+          python -m onecore.v3.checkpoint_audit \
+            --repo "${{ github.repository }}" \
+            --corpus-artifact-id 14892594659 \
+            --tokenizer "${{ runner.temp }}/onecore-v3-tokenizer/onecore-tokenizer-text32000-adopted-20261128.json" \
+            --tokenizer-sha256 569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76 \
+            --conversion-report "${{ runner.temp }}/onecore-v3-conversion-report/onecore-v3-conversion-report.json" \
+            --conversion-report-sha256 5976ad7f5e3149a31bd1da67308bf228cf0afb31ba970e00481dda04b1f73941 \
+            --candidate-weights "${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.pt" \
+            --candidate-weights-sha256 "$(cut -d' ' -f1 "${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.sha256")" \
+            --retain-checkpoint \
+            --output "${{ runner.temp }}/onecore-v3-donor-candidate-audit.json" \
+            --work-directory "${{ runner.temp }}/onecore-v3-donor-candidate-audit-work"
+          cat "${{ runner.temp }}/onecore-v3-donor-candidate-audit.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload selected donor checkpoint, candidate and evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onecore-v3-donor-initialization-checkpoint-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-candidate.pt
+            ${{ runner.temp }}/onecore-v3-donor-candidate-audit-work/checkpoint/checkpoint-audit-step-000000.pt
+            ${{ runner.temp }}/onecore-v3-donor-candidate-audit.json
+            ${{ runner.temp }}/onecore-v3-donor-candidate/onecore-v3-donor-cycle-report.json
+          if-no-files-found: error
           retention-days: 90
