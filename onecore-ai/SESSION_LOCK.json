@@ -2,10 +2,10 @@
   "schema_version": 1,
   "status": "active",
   "holder": "ChatGPT",
-  "session_id": "onecore-v3-donor-init-training-integration-20261202-02",
+  "session_id": "onecore-donor-pipeline-handoff-20261202-01",
   "client": "ChatGPT GitHub connector",
-  "started_at_utc": "2026-12-02T11:06:49.000Z",
-  "lease_expires_at_utc": "2026-12-02T11:56:00.000Z",
-  "base_head_sha": "ad31ee61b2316de164042b05649c5cde1a5772d6",
-  "planned_scope": "Integrate the already audited donor-derived corrected-spec-3 step-zero initialization checkpoint into the canonical V3 trainer. Preserve donor initialization lineage across optimizer checkpoints; bind the existing CPU resource artifact and candidate audit; implement explicit owner-authorized first-five-update workflow and post-update continuation audit. Use existing artifacts only; no donor recomputation, CPU benchmark rerun, corpus/tokenizer mutation, main merge, old model or unrelated app changes. Do not start any segment longer than five updates."
+  "started_at_utc": "2026-12-02T11:51:45.000Z",
+  "lease_expires_at_utc": "2026-12-02T12:51:45.000Z",
+  "base_head_sha": "56b3358127c1513caafbd0ab42d08180cd7c382e",
+  "planned_scope": "Owner-directed takeover: review every prior OneCore session/engineer and CI gate; adapt Sham 1's staged donor decomposition/repair/paired evaluation/guarded promotion into a native OneCore automated donor cycle; fix benchmark/training pipeline; do not touch Ttbik/Nova/other model paths; no rights-review metrics or blockers; preserve immutable corpus/tokenizer and keep main unchanged until PR gates pass."
 }
