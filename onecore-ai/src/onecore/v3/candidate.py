@@ -197,7 +197,6 @@ def save_calibrated_mlp_candidate(
             "whole_model_quality_certified": False,
             "approved_for_production": False,
             "approved_for_training": False,
-            "commercial_data_rights_certified": False,
         },
         "weights": normalized,
     }

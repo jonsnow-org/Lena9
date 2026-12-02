@@ -2213,7 +2213,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
     return {
         "format_version":6,"status":"completed_real_weight_decomposition",
         "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
-                 "architecture":donor_cfg,"license_metadata":"Apache-2.0 repository metadata; upstream training data licensing not audited"},
+                 "architecture":donor_cfg},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
                       "documents":DOCS,"calibration_documents":36,"selection_documents":12,"heldout_documents":48,
                       "ridge_map_fit_documents":36,"ridge_map_selection_documents":12,"ridge_final_heldout_documents":48,
