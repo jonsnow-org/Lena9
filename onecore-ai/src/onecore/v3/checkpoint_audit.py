@@ -66,6 +66,26 @@ def _numpy_rng_equal(left: tuple[Any, ...], right: tuple[Any, ...]) -> bool:
     )
 
 
+def _load_training_request_seed(path: str | Path | None = None) -> tuple[int, str]:
+    """Read the exact seed used by the canonical V3 trainer and fingerprint its request."""
+    request_path = (
+        Path(path).resolve()
+        if path is not None
+        else Path(__file__).resolve().parents[3] / "v3-training-request.json"
+    )
+    try:
+        raw = request_path.read_bytes()
+        request = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read canonical V3 training request: {exc}") from exc
+    if not isinstance(request, dict):
+        raise ValueError("canonical V3 training request must be a JSON object")
+    seed = request.get("seed")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("canonical V3 training request seed must be a non-negative integer")
+    return seed, _sha256_bytes(raw)
+
+
 def audit_checkpoint_round_trip(
     *,
     config: V3Config,
@@ -77,6 +97,8 @@ def audit_checkpoint_round_trip(
     initial_mlp_weights: Mapping[int, tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
     initialization_lineage: Mapping[str, Any] | None = None,
     retain_checkpoint: bool = False,
+    seed: int = 20261124,
+    training_request_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Save/restore one bound V3 checkpoint at step zero; never call optimizer.step."""
     if not isinstance(config, V3Config):
@@ -86,6 +108,12 @@ def audit_checkpoint_round_trip(
     manifest_sha256 = _require_sha256(manifest_sha256, "manifest_sha256")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id must be non-empty")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError("initialization seed must be a non-negative integer")
+    if training_request_sha256 is not None:
+        training_request_sha256 = _require_sha256(
+            training_request_sha256, "training_request_sha256"
+        )
 
     tokenizer_sha256 = _sha256_bytes(tokenizer_json)
     output = Path(output_directory).resolve()
@@ -99,6 +127,13 @@ def audit_checkpoint_round_trip(
         torch.set_num_interop_threads(1)
     except RuntimeError:
         pass
+
+    # Match the canonical trainer's _set_seed() before constructing any
+    # parameters. The real loader uses per-family random.Random instances, so
+    # its construction does not consume these process-global RNG streams.
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
 
     model: OneCoreV3 = config.build_model().cpu()
     initialization_evidence = None
@@ -133,6 +168,8 @@ def audit_checkpoint_round_trip(
             "run_id": run_id,
             "session": 1,
             "parent_checkpoint_sha256": None,
+            "initialization_seed": seed,
+            "training_request_sha256": training_request_sha256,
             "initialization": dict(initialization_lineage or {}),
         },
     )
@@ -200,6 +237,8 @@ def audit_checkpoint_round_trip(
         "checkpoint_sha256": checkpoint_sha256,
         "checkpoint_bytes": checkpoint_bytes,
         "global_step": restored_step,
+        "initialization_seed": seed,
+        "training_request_sha256": training_request_sha256,
         "optimizer_updates": 0,
         "optimizer_state_entries": len(restored_optimizer.state),
         "scheduler_type": type(restored_scheduler).__name__,
@@ -237,6 +276,7 @@ def audit_real_artifacts(
     expected_candidate_weights_sha256: str | None = None,
     retain_checkpoint: bool = False,
 ) -> dict[str, Any]:
+    training_seed, training_request_sha256 = _load_training_request_seed()
     token_path = Path(tokenizer_path).resolve()
     report_path = Path(conversion_report_path).resolve()
     if not token_path.is_file() or not Path(str(token_path) + ".evidence.json").is_file():
@@ -336,6 +376,8 @@ def audit_real_artifacts(
                 } if candidate_weights is not None else None
             ),
             retain_checkpoint=retain_checkpoint,
+            seed=training_seed,
+            training_request_sha256=training_request_sha256,
         )
         if candidate_weights is not None:
             result["initialization_kind"] = "donor_derived_calibrated_mlp"
@@ -354,6 +396,8 @@ def audit_real_artifacts(
             "corpus_artifact_id": corpus_artifact_id,
             "tokenizer_artifact_sha256": expected_tokenizer_sha256,
             "conversion_report_sha256": expected_conversion_report_sha256,
+            "training_request_sha256": training_request_sha256,
+            "initialization_seed": training_seed,
             "manifest_files": loader.fingerprint["manifest_files"],
             "accepted_external_records": gate.get("accepted_external_records"),
             "validated_media_asset_hashes": len(asset_hashes),

@@ -259,3 +259,56 @@ def test_candidate_artifact_rejects_heldout_calibration_leakage(tmp_path):
                         "five_percent_nll_non_degradation_screen_passed": True,
                         "whole_model_quality_gate_passed": False},
         )
+
+
+
+def test_checkpoint_audit_seeds_model_from_the_canonical_training_request_before_build(tmp_path, monkeypatch):
+    import torch
+
+    config = _config()
+    observed_seeds = []
+    original_build = config.build_model
+
+    def observed_build():
+        observed_seeds.append(torch.initial_seed())
+        return original_build()
+
+    monkeypatch.setattr(config, "build_model", observed_build)
+    manifest_sha = "f" * 64
+    seed = 20261124
+    request_sha = "a" * 64
+    result = audit_checkpoint_round_trip(
+        config=config,
+        tokenizer_json=_tokenizer_json(config.text_vocab_size),
+        manifest_sha256=manifest_sha,
+        data_state=_data_state(manifest_sha),
+        output_directory=tmp_path,
+        run_id="seeded-candidate-audit-test",
+        seed=seed,
+        training_request_sha256=request_sha,
+    )
+
+    # First build is the model being audited; the second is a fresh restore
+    # target after the audit deliberately perturbs all RNG streams.
+    assert observed_seeds[0] == seed
+    assert observed_seeds[1] == 9981
+    assert result["initialization_seed"] == seed
+    assert result["training_request_sha256"] == request_sha
+    assert result["global_step"] == 0
+    assert result["optimizer_updates"] == 0
+
+
+def test_training_request_seed_loader_validates_and_fingerprints_request(tmp_path):
+    import hashlib
+    import json
+    from onecore.v3.checkpoint_audit import _load_training_request_seed
+
+    request = tmp_path / "v3-training-request.json"
+    request.write_text(json.dumps({"seed": 20261124}), encoding="utf-8")
+    seed, digest = _load_training_request_seed(request)
+    assert seed == 20261124
+    assert digest == hashlib.sha256(request.read_bytes()).hexdigest()
+
+    request.write_text(json.dumps({"seed": True}), encoding="utf-8")
+    with pytest.raises(ValueError, match="seed"):
+        _load_training_request_seed(request)
