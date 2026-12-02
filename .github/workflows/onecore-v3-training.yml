@@ -453,6 +453,42 @@ jobs:
             --expected-candidate-weights-sha256 "${{ steps.initialization.outputs.candidate_sha256 }}" \
             --expected-training-request-sha256 "${{ steps.request.outputs.training_request_sha256 }}" \
             --owner-authorized-initial-updates 5
+      - name: Audit real non-zero-step AdamW and five-family continuation
+        env:
+          PYTHONPATH: onecore-ai/src
+        run: |
+          python - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          state = Path("onecore-ai/run-state/v3")
+          result = json.loads((state / "train_result.json").read_text(encoding="utf-8"))
+          if result.get("status") != "completed_segment" or result.get("global_step") != 5:
+              raise SystemExit("the bounded initialization segment did not complete exactly five updates")
+          values = {
+              "checkpoint": result.get("checkpoint", {}).get("sha256"),
+              "initialization": result.get("initialization_checkpoint_sha256"),
+              "candidate": result.get("candidate_weights_sha256"),
+              "request": result.get("training_request_sha256"),
+              "tokenizer": result.get("tokenizer_sha256"),
+          }
+          for name, value in values.items():
+              if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                  raise SystemExit(f"training result has no valid {name} SHA-256")
+          command = [
+              sys.executable, "-m", "onecore.v3.continuation_audit",
+              "--checkpoint", str(state / "checkpoint.pt"),
+              "--checkpoint-sha256", values["checkpoint"],
+              "--initialization-checkpoint-sha256", values["initialization"],
+              "--candidate-weights-sha256", values["candidate"],
+              "--training-request-sha256", values["request"],
+              "--tokenizer-sha256", values["tokenizer"],
+              "--tokenizer", str(state / "tokenizer.json"),
+              "--train-result", str(state / "train_result.json"),
+              "--output", str(state / "continuation-audit.json"),
+          ]
+          subprocess.run(command, check=True)
+          print((state / "continuation-audit.json").read_text(encoding="utf-8"))
+          PY
       - name: Upload the real V3 checkpoint and training evidence
         if: always() && hashFiles('onecore-ai/run-state/v3/checkpoint.pt') != ''
         uses: actions/upload-artifact@v4
@@ -466,6 +502,7 @@ jobs:
             onecore-ai/run-state/v3/resource-evidence-artifact.json
             onecore-ai/run-state/v3/initialization-artifact.json
             onecore-ai/run-state/v3/initialization-audit-report.json
+            onecore-ai/run-state/v3/continuation-audit.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish training result summary

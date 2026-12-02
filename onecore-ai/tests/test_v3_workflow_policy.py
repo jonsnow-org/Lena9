@@ -37,7 +37,10 @@ def test_the_only_training_workflow_is_fail_closed_and_includes_native_tldm():
     request = json.loads((PROJECT / "v3-training-request.json").read_text(encoding="utf-8"))
     assert "on:\n  workflow_dispatch:" in workflow
     assert "\n  push:" not in workflow
-    assert "&& false" in workflow
+    assert "authorize_first_five_updates:" in workflow
+    assert "default: false" in workflow
+    assert "inputs.authorize_first_five_updates == true" in workflow
+    assert "inputs.resource_benchmark_run_id != ''" in workflow
     assert "--tldm-diffusion-weight" in workflow
     assert request["tldm_diffusion_weight"] == 0.15
     assert request["steps"] == 5 and request["checkpoint_every"] == 1
@@ -50,7 +53,6 @@ def test_the_only_training_workflow_is_fail_closed_and_includes_native_tldm():
     assert request["tokenizer_sha256"] == "569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76"
     assert request["tokenizer_vocab_size"] == 32000 and request["tokenizer_external_train_text_records"] == 591525
     assert request["tokenizer_validation_or_test_rows_used"] == 0 and request["v2_tokenizer_imported"] is False
-    assert "&& false" in workflow
 
 
 
@@ -69,7 +71,6 @@ def test_training_workflow_uses_only_the_pinned_corrected_tokenizer_artifact():
     assert "actions/runs/" in workflow and "tokenizer_artifact_digest" in workflow
     assert "verify_v3_tokenizer(" in workflow
     assert "adopt_v3_tokenizer" in workflow and "onecore-v3-tokenizer-run605-vocab32000.json" in workflow
-    assert "&& false" in workflow
 
 def test_tokenizer_workflow_is_pinned_idempotent_and_does_not_train():
     request = json.loads((PROJECT / "v3-tokenizer-request.json").read_text(encoding="utf-8"))

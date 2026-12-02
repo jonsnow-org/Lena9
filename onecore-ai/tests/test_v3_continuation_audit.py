@@ -63,14 +63,14 @@ def _save_five_step_training_checkpoint(tmp_path, *, populate_adamw=True):
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=3e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1
     )
-    scheduler = build_v3_scheduler(optimizer, warmup_steps=2, total_steps=20)
+    scheduler = build_v3_scheduler(optimizer, warmup_steps=200, total_steps=20000)
     for _ in range(5):
         if populate_adamw:
             loss = sum(parameter.float().square().mean() for parameter in model.parameters())
             loss.backward()
             optimizer.step()
             optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+            scheduler.step()
     donor = {
         "repo_id": "Qwen/Qwen3-0.6B-Base",
         "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
@@ -121,8 +121,8 @@ def _save_five_step_training_checkpoint(tmp_path, *, populate_adamw=True):
         "tokenizer_sha256": hashlib.sha256(tokenizer_json).hexdigest(),
         "manifest_sha256": manifest_sha,
         "train_manifest_sha256": "e" * 64,
-        "total_steps": 20,
-        "warmup_steps": 2,
+        "total_steps": 20000,
+        "warmup_steps": 200,
         "learning_rate_base": 3e-4,
         "weight_decay": 0.1,
         "seed": 20261124,

@@ -1997,21 +1997,26 @@ def _process_tree_memory_accounting(
         if isinstance(item.get("process_tree_peak_rss_bytes_observed"), int)
     ]
     max_worker_peak_rss = max(worker_peak_values, default=0)
+    max_worker_tree_peak_rss = max(observed_tree_peaks, default=0)
+    observed_peak = max([parent_peak_rss_bytes, *observed_tree_peaks])
+    # The sampled worker tree includes all visible descendants. Adding the
+    # independent parent high-water mark deliberately double-counts parent RSS
+    # but prevents undercounting short-lived/grandchild worker memory.
+    conservative_bound = parent_peak_rss_bytes + max_worker_tree_peak_rss
+    if conservative_bound < observed_peak:
+        raise RuntimeError("conservative process-tree RSS bound is below the sampled observed peak")
     return {
         "parent_process_peak_rss_bytes": parent_peak_rss_bytes,
         "max_worker_process_peak_rss_bytes": max_worker_peak_rss,
-        "observed_process_tree_peak_rss_bytes": max(
-            [parent_peak_rss_bytes, *observed_tree_peaks]
-        ),
-        "conservative_process_tree_rss_upper_bound_bytes": (
-            parent_peak_rss_bytes + max_worker_peak_rss
-        ),
+        "max_worker_process_tree_peak_rss_bytes_observed": max_worker_tree_peak_rss,
+        "observed_process_tree_peak_rss_bytes": observed_peak,
+        "conservative_process_tree_rss_upper_bound_bytes": conservative_bound,
         "sampling_interval_seconds": RSS_SAMPLE_INTERVAL_SECONDS,
         "method": (
-            "Linux per-process ru_maxrss plus sampled /proc parent+worker RSS, "
-            "including per-family, five-family loader and joint workers; the conservative "
-            "upper bound sums separate per-process maxima and may exceed the true "
-            "simultaneous process-tree peak"
+            "Linux per-process ru_maxrss plus sampled /proc parent+worker process trees, "
+            "including every visible descendant for per-family, loader and joint workers; "
+            "the upper bound adds the parent high-water mark to the largest sampled "
+            "worker-tree peak, deliberately double-counting parent RSS conservatively"
         ),
     }
 

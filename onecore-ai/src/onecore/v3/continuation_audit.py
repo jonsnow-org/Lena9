@@ -96,7 +96,7 @@ def audit_first_five_update_checkpoint(
     if training.get("checkpoint", {}).get("sha256") != expected_checkpoint_sha256:
         raise ValueError("V3 train_result checkpoint SHA-256 does not match the selected checkpoint")
     if type(training.get("optimizer_state_entries")) is not int or training["optimizer_state_entries"] < 1:
-        raise ValueError("V3 training result reports no populated optimizer state")
+        raise ValueError("V3 training result reports no populated AdamW optimizer state")
     seed = training.get("seed")
     if isinstance(seed, bool) or not isinstance(seed, int) or seed != 20261124:
         raise ValueError("V3 first-segment seed does not match the canonical training request")

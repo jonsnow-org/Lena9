@@ -154,8 +154,10 @@ def test_process_tree_memory_accounting_includes_loader_worker_peak():
     )
 
     assert result["max_worker_process_peak_rss_bytes"] == 320
+    assert result["max_worker_process_tree_peak_rss_bytes_observed"] == 370
     assert result["observed_process_tree_peak_rss_bytes"] == 370
-    assert result["conservative_process_tree_rss_upper_bound_bytes"] == 470
+    assert result["conservative_process_tree_rss_upper_bound_bytes"] == 520
+    assert result["conservative_process_tree_rss_upper_bound_bytes"] >= result["observed_process_tree_peak_rss_bytes"]
     assert result["sampling_interval_seconds"] == benchmark.RSS_SAMPLE_INTERVAL_SECONDS == 0.25
     assert "loader" in result["method"]
 
