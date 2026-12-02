@@ -1,11 +1,32 @@
 {
   "schema_version": 1,
-  "status": "active",
-  "holder": "ChatGPT",
-  "session_id": "onecore-v3-weight-reconstruction-extension-20261202-01",
-  "client": "ChatGPT GitHub connector",
+  "status": "released",
+  "holder": null,
+  "session_id": null,
+  "client": null,
   "started_at_utc": "2026-12-02T10:09:00.000Z",
-  "lease_expires_at_utc": "2026-12-02T10:59:00.000Z",
-  "base_head_sha": "f7ef0c6290a44abd9d4d1eac7382680c9a94b0b1",
-  "planned_scope": "Review and extend the authorized V3-only donor SwiGLU decomposition/repair and non-training merge validation. Permit only isolated candidate/in-memory research and tests/docs inside onecore-ai/. Do not modify canonical V3 weights/checkpoints, tokenizer, corpus, training request or training workflow; do not start optimizer/training or CPU benchmark; do not change main, V2, or paths outside onecore-ai/."
+  "lease_expires_at_utc": null,
+  "released_at_utc": "2026-12-02T10:34:00.000Z",
+  "released_from_head_sha": "8fbedce8516e037a5c543502ea6ac570488a4463",
+  "verified_code_head": "8fbedce8516e037a5c543502ea6ac570488a4463",
+  "planned_scope": "V3 donor SwiGLU reconstruction repair and non-training candidate checkpoint validation, strictly within onecore-ai/.",
+  "result": "Seed-aligned V3 donor-derived step-zero initialization checkpoint audited and retained as a research-only artifact. No canonical promotion, optimizer update, training, CPU benchmark, or commercial rights approval.",
+  "verification": {
+    "push_verify_run_id": 46861131511,
+    "push_verify_job_id": 143390406453,
+    "pull_request_verify_run_id": 46861143761,
+    "pull_request_verify_job_id": 143390447340,
+    "source_package_run_id": 46861131486,
+    "candidate_checkpoint_audit_job_id": 143391145896,
+    "tests": "398 passed on Push Verify #1151 and PR Verify #1152",
+    "candidate_checkpoint_artifact_id": 15591929962,
+    "candidate_checkpoint_artifact_sha256": "6d500adeaba5aa5e0f161a307995b5915f1d85c809f249a19fc6ddc902cb25ba"
+  },
+  "remaining_gates": [
+    "human review of donor/upstream training data and corpus data rights",
+    "reconcile StackV2 historical source snapshot against actual corpus provenance",
+    "whole-model held-out evaluation using an appropriate completed trained checkpoint",
+    "explicit owner authorization before any optimizer update",
+    "non-zero-step AdamW/cursor/RNG checkpoint continuation audit after any authorized first update"
+  ]
 }
