@@ -38,6 +38,7 @@ def audit_first_five_update_checkpoint(
     expected_candidate_weights_sha256: str,
     expected_training_request_sha256: str,
     expected_tokenizer_sha256: str,
+    tokenizer_path: str | Path,
     training_result_path: str | Path,
     output_path: str | Path,
     config: V3Config | None = None,
@@ -110,10 +111,10 @@ def audit_first_five_update_checkpoint(
     train_manifest_sha256 = _require_sha256(
         training.get("train_manifest_sha256"), "training train_manifest_sha256"
     )
-    tokenizer_path = training.get("tokenizer_path")
-    if not isinstance(tokenizer_path, str) or not Path(tokenizer_path).is_file():
-        raise ValueError("training result must identify the verified adopted tokenizer file")
-    tokenizer_digest = sha256_file(tokenizer_path)
+    tokenizer_file = Path(tokenizer_path).resolve()
+    if not tokenizer_file.is_file():
+        raise FileNotFoundError(f"adopted tokenizer file not found: {tokenizer_file}")
+    tokenizer_digest = sha256_file(tokenizer_file)
     if tokenizer_digest != expected_tokenizer_sha256:
         raise ValueError("adopted tokenizer bytes do not match the pinned V3 tokenizer")
     if training.get("train_manifest_sha256") != train_manifest_sha256:
@@ -274,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate-weights-sha256", required=True)
     parser.add_argument("--training-request-sha256", required=True)
     parser.add_argument("--tokenizer-sha256", required=True)
+    parser.add_argument("--tokenizer", required=True)
     parser.add_argument("--train-result", required=True)
     parser.add_argument("--output", required=True)
     args = parser.parse_args(argv)
@@ -284,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
         expected_candidate_weights_sha256=args.candidate_weights_sha256,
         expected_training_request_sha256=args.training_request_sha256,
         expected_tokenizer_sha256=args.tokenizer_sha256,
+        tokenizer_path=args.tokenizer,
         training_result_path=args.train_result,
         output_path=args.output,
     )
