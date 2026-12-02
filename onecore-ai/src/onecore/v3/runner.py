@@ -717,13 +717,7 @@ def run_v3_training(
                     "tokenizer_sha256": loader.tokenizer_sha256,
                     "manifest_sha256": loader.manifest_sha256,
                     "train_manifest_sha256": loader.train_manifest_sha256,
-                    "lineage": {
-                        "run_id": run_id,
-                        "session": session,
-                        "parent_checkpoint_sha256": (
-                            checkpoint_info["lineage"]["parent_checkpoint_sha256"]
-                        ),
-                    },
+                    "lineage": checkpoint_info["lineage"],
                     "data_state": loader.state_dict(),
                     "last_metrics": metrics,
                     "seed": seed,
