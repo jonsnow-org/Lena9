@@ -11,10 +11,15 @@ on:
         default: ""
         type: string
       checkpoint_audit_run_id:
-        description: "Successful tagged OneCore CI run containing the real-artifact corrected-spec-3 step-zero checkpoint audit"
+        description: "The already successful donor-derived V3 step-zero initialization audit run"
         required: false
-        default: ""
+        default: "46861131511"
         type: string
+      authorize_first_five_updates:
+        description: "Owner authorization to run exactly the first five V3 joint optimizer updates from the audited donor initialization"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -56,7 +61,7 @@ jobs:
   train:
     name: Train OneCore V3 from the pinned external corpus
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && false  # Keep blocked until both measured gates and owner approval are explicit.
+    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id == '46861131511' && inputs.authorize_first_five_updates == true
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -79,9 +84,12 @@ jobs:
         id: request
         run: |
           python - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import Path
-          request = json.loads(Path("onecore-ai/v3-training-request.json").read_text(encoding="utf-8"))
+          request_path = Path("onecore-ai/v3-training-request.json")
+          request_bytes = request_path.read_bytes()
+          request_sha256 = hashlib.sha256(request_bytes).hexdigest()
+          request = json.loads(request_bytes)
           expected = {
               "corpus_run_id": 45325008221,
               "corpus_artifact_id": 14892594659,
@@ -111,8 +119,8 @@ jobs:
           steps = request.get("steps")
           total = request.get("total_steps")
           warmup = request.get("warmup_steps")
-          if not isinstance(steps, int) or isinstance(steps, bool) or not 1 <= steps <= 250:
-              raise SystemExit("steps must be an integer from 1 to 250 per bounded CPU session")
+          if steps != 5 or isinstance(steps, bool):
+              raise SystemExit("donor initialization is authorized only for the first five joint optimizer updates")
           if total != 20000 or warmup != 200:
               raise SystemExit("the first V3 schedule is pinned to total_steps=20000 and warmup_steps=200")
           if request.get("learning_rate") != 0.0003 or request.get("weight_decay") != 0.1:
@@ -122,7 +130,9 @@ jobs:
           if request.get("max_grad_norm") != 1.0 or request.get("checkpoint_every") != 1:
               raise SystemExit("the first real V3 run must checkpoint every update with grad clip 1.0")
           if request.get("resume_artifact_run_id") is not None:
-              raise SystemExit("initial OneCore training must start from random initialization, not a foreign checkpoint")
+              raise SystemExit("resume_artifact_run_id must remain null; donor initialization is supplied by the separately verified step-zero checkpoint")
+          if request_sha256 != "9426fbb26a631288ed46f23c3a2c0b42e986519b64b9f3005c80307219a9a7f9":
+              raise SystemExit("the canonical V3 training request hash changed")
           if request.get("tokenizer_vocab_size") != 32000 or request.get("tokenizer_validation_or_test_rows_used") != 0:
               raise SystemExit("corrected OneCore training requires exactly 32000 TRAIN-only text tokens")
           if request.get("tokenizer_external_train_text_records") != 591525 or request.get("v2_tokenizer_imported") is not False:
@@ -131,6 +141,7 @@ jobs:
               raise SystemExit("tokenizer artifact metadata or fit revision changed")
           outputs = {
               "steps": steps, "total_steps": total, "warmup_steps": warmup,
+              "training_request_sha256": request_sha256,
               "learning_rate": request["learning_rate"], "weight_decay": request["weight_decay"],
               "max_grad_norm": request["max_grad_norm"], "checkpoint_every": request["checkpoint_every"],
               "tldm_diffusion_weight": request["tldm_diffusion_weight"],
@@ -202,57 +213,77 @@ jobs:
               "benchmark_head_sha": metadata.get("head_sha"),
           })
           PY
-      - name: Verify selected real-artifact step-zero checkpoint audit run and artifact
-        id: checkpoint-audit-evidence
+      - name: Verify the existing donor-derived V3 initialization audit run and artifact
+        id: initialization-evidence
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           CHECKPOINT_AUDIT_RUN_ID: ${{ inputs.checkpoint_audit_run_id }}
           PYTHONPATH: onecore-ai/src
         run: |
-          python -m onecore.v3.checkpoint_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-checkpoint-audit-artifact.json"
-      - name: Download the verified corrected-spec-3 checkpoint audit artifact
+          python -m onecore.v3.initialization_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"
+      - name: Download the exact audited donor-derived V3 initialization artifact
         uses: actions/download-artifact@v7
         with:
-          name: ${{ steps.checkpoint-audit-evidence.outputs.artifact_name }}
+          name: ${{ steps.initialization-evidence.outputs.artifact_name }}
           run-id: ${{ inputs.checkpoint_audit_run_id }}
           repository: ${{ github.repository }}
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/onecore-v3-checkpoint-audit
-      - name: Verify step-zero checkpoint audit report and provenance
+          path: ${{ runner.temp }}/onecore-v3-initialization
+      - name: Verify candidate tensor, step-zero checkpoint and corpus lineage
+        id: initialization
         env:
           PYTHONPATH: onecore-ai/src
         run: |
           python - <<'PY'
-          import json, os, shutil
+          import hashlib, json, os, shutil
           from pathlib import Path
-          from onecore.v3.checkpoint_evidence import verify_checkpoint_audit_report, verify_training_gate_alignment
+          from onecore.v3.initialization_evidence import verify_candidate_initialization_report
+          from onecore.v3.checkpoint_evidence import verify_training_gate_alignment
           root = Path(os.environ["RUNNER_TEMP"])
-          metadata_path = root / "onecore-v3-checkpoint-audit-artifact.json"
-          reports = list((root / "onecore-v3-checkpoint-audit").rglob("onecore-v3-checkpoint-audit.json"))
-          if not metadata_path.is_file() or len(reports) != 1:
-              raise SystemExit(f"expected one verified checkpoint audit report and metadata, found {reports}")
-          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-          report = json.loads(reports[0].read_text(encoding="utf-8"))
+          metadata_path = root / "onecore-v3-initialization-artifact.json"
+          audit_reports = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate-audit.json"))
+          checkpoints = list((root / "onecore-v3-initialization").rglob("checkpoint-audit-step-000000.pt"))
+          candidates = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate.pt"))
           resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
-          if len(resource_reports) != 1:
-              raise SystemExit(f"expected one resource benchmark report for cross-binding, found {resource_reports}")
+          if not metadata_path.is_file() or len(audit_reports) != 1 or len(checkpoints) != 1 or len(candidates) != 1 or len(resource_reports) != 1:
+              raise SystemExit(f"expected exact initialization artifact/report/checkpoint/candidate/resource report; got {audit_reports}, {checkpoints}, {candidates}, {resource_reports}")
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          report_path, checkpoint_path, candidate_path = audit_reports[0], checkpoints[0], candidates[0]
+          report = json.loads(report_path.read_text(encoding="utf-8"))
+          verify_candidate_initialization_report(report, metadata)
           resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
-          verify_checkpoint_audit_report(report, metadata)
           verify_training_gate_alignment(resource_report, report)
+          digests = {
+              "checkpoint": hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(),
+              "candidate": hashlib.sha256(candidate_path.read_bytes()).hexdigest(),
+              "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+          }
+          expected = {
+              "checkpoint": metadata["checkpoint_sha256"],
+              "candidate": metadata["candidate_weights_sha256"],
+              "report": metadata["checkpoint_report_sha256"],
+          }
+          if digests != expected:
+              raise SystemExit(f"candidate initialization files failed SHA-256 verification: {digests}")
+          if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
+              raise SystemExit("donor initialization must be a retained, empty-optimizer step-zero checkpoint")
           state_dir = Path("onecore-ai/run-state/v3")
           state_dir.mkdir(parents=True, exist_ok=True)
-          shutil.copy2(metadata_path, state_dir / "checkpoint-audit-artifact.json")
-          shutil.copy2(reports[0], state_dir / "checkpoint-audit-report.json")
+          shutil.copy2(metadata_path, state_dir / "initialization-artifact.json")
+          shutil.copy2(report_path, state_dir / "initialization-audit-report.json")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"checkpoint_path={checkpoint_path.resolve()}\n")
+              output.write(f"checkpoint_sha256={digests['checkpoint']}\n")
+              output.write(f"candidate_sha256={digests['candidate']}\n")
           print({
-              "checkpoint_audit_run_id": metadata["run_id"],
-              "checkpoint_audit_artifact_id": metadata["artifact_id"],
-              "checkpoint_sha256": report["checkpoint_sha256"],
-              "config_sha256": report["config_sha256"],
-              "manifest_sha256": report["manifest_sha256"],
+              "initialization_run_id": metadata["run_id"],
+              "artifact_id": metadata["artifact_id"],
+              "checkpoint_sha256": digests["checkpoint"],
+              "candidate_weights_sha256": digests["candidate"],
+              "request_sha256": report["training_request_sha256"],
               "global_step": report["global_step"],
-              "optimizer_updates": report["optimizer_updates"],
-              "scheduler_type": report["scheduler_type"],
+              "optimizer_state_entries": report["optimizer_state_entries"],
           })
           PY
       - name: Verify the immutable corrected-spec tokenizer run and artifact
@@ -416,7 +447,12 @@ jobs:
             --resource-evidence "${{ steps.resource-report.outputs.path }}" \
             --seed "${{ steps.request.outputs.seed }}" \
             --threads "${{ steps.request.outputs.threads }}" \
-            --tldm-diffusion-weight "${{ steps.request.outputs.tldm_diffusion_weight }}"
+            --tldm-diffusion-weight "${{ steps.request.outputs.tldm_diffusion_weight }}" \
+            --initialization-checkpoint "${{ steps.initialization.outputs.checkpoint_path }}" \
+            --expected-initialization-checkpoint-sha256 "${{ steps.initialization.outputs.checkpoint_sha256 }}" \
+            --expected-candidate-weights-sha256 "${{ steps.initialization.outputs.candidate_sha256 }}" \
+            --expected-training-request-sha256 "${{ steps.request.outputs.training_request_sha256 }}" \
+            --owner-authorized-initial-updates 5
       - name: Upload the real V3 checkpoint and training evidence
         if: always() && hashFiles('onecore-ai/run-state/v3/checkpoint.pt') != ''
         uses: actions/upload-artifact@v4
@@ -428,8 +464,8 @@ jobs:
             onecore-ai/run-state/v3/tokenizer.evidence.json
             onecore-ai/run-state/v3/train_result.json
             onecore-ai/run-state/v3/resource-evidence-artifact.json
-            onecore-ai/run-state/v3/checkpoint-audit-artifact.json
-            onecore-ai/run-state/v3/checkpoint-audit-report.json
+            onecore-ai/run-state/v3/initialization-artifact.json
+            onecore-ai/run-state/v3/initialization-audit-report.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish training result summary
