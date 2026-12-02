@@ -163,6 +163,8 @@ def _restore_candidate_initialization_checkpoint(
         "initialization_checkpoint_sha256": expected_checkpoint_sha256,
         "candidate_weights_sha256": expected_candidate_weights_sha256,
         "owner_authorized_initial_updates": 5,
+        "source_session": int(lineage["session"]),
+        "data_state": payload["data_state"],
     }
 
 
@@ -520,7 +522,7 @@ def run_v3_training(
     else:
         if resume_checkpoint is not None or expected_parent_checkpoint_sha256 is not None:
             raise ValueError("a step-zero initialization checkpoint cannot be combined with resume lineage")
-        if steps != 5 or owner_authorized_initial_updates != 5:
+        if steps != 5 or isinstance(owner_authorized_initial_updates, bool) or not isinstance(owner_authorized_initial_updates, int) or owner_authorized_initial_updates != 5:
             raise ValueError("donor initialization currently permits only the explicitly authorized first five updates")
         if any(value is None for value in (
             expected_initialization_checkpoint_sha256,
@@ -604,9 +606,8 @@ def run_v3_training(
                 manifest_sha256=loader.manifest_sha256,
                 tokenizer_sha256=loader.tokenizer_sha256,
             )
-            step_zero_payload = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-            loader.load_state_dict(step_zero_payload["data_state"])
-            session = int(step_zero_payload["lineage"]["session"]) + 1
+            loader.load_state_dict(initialization_context.pop("data_state"))
+            session = initialization_context.pop("source_session") + 1
             parent_sha = expected_initialization_checkpoint_sha256
         elif resume_checkpoint is not None:
             checkpoint_path = Path(resume_checkpoint).resolve()
