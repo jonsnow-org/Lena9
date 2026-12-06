@@ -39,7 +39,12 @@ on:
         required: false
         default: ""
         type: string
-
+      run_v3_donor_decomposition:
+        description: "Run OneCore v3 donor weight decomposition"
+         default: false
+        required: false
+        type: boolean
+        
 permissions:
   contents: read
   actions: read
@@ -187,7 +192,7 @@ jobs:
     name: Restore and validate the existing OneCore corpus snapshot
     needs: verify
     # The multi-gigabyte corpus restore is manual-only and disabled unless explicitly selected.
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'workflow_dispatch' && inputs.restore_v3_corpus == true
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && github.event_name == 'workflow_dispatch' && inputs.restore_v3_corpus == true
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -387,7 +392,7 @@ jobs:
   v3-checkpoint-artifact-audit:
     name: Audit step-zero V3 checkpoint save and restore against real artifacts
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && (inputs.audit_v3_checkpoint || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-checkpoint-audit]')))
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && (inputs.audit_v3_checkpoint || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-checkpoint-audit]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -476,7 +481,7 @@ jobs:
   v3-donor-candidate-checkpoint-audit:
     name: Save and restore donor-derived step-zero candidate from a completed donor run
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-candidate-checkpoint-audit:')
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-candidate-checkpoint-audit:')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -635,7 +640,7 @@ jobs:
   v3-heldout-evaluation:
     name: Evaluate completed V3 checkpoint on held-out external data
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && ((github.event_name == 'workflow_dispatch' && inputs.evaluate_v3_checkpoint_run_id != '') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-evaluation:')))
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && ((github.event_name == 'workflow_dispatch' && inputs.evaluate_v3_checkpoint_run_id != '') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-evaluation:')))
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
@@ -720,7 +725,7 @@ jobs:
     name: Measure V3 CPU memory and throughput from existing artifacts
     needs: verify
     # Opt in via workflow_dispatch or an explicit tagged push; never overlap corpus restore or update weights.
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && ((github.event_name == 'workflow_dispatch' && inputs.benchmark_v3_resources == true && inputs.restore_v3_corpus != true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-resource-benchmark]')))
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && ((github.event_name == 'workflow_dispatch' && inputs.benchmark_v3_resources == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-resource-benchmark]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -777,7 +782,7 @@ jobs:
     needs: verify
     outputs:
       candidate_ready: ${{ steps.cycle.outputs.passed }}
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]')
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[run-v3-donor-decomposition]')) || (github.event_name == 'workflow_dispatch' && inputs.run_v3_donor_decomposition == true))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -875,7 +880,7 @@ jobs:
   v3-donor-cycle-checkpoint-audit:
     name: Audit automatically selected donor-cycle candidate and retain step-zero checkpoint
     needs: [verify, v3-donor-weight-decomposition]
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && github.event_name == 'push' && needs.v3-donor-weight-decomposition.outputs.candidate_ready == 'true'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/research/onecore-v3-implementation') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.v3-donor-weight-decomposition.outputs.candidate_ready == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
