@@ -727,7 +727,7 @@ def test_final_heldout_inputs_cannot_change_reconstructed_down_projection_or_rid
 def test_candidate_checkpoint_audit_uses_the_donor_decomposition_artifact_name():
     from pathlib import Path
 
-    workflow = Path(".github/workflows/onecore-ci.yml").read_text(encoding="utf-8")
+    workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "onecore-ci.yml").read_text(encoding="utf-8")
     producer_name = "name: onecore-v3-donor-decomposition-${{ github.run_id }}"
     consumer_name = 'expected_name = f"onecore-v3-donor-decomposition-{run_id}"'
 
