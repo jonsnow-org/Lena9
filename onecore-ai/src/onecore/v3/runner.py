@@ -23,7 +23,9 @@ from .checkpoint import load_v3_checkpoint, save_v3_checkpoint, sha256_file
 from .config import V3Config
 from .core import OneCoreV3
 from .dataset import V3JointDataLoader
-from .training import OneCoreV3Objective, train_v3_joint_step
+from .training import OneCoreV3Objective, V3ObjectiveWeights, train_v3_joint_step
+from .resource_evidence import verify_resource_benchmark_report_binding
+from .scheduler import build_v3_scheduler, learning_rate_multiplier
 
 
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
@@ -42,11 +44,8 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
 
 
 def _learning_rate_multiplier(step: int, *, warmup_steps: int, total_steps: int) -> float:
-    if warmup_steps and step < warmup_steps:
-        return max(1, step + 1) / warmup_steps
-    progress = (step - warmup_steps) / max(1, total_steps - warmup_steps)
-    progress = min(1.0, max(0.0, progress))
-    return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+    """Compatibility alias; the canonical implementation lives in scheduler.py."""
+    return learning_rate_multiplier(step, warmup_steps=warmup_steps, total_steps=total_steps)
 
 
 def _set_seed(seed: int) -> None:
@@ -55,9 +54,151 @@ def _set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
+def _validate_zero_step_training_cursors(data_state: dict[str, Any]) -> None:
+    families = data_state.get("families")
+    cursors = data_state.get("source_cursors")
+    expected = {"text", "tool", "image", "audio", "video"}
+    if not isinstance(families, dict) or set(families) != expected:
+        raise ValueError("initialization checkpoint must contain all five family cursors")
+    if not isinstance(cursors, dict) or not cursors:
+        raise ValueError("initialization checkpoint must contain pinned source cursors")
+    if any(type(item.get("rows_consumed")) is not int or item["rows_consumed"] != 0
+           for item in families.values()):
+        raise ValueError("initialization checkpoint family cursors must all be at zero")
+    if any(type(item.get("rows_consumed")) is not int or item["rows_consumed"] != 0
+           for item in cursors.values()):
+        raise ValueError("initialization checkpoint source cursors must all be at zero")
+
+
+def _restore_candidate_initialization_checkpoint(
+    checkpoint_path: str | Path,
+    *,
+    expected_checkpoint_sha256: str,
+    expected_candidate_weights_sha256: str,
+    expected_training_request_sha256: str,
+    expected_seed: int,
+    model: OneCoreV3,
+    optimizer: torch.optim.Optimizer,
+    scheduler: Any,
+    config: V3Config,
+    manifest_sha256: str,
+    tokenizer_sha256: str,
+) -> dict[str, Any]:
+    """Load the exact audited donor-derived V3 checkpoint as an untrained initializer."""
+    if sha256_file(checkpoint_path) != expected_checkpoint_sha256:
+        raise ValueError("donor initialization checkpoint SHA-256 mismatch")
+    step, payload = load_v3_checkpoint(
+        checkpoint_path,
+        model,
+        optimizer,
+        scheduler,
+        config,
+        expected_manifest_sha256=manifest_sha256,
+        expected_parent_checkpoint_sha256=None,
+        expected_tokenizer_sha256=tokenizer_sha256,
+        map_location="cpu",
+    )
+    if step != 0:
+        raise ValueError("donor initialization checkpoint must be at global_step=0")
+    if optimizer.state:
+        raise ValueError("donor initialization checkpoint must have an empty optimizer state")
+    lineage = payload.get("lineage")
+    if not isinstance(lineage, dict):
+        raise ValueError("donor initialization checkpoint is missing lineage")
+    initialization = lineage.get("initialization")
+    if not isinstance(initialization, dict):
+        raise ValueError("checkpoint lineage does not identify donor-derived initialization")
+    if initialization.get("kind") != "donor_derived_calibrated_mlp":
+        raise ValueError("checkpoint initialization kind is not the audited donor MLP graft")
+    if initialization.get("candidate_sha256") != expected_candidate_weights_sha256:
+        raise ValueError("checkpoint candidate tensor artifact SHA-256 mismatch")
+    if initialization.get("approved_for_training") is not False:
+        raise ValueError("candidate provenance must retain its original non-promotion status")
+    if initialization.get("whole_model_quality_certified") is not False:
+        raise ValueError("candidate provenance must not claim whole-model quality certification")
+    donor = initialization.get("donor")
+    expected_donor = {
+        "repo_id": "Qwen/Qwen3-0.6B-Base",
+        "revision": "da87bfb608c14b7cf20ba1ce41287e8de496c0cd",
+        "weight_sha256": "cd2a512003e2f9f3cd3c32a9c3573f820bb28c940f73c57b1ddaa983d9223eba",
+        "selected_layers": [3, 10, 17, 24],
+        "weight_scope": "SwiGLU gate_proj/up_proj/down_proj only",
+    }
+    if donor != expected_donor:
+        raise ValueError("candidate donor lineage does not match the pinned Qwen3 source")
+    probe = initialization.get("probe")
+    if (
+        not isinstance(probe, dict)
+        or probe.get("repo_id") != "HuggingFaceFW/fineweb-2"
+        or probe.get("config") != "arb_Arab"
+        or probe.get("split") != "train"
+        or probe.get("revision") != "af9c13333eb981300149d5ca60a8e9d659b276b9"
+    ):
+        raise ValueError("candidate probe lineage does not match the pinned Arabic TRAIN source")
+    evaluation = initialization.get("evaluation")
+    if (
+        not isinstance(evaluation, dict)
+        or evaluation.get("preliminary_graft_screen_passed") is not True
+        or evaluation.get("whole_model_quality_gate_passed") is not False
+    ):
+        raise ValueError("candidate preliminary screen or quality-certification lineage is invalid")
+    tensor_hashes = initialization.get("tensor_sha256")
+    expected_blocks = {str(index) for index in range(config.unique_blocks)}
+    if not isinstance(tensor_hashes, dict) or set(tensor_hashes) != expected_blocks:
+        raise ValueError("candidate per-block tensor SHA-256 lineage is incomplete")
+    for block, values in tensor_hashes.items():
+        if not isinstance(values, dict) or set(values) != {"gate", "up", "down"}:
+            raise ValueError(f"candidate tensor lineage is incomplete for block {block}")
+        for name, digest in values.items():
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"candidate tensor SHA-256 is invalid for block {block} {name}")
+    if lineage.get("initialization_seed") != expected_seed:
+        raise ValueError("candidate checkpoint initialization seed does not match the V3 training request")
+    if lineage.get("training_request_sha256") != expected_training_request_sha256:
+        raise ValueError("candidate checkpoint training-request SHA-256 mismatch")
+    _validate_zero_step_training_cursors(payload["data_state"])
+    return {
+        "initialization": initialization,
+        "initialization_seed": lineage["initialization_seed"],
+        "training_request_sha256": lineage["training_request_sha256"],
+        "initialization_checkpoint_sha256": expected_checkpoint_sha256,
+        "candidate_weights_sha256": expected_candidate_weights_sha256,
+        "owner_authorized_initial_updates": 5,
+        "source_session": int(lineage["session"]),
+        "data_state": payload["data_state"],
+    }
+
+
+def _checkpoint_lineage_for_segment(
+    *,
+    run_id: str,
+    session: int,
+    parent_checkpoint_sha256: str | None,
+    initialization_context: dict[str, Any] | None,
+) -> dict[str, Any]:
+    lineage: dict[str, Any] = {
+        "run_id": run_id,
+        "session": session,
+        "parent_checkpoint_sha256": parent_checkpoint_sha256,
+    }
+    if initialization_context is not None:
+        for key in (
+            "initialization",
+            "initialization_seed",
+            "training_request_sha256",
+            "initialization_checkpoint_sha256",
+            "candidate_weights_sha256",
+            "owner_authorized_initial_updates",
+        ):
+            if key in initialization_context:
+                lineage[key] = initialization_context[key]
+    return lineage
+
+
 def _validate_resource_evidence(
     path: str | Path | None,
     *,
+    artifact_metadata_path: str | Path | None,
     config_fingerprint: str,
     manifest_sha256: str,
     train_manifest_sha256: str,
@@ -78,6 +219,16 @@ def _validate_resource_evidence(
         raise ValueError(f"V3 CPU resource benchmark report is unreadable: {exc}") from exc
     if not isinstance(report, dict):
         raise ValueError("V3 CPU resource benchmark report must be a JSON object")
+    if artifact_metadata_path is None:
+        raise ValueError("V3 CPU resource benchmark verified artifact metadata sidecar is required")
+    metadata_path = Path(artifact_metadata_path).resolve()
+    if not metadata_path.is_file():
+        raise FileNotFoundError(f"V3 CPU resource benchmark artifact metadata not found: {metadata_path}")
+    try:
+        artifact_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"V3 CPU resource benchmark artifact metadata is unreadable: {exc}") from exc
+    verify_resource_benchmark_report_binding(report, artifact_metadata)
     if (
         isinstance(report.get("format_version"), bool)
         or report.get("format_version") != 1
@@ -108,12 +259,71 @@ def _validate_resource_evidence(
         raise ValueError("V3 CPU resource benchmark must contain zero optimizer updates")
 
     model_report = report.get("model_report")
+    if not isinstance(model_report, dict):
+        raise ValueError("V3 CPU resource benchmark model report is missing")
+    if model_report.get("architecture_version") != "onecore-v3-corrected-spec-3":
+        raise ValueError("V3 CPU resource benchmark model report architecture version mismatch")
+    if model_report.get("config_sha256") != config_fingerprint:
+        raise ValueError("V3 CPU resource benchmark model report config fingerprint mismatch")
     if (
-        not isinstance(model_report, dict)
-        or model_report.get("config_sha256") != config_fingerprint
-        or model_report.get("trainable_parameters") != 39_906_568
+        isinstance(model_report.get("trainable_parameters"), bool)
+        or model_report.get("trainable_parameters") != 86_152_897
     ):
-        raise ValueError("V3 CPU resource benchmark model report does not match the exact V3 architecture")
+        raise ValueError("V3 CPU resource benchmark model report must contain exactly 86,152,897 trainable parameters")
+    if (
+        isinstance(model_report.get("text_vocab_size"), bool)
+        or model_report.get("text_vocab_size") != 32_000
+    ):
+        raise ValueError("V3 CPU resource benchmark model report text vocabulary must be exactly 32,000")
+    if (
+        isinstance(model_report.get("unified_vocab_size"), bool)
+        or model_report.get("unified_vocab_size") != 33_048
+    ):
+        raise ValueError("V3 CPU resource benchmark model report unified vocabulary must be exactly 33,048")
+
+    shape_distributions = report.get("shape_distributions")
+    if not isinstance(shape_distributions, dict):
+        raise ValueError("V3 CPU resource benchmark is missing media shape distributions")
+
+    def require_dimension_distribution(name: str) -> int:
+        distribution = shape_distributions.get(name)
+        if not isinstance(distribution, dict):
+            raise ValueError(f"V3 CPU resource benchmark is missing {name} dimension distribution")
+        count = distribution.get("count")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise ValueError(f"V3 CPU resource benchmark {name} dimension distribution has no positive sample count")
+        quantiles = [distribution.get(key) for key in ("min", "median", "p95", "max")]
+        numeric_quantiles: list[float] = []
+        for label, value in zip(("min", "median", "p95", "max"), quantiles):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+                or float(value) <= 0
+            ):
+                raise ValueError(
+                    f"V3 CPU resource benchmark {name} dimension distribution has invalid positive {label}"
+                )
+            numeric = float(value)
+            if not numeric.is_integer():
+                raise ValueError(
+                    f"V3 CPU resource benchmark {name} dimension distribution must contain integer pixel values"
+                )
+            numeric_quantiles.append(numeric)
+        if numeric_quantiles != sorted(numeric_quantiles):
+            raise ValueError(
+                f"V3 CPU resource benchmark {name} dimension distribution quantiles are not ordered"
+            )
+        return count
+
+    dimension_counts = {
+        name: require_dimension_distribution(name)
+        for name in ("image_width", "image_height", "video_width", "video_height")
+    }
+    if dimension_counts["image_width"] != dimension_counts["image_height"]:
+        raise ValueError("V3 CPU resource benchmark image width/height dimension counts do not match")
+    if dimension_counts["video_width"] != dimension_counts["video_height"]:
+        raise ValueError("V3 CPU resource benchmark video width/height dimension counts do not match")
 
     gate = report.get("manifest_gate")
     if not isinstance(gate, dict) or gate.get("passed") is not True:
@@ -133,11 +343,18 @@ def _validate_resource_evidence(
                 )
 
     benchmarks = report.get("benchmarks")
-    if not isinstance(benchmarks, list) or not benchmarks or any(
+    if not isinstance(benchmarks, list) or any(
         not isinstance(item, dict) or item.get("status") != "success"
         for item in benchmarks
     ):
         raise ValueError("V3 CPU resource benchmark contains a failed or missing per-family case")
+    benchmark_families = [item.get("family") for item in benchmarks]
+    if (
+        len(benchmark_families) != len(families)
+        or len(set(benchmark_families)) != len(families)
+        or set(benchmark_families) != set(families)
+    ):
+        raise ValueError("V3 CPU resource benchmark must contain exactly one successful case for each of the five families")
 
     joint = report.get("joint_training_memory")
     if not isinstance(joint, dict) or joint.get("status") != "success":
@@ -186,20 +403,60 @@ def _validate_resource_evidence(
         ):
             raise ValueError(f"V3 CPU resource benchmark is missing positive measured {label}")
 
+    # Confirm the production-loader sample itself met the quota, not only the
+    # immutable source corpus gate.
+    selection = loader.get("sample_selection")
+    selection_coverage = selection.get("coverage") if isinstance(selection, dict) else None
+    if not isinstance(selection_coverage, dict):
+        raise ValueError("V3 production loader benchmark is missing its sample-selection coverage")
+    for split, minimum in minimums.items():
+        split_counts = selection_coverage.get(split)
+        if not isinstance(split_counts, dict):
+            raise ValueError(f"V3 production loader benchmark is missing selected {split} quotas")
+        for family in families:
+            counts = split_counts.get(family)
+            if not isinstance(counts, dict):
+                raise ValueError(f"V3 production loader benchmark is missing selected {split}/{family} counts")
+            selected_rows = counts.get("selected_rows")
+            eligible_rows = counts.get("eligible_external_rows_within_caps")
+            if (
+                isinstance(selected_rows, bool)
+                or not isinstance(selected_rows, int)
+                or selected_rows != minimum
+                or isinstance(eligible_rows, bool)
+                or not isinstance(eligible_rows, int)
+                or eligible_rows < minimum
+            ):
+                raise ValueError(f"V3 production loader benchmark selected sample is below quota: {split}/{family}")
+
+    # Aggregate joint throughput cannot replace per-family modality evidence.
+    family_throughput = loader.get("family_throughput")
+    if not isinstance(family_throughput, dict) or set(family_throughput) != set(families):
+        raise ValueError("V3 production loader benchmark must report throughput for all five families")
+    for family in families:
+        rates = family_throughput.get(family)
+        if not isinstance(rates, dict):
+            raise ValueError(f"V3 production loader benchmark is missing {family} throughput")
+        require_positive(rates.get("records_per_second"), f"{family} records per second")
+        require_positive(rates.get("units_per_second"), f"{family} units per second")
+
     require_positive(joint.get("peak_rss_bytes"), "joint peak RSS")
     require_positive(joint.get("optimizer_state_bytes"), "AdamW state allocation")
     require_positive(loader.get("peak_rss_bytes"), "production loader peak RSS")
     require_positive(loader.get("joint_steps_per_second"), "production loader throughput")
-    require_positive(loader.get("measured_joint_steps"), "production loader measured steps")
+    measured_steps = loader.get("measured_joint_steps")
+    if isinstance(measured_steps, bool) or not isinstance(measured_steps, int) or measured_steps < 1:
+        raise ValueError("V3 production loader benchmark must report a positive integer number of measured steps")
 
     memory = report.get("memory_accounting")
     if not isinstance(memory, dict):
         raise ValueError("V3 CPU resource benchmark is missing process-tree memory accounting")
-    require_positive(memory.get("observed_process_tree_peak_rss_bytes"), "process-tree peak RSS")
-    require_positive(
-        memory.get("conservative_process_tree_rss_upper_bound_bytes"),
-        "conservative process-tree RSS upper bound",
-    )
+    observed_peak = memory.get("observed_process_tree_peak_rss_bytes")
+    conservative_bound = memory.get("conservative_process_tree_rss_upper_bound_bytes")
+    require_positive(observed_peak, "process-tree peak RSS")
+    require_positive(conservative_bound, "conservative process-tree RSS upper bound")
+    if conservative_bound < observed_peak:
+        raise ValueError("V3 conservative process-tree RSS upper bound is below the observed peak")
     return sha256_file(report_path)
 
 
@@ -220,8 +477,14 @@ def run_v3_training(
     resource_evidence_path: str | Path,
     seed: int = 20261124,
     threads: int = 4,
+    tldm_diffusion_weight: float = 0.15,
     resume_checkpoint: str | Path | None = None,
     expected_parent_checkpoint_sha256: str | None = None,
+    initialization_checkpoint: str | Path | None = None,
+    expected_initialization_checkpoint_sha256: str | None = None,
+    expected_candidate_weights_sha256: str | None = None,
+    expected_training_request_sha256: str | None = None,
+    owner_authorized_initial_updates: int = 0,
     trusted_asset_hashes: dict[str, str] | None = None,
     asset_provider: Any | None = None,
 ) -> dict[str, Any]:
@@ -242,10 +505,41 @@ def run_v3_training(
         raise ValueError("checkpoint_every must be a positive integer")
     if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
         raise ValueError("threads must be a positive integer")
+    if not math.isfinite(tldm_diffusion_weight) or tldm_diffusion_weight < 0:
+        raise ValueError("tldm_diffusion_weight must be finite and non-negative")
     if not isinstance(run_id, str) or not run_id.strip():
         raise ValueError("run_id must be non-empty")
+    if isinstance(owner_authorized_initial_updates, bool) or not isinstance(owner_authorized_initial_updates, int) or owner_authorized_initial_updates < 0:
+        raise ValueError("owner_authorized_initial_updates must be a non-negative integer")
     if resume_checkpoint is None and expected_parent_checkpoint_sha256 is not None:
         raise ValueError("a parent checkpoint SHA is valid only when resuming")
+    if resume_checkpoint is not None and initialization_checkpoint is not None:
+        raise ValueError("V3 training cannot resume and initialize from two different checkpoints")
+    if initialization_checkpoint is None:
+        if any(value is not None for value in (
+            expected_initialization_checkpoint_sha256,
+            expected_candidate_weights_sha256,
+            expected_training_request_sha256,
+        )) or owner_authorized_initial_updates != 0:
+            raise ValueError("donor initialization evidence was supplied without an initialization checkpoint")
+    else:
+        if resume_checkpoint is not None or expected_parent_checkpoint_sha256 is not None:
+            raise ValueError("a step-zero initialization checkpoint cannot be combined with resume lineage")
+        if steps != 5 or isinstance(owner_authorized_initial_updates, bool) or not isinstance(owner_authorized_initial_updates, int) or owner_authorized_initial_updates != 5:
+            raise ValueError("donor initialization currently permits only the explicitly authorized first five updates")
+        if any(value is None for value in (
+            expected_initialization_checkpoint_sha256,
+            expected_candidate_weights_sha256,
+            expected_training_request_sha256,
+        )):
+            raise ValueError("donor initialization requires checkpoint, candidate and training-request SHA-256 values")
+        for digest, field in (
+            (expected_initialization_checkpoint_sha256, "expected_initialization_checkpoint_sha256"),
+            (expected_candidate_weights_sha256, "expected_candidate_weights_sha256"),
+            (expected_training_request_sha256, "expected_training_request_sha256"),
+        ):
+            if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                raise ValueError(f"{field} must be a lowercase SHA-256")
     if expected_parent_checkpoint_sha256 is not None and (
         len(expected_parent_checkpoint_sha256) != 64
         or any(char not in "0123456789abcdef" for char in expected_parent_checkpoint_sha256)
@@ -279,6 +573,7 @@ def run_v3_training(
     ) as loader:
         resource_evidence_sha256 = _validate_resource_evidence(
             resource_evidence_path,
+            artifact_metadata_path=output / "resource-evidence-artifact.json",
             config_fingerprint=config.fingerprint,
             manifest_sha256=loader.manifest_sha256,
             train_manifest_sha256=loader.train_manifest_sha256,
@@ -294,16 +589,30 @@ def run_v3_training(
             eps=1e-8,
             weight_decay=weight_decay,
         )
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lr_lambda=lambda step: _learning_rate_multiplier(
-                step, warmup_steps=warmup_steps, total_steps=total_steps
-            ),
-        )
+        scheduler = build_v3_scheduler(optimizer, warmup_steps=warmup_steps, total_steps=total_steps)
         global_step = 0
         session = 1
         parent_sha = None
-        if resume_checkpoint is not None:
+        initialization_context: dict[str, Any] | None = None
+        if initialization_checkpoint is not None:
+            checkpoint_path = Path(initialization_checkpoint).resolve()
+            initialization_context = _restore_candidate_initialization_checkpoint(
+                checkpoint_path,
+                expected_checkpoint_sha256=expected_initialization_checkpoint_sha256,
+                expected_candidate_weights_sha256=expected_candidate_weights_sha256,
+                expected_training_request_sha256=expected_training_request_sha256,
+                expected_seed=seed,
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                config=config,
+                manifest_sha256=loader.manifest_sha256,
+                tokenizer_sha256=loader.tokenizer_sha256,
+            )
+            loader.load_state_dict(initialization_context.pop("data_state"))
+            session = initialization_context.pop("source_session") + 1
+            parent_sha = expected_initialization_checkpoint_sha256
+        elif resume_checkpoint is not None:
             checkpoint_path = Path(resume_checkpoint).resolve()
             global_step, payload = load_v3_checkpoint(
                 checkpoint_path,
@@ -320,6 +629,16 @@ def run_v3_training(
             saved_lineage = payload["lineage"]
             session = int(saved_lineage["session"]) + 1
             parent_sha = sha256_file(checkpoint_path)
+            if saved_lineage.get("initialization") is not None:
+                initialization_context = {
+                    key: saved_lineage[key]
+                    for key in (
+                        "initialization", "initialization_seed", "training_request_sha256",
+                        "initialization_checkpoint_sha256", "candidate_weights_sha256",
+                        "owner_authorized_initial_updates",
+                    )
+                    if key in saved_lineage
+                }
         elif expected_parent_checkpoint_sha256 is not None:
             raise ValueError("fresh V3 training cannot declare a parent checkpoint")
 
@@ -330,7 +649,9 @@ def run_v3_training(
         if global_step >= total_steps:
             raise ValueError("checkpoint has already reached the configured training schedule")
 
-        objective = OneCoreV3Objective(model)
+        objective = OneCoreV3Objective(
+            model, weights=V3ObjectiveWeights(tldm_diffusion=tldm_diffusion_weight),
+        )
         parameter_count = sum(
             parameter.numel() for parameter in model.parameters() if parameter.requires_grad
         )
@@ -364,11 +685,12 @@ def run_v3_training(
                     tokenizer_json=tokenizer_bytes,
                     manifest_sha256=loader.manifest_sha256,
                     data_state=loader.state_dict(),
-                    lineage={
-                        "run_id": run_id,
-                        "session": session,
-                        "parent_checkpoint_sha256": parent_sha,
-                    },
+                    lineage=_checkpoint_lineage_for_segment(
+                        run_id=run_id,
+                        session=session,
+                        parent_checkpoint_sha256=parent_sha,
+                        initialization_context=initialization_context,
+                    ),
                 )
                 parent_sha = checkpoint_info["sha256"]
                 (output / "tokenizer.json").write_bytes(tokenizer_bytes)
@@ -381,33 +703,54 @@ def run_v3_training(
                     "resource_evidence_sha256": resource_evidence_sha256,
                     "parameter_count": parameter_count,
                     "optimizer_step": global_step,
+                    "global_step": global_step,
                     "segment_start_step": segment_start,
                     "segment_updates": global_step - segment_start,
                     "total_steps": total_steps,
                     "warmup_steps": warmup_steps,
                     "learning_rate_base": learning_rate,
                     "weight_decay": weight_decay,
+                    "tldm_diffusion_weight": tldm_diffusion_weight,
                     "max_grad_norm": max_grad_norm,
                     "optimizer": "AdamW",
                     "optimizer_betas": [0.9, 0.95],
                     "scheduler": "linear_warmup_cosine_decay_floor_0.1",
                     "checkpoint": checkpoint_info,
+                    "optimizer_state_entries": len(optimizer.state),
+                    "tokenizer_path": str(tokenizer),
                     "tokenizer_sha256": loader.tokenizer_sha256,
                     "manifest_sha256": loader.manifest_sha256,
                     "train_manifest_sha256": loader.train_manifest_sha256,
-                    "lineage": {
-                        "run_id": run_id,
-                        "session": session,
-                        "parent_checkpoint_sha256": (
-                            checkpoint_info["lineage"]["parent_checkpoint_sha256"]
-                        ),
-                    },
+                    "lineage": checkpoint_info["lineage"],
                     "data_state": loader.state_dict(),
                     "last_metrics": metrics,
                     "seed": seed,
                     "cpu_threads": threads,
                     "training_is_actual_optimizer_updates": True,
                     "quality_certified": False,
+                    "initialization_kind": (
+                        initialization_context["initialization"]["kind"]
+                        if initialization_context is not None else "random_initialization"
+                    ),
+                    "initialization_checkpoint_sha256": (
+                        initialization_context.get("initialization_checkpoint_sha256")
+                        if initialization_context is not None else None
+                    ),
+                    "candidate_weights_sha256": (
+                        initialization_context.get("candidate_weights_sha256")
+                        if initialization_context is not None else None
+                    ),
+                    "training_request_sha256": (
+                        initialization_context.get("training_request_sha256")
+                        if initialization_context is not None else None
+                    ),
+                    "owner_authorized_initial_updates": (
+                        initialization_context.get("owner_authorized_initial_updates", 0)
+                        if initialization_context is not None else 0
+                    ),
+                    "optimizer_updates_total": int(sum(
+                        float(item.get("optimizer_updates", 0.0)) for item in history
+                    )),
                 }
                 _atomic_json(output / "train_result.json", report)
 
@@ -444,8 +787,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resource-evidence", required=True)
     parser.add_argument("--seed", type=int, default=20261124)
     parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--tldm-diffusion-weight", type=float, required=True)
     parser.add_argument("--resume-checkpoint")
     parser.add_argument("--expected-parent-checkpoint-sha256")
+    parser.add_argument("--initialization-checkpoint")
+    parser.add_argument("--expected-initialization-checkpoint-sha256")
+    parser.add_argument("--expected-candidate-weights-sha256")
+    parser.add_argument("--expected-training-request-sha256")
+    parser.add_argument("--owner-authorized-initial-updates", type=int, default=0)
     args = parser.parse_args(argv)
     asset_provider = None
     trusted_asset_hashes = None
@@ -502,8 +851,14 @@ def main(argv: list[str] | None = None) -> int:
             resource_evidence_path=args.resource_evidence,
             seed=args.seed,
             threads=args.threads,
+            tldm_diffusion_weight=args.tldm_diffusion_weight,
             resume_checkpoint=args.resume_checkpoint,
             expected_parent_checkpoint_sha256=args.expected_parent_checkpoint_sha256,
+            initialization_checkpoint=args.initialization_checkpoint,
+            expected_initialization_checkpoint_sha256=args.expected_initialization_checkpoint_sha256,
+            expected_candidate_weights_sha256=args.expected_candidate_weights_sha256,
+            expected_training_request_sha256=args.expected_training_request_sha256,
+            owner_authorized_initial_updates=args.owner_authorized_initial_updates,
             trusted_asset_hashes=trusted_asset_hashes,
             asset_provider=asset_provider,
         )

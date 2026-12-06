@@ -1,4 +1,8 @@
-"""Variable-duration temporal video codec built on the v3 variable-resolution image codec."""
+"""Experimental temporal codec, not registered in the canonical OneCore V3 model.
+
+The active corrected-spec-3 video path is the shared visual/motion token stream in
+core.py. This standalone encoder adds parameters and is not part of its checkpoint.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass

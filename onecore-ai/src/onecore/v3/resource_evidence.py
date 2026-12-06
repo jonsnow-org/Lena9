@@ -1,8 +1,9 @@
-"""Fail-closed provenance check for a manual OneCore V3 CPU benchmark artifact."""
+"""Fail-closed provenance check for a manual or explicitly tagged OneCore V3 CPU benchmark artifact."""
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -13,7 +14,8 @@ API_ROOT = "https://api.github.com/repos"
 EXPECTED_WORKFLOW_ID = 419034892
 EXPECTED_WORKFLOW_PATH = ".github/workflows/onecore-ci.yml"
 EXPECTED_BRANCH = "research/onecore-v3-implementation"
-VERIFY_JOB_NAME = "Verify OneCore isolation, architecture, and tests"
+VERIFY_JOB_NAME = "Verify the only OneCore model, architecture and tests"
+RESOURCE_BENCHMARK_PUSH_TAG = "[run-v3-resource-benchmark]"
 BENCHMARK_JOB_NAME = "Measure V3 CPU memory and throughput from existing artifacts"
 ARTIFACT_PREFIX = "onecore-v3-resource-benchmark-"
 
@@ -68,7 +70,6 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     expected_run_fields = {
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "path": EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
         "head_branch": EXPECTED_BRANCH,
         "status": "completed",
         "conclusion": "success",
@@ -76,6 +77,19 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     for field, expected in expected_run_fields.items():
         if run.get(field) != expected:
             raise ValueError(f"resource benchmark run has an invalid {field}: {run.get(field)!r}")
+
+    event = run.get("event")
+    trigger_tag = None
+    if event == "push":
+        head_commit = run.get("head_commit")
+        if not isinstance(head_commit, dict) or head_commit.get("id") != run.get("head_sha"):
+            raise ValueError("tagged-push resource benchmark is missing its exact head commit")
+        message = head_commit.get("message")
+        if not isinstance(message, str) or RESOURCE_BENCHMARK_PUSH_TAG not in message:
+            raise ValueError("push resource benchmark commit is missing the explicit resource tag")
+        trigger_tag = RESOURCE_BENCHMARK_PUSH_TAG
+    elif event != "workflow_dispatch":
+        raise ValueError(f"resource benchmark run has an unsupported event: {event!r}")
 
     head_sha = run.get("head_sha")
     if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
@@ -120,7 +134,8 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
         "run_id": numeric_run_id,
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
-        "event": "workflow_dispatch",
+        "event": event,
+        "trigger_tag": trigger_tag,
         "run_status": "completed",
         "run_conclusion": "success",
         "head_branch": EXPECTED_BRANCH,
@@ -135,8 +150,202 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     }
 
 
+def verify_resource_benchmark_report_binding(
+    report: dict[str, Any], metadata: dict[str, Any],
+) -> None:
+    """Bind report bytes to the exact successful explicitly triggered Actions run and artifact."""
+    if not isinstance(report, dict):
+        raise ValueError("V3 resource benchmark report must be a JSON object")
+    if not isinstance(metadata, dict):
+        raise ValueError("verified resource artifact metadata must be a JSON object")
+
+    expected_metadata = {
+        "repository": "jonsnow-org/Lena9",
+        "workflow_id": EXPECTED_WORKFLOW_ID,
+        "workflow_path": EXPECTED_WORKFLOW_PATH,
+        "head_branch": EXPECTED_BRANCH,
+        "run_status": "completed",
+        "run_conclusion": "success",
+        "artifact_expired": False,
+    }
+    for field, expected in expected_metadata.items():
+        if metadata.get(field) != expected:
+            raise ValueError(f"verified resource artifact metadata has an invalid {field}")
+    event = metadata.get("event")
+    if event == "push":
+        if metadata.get("trigger_tag") != RESOURCE_BENCHMARK_PUSH_TAG:
+            raise ValueError("verified resource artifact metadata is missing the explicit push trigger tag")
+    elif event == "workflow_dispatch":
+        if metadata.get("trigger_tag") is not None:
+            raise ValueError("manual resource benchmark metadata must not contain a push trigger tag")
+    else:
+        raise ValueError("verified resource artifact metadata has an unsupported event")
+
+    run_id = metadata.get("run_id")
+    if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+        raise ValueError("verified resource artifact metadata has an invalid run id")
+    head_sha = metadata.get("head_sha")
+    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise ValueError("verified resource artifact metadata has an invalid commit SHA")
+
+    artifact_id = metadata.get("artifact_id")
+    artifact_size = metadata.get("artifact_size_bytes")
+    if isinstance(artifact_id, bool) or not isinstance(artifact_id, int) or artifact_id <= 0:
+        raise ValueError("verified resource artifact metadata has an invalid artifact id")
+    if isinstance(artifact_size, bool) or not isinstance(artifact_size, int) or artifact_size <= 0:
+        raise ValueError("verified resource artifact metadata has an invalid artifact size")
+    if metadata.get("artifact_name") != f"{ARTIFACT_PREFIX}{run_id}":
+        raise ValueError("verified resource artifact metadata has an invalid artifact name")
+    if not isinstance(metadata.get("artifact_digest"), str) or not re.fullmatch(
+        r"sha256:[0-9a-f]{64}", metadata["artifact_digest"],
+    ):
+        raise ValueError("verified resource artifact metadata has an invalid artifact SHA-256")
+
+    report_run_id = report.get("github_run_id")
+    if (
+        isinstance(report_run_id, bool)
+        or not isinstance(report_run_id, (str, int))
+        or str(report_run_id) != str(run_id)
+    ):
+        raise ValueError("resource benchmark report run id does not match verified artifact metadata")
+    if report.get("github_repository") != metadata["repository"]:
+        raise ValueError("resource benchmark report repository does not match verified artifact metadata")
+    if report.get("github_ref") != f"refs/heads/{EXPECTED_BRANCH}":
+        raise ValueError("resource benchmark report ref does not match the canonical V3 branch")
+    if report.get("github_sha") != head_sha:
+        raise ValueError("resource benchmark report commit SHA does not match verified artifact metadata")
+
+
+
+def verify_resource_benchmark_report_integrity(report: dict[str, Any]) -> None:
+    """Fail closed unless every required real-corpus CPU measurement actually succeeded."""
+    if not isinstance(report, dict):
+        raise ValueError("resource benchmark report must be a JSON object")
+    if report.get("format_version") != 1 or report.get("status") != "measured":
+        raise ValueError("resource benchmark report is not a completed measured report")
+    if report.get("benchmark_kind") != (
+        "cpu_v3_joint_loader_plus_per_family_diagnostics_and_joint_objective_without_optimizer_step"
+    ):
+        raise ValueError("resource benchmark report has an unexpected benchmark kind")
+    if report.get("optimizer_updates") != 0 or report.get("optimizer_state_allocated") is not True:
+        raise ValueError("resource benchmark must allocate AdamW state but perform zero optimizer updates")
+
+    cpu = report.get("cpu")
+    if (
+        not isinstance(cpu, dict)
+        or cpu.get("cuda_available") is not False
+        or isinstance(cpu.get("threads"), bool)
+        or not isinstance(cpu.get("threads"), int)
+        or cpu["threads"] < 1
+    ):
+        raise ValueError("resource benchmark must contain a valid CPU-only runtime record")
+
+    model = report.get("model_report")
+    if (
+        not isinstance(model, dict)
+        or model.get("architecture_version") != "onecore-v3-corrected-spec-3"
+        or model.get("trainable_parameters") != 86_152_897
+        or model.get("quality_certified") is not False
+        or model.get("promotion_status") != "blocked_pending_measured_heldout_evaluation_and_approved_thresholds"
+    ):
+        raise ValueError("resource benchmark model report does not match the untrained canonical corrected-spec-3 model")
+    config_sha = report.get("config_sha256")
+    if (
+        not isinstance(config_sha, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", config_sha)
+        or model.get("config_sha256") != config_sha
+    ):
+        raise ValueError("resource benchmark config fingerprint is missing or inconsistent")
+
+    manifest_gate = report.get("manifest_gate")
+    if not isinstance(manifest_gate, dict) or manifest_gate.get("passed") is not True:
+        raise ValueError("resource benchmark did not pass the immutable real-corpus manifest gate")
+    for field in ("manifest_bundle_sha256", "train_manifest_sha256"):
+        value = report.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError(f"resource benchmark is missing a valid {field}")
+
+    expected_families = {"text", "tool", "image", "audio", "video"}
+    cases = report.get("benchmarks")
+    if not isinstance(cases, list) or len(cases) < len(expected_families):
+        raise ValueError("resource benchmark has too few per-family measurement cases")
+    observed_families: set[str] = set()
+    for index, case in enumerate(cases):
+        if not isinstance(case, dict) or case.get("status") != "success":
+            raise ValueError(f"resource benchmark per-family case {index} did not succeed")
+        family = case.get("family")
+        if family not in expected_families:
+            raise ValueError(f"resource benchmark case {index} has an unknown family")
+        observed_families.add(family)
+        if case.get("optimizer_step_executed") is not False:
+            raise ValueError(f"resource benchmark case {index} executed an optimizer step")
+        iterations = case.get("iterations")
+        measured = case.get("measured_iterations")
+        if (
+            isinstance(iterations, bool) or not isinstance(iterations, int)
+            or iterations < 5 or measured != iterations
+        ):
+            raise ValueError(f"resource benchmark case {index} lacks the required measured iterations")
+        for field in ("peak_rss_bytes", "process_tree_peak_rss_bytes_observed"):
+            value = case.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"resource benchmark case {index} has invalid {field}")
+        for field in ("inference_units_per_second", "forward_backward_units_per_second"):
+            value = case.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"resource benchmark case {index} has invalid {field}")
+    if observed_families != expected_families:
+        missing = sorted(expected_families - observed_families)
+        raise ValueError(f"resource benchmark omitted required families: {missing}")
+
+    loader = report.get("data_loader_benchmark")
+    if (
+        not isinstance(loader, dict)
+        or loader.get("status") != "success"
+        or loader.get("optimizer_updates") != 0
+        or loader.get("checkpoint_writes") != 0
+        or loader.get("checkpointable") is not False
+        or loader.get("cuda_available") is not False
+        or loader.get("measured_joint_steps", 0) < 1
+        or loader.get("five_family_micro_batches_per_second", 0) <= 0
+    ):
+        raise ValueError("resource benchmark production five-family data-loader measurement did not pass")
+
+    joint = report.get("joint_training_memory")
+    joint_families = joint.get("family_results") if isinstance(joint, dict) else None
+    if (
+        not isinstance(joint, dict)
+        or joint.get("status") != "success"
+        or joint.get("optimizer_updates") != 0
+        or joint.get("optimizer_step_executed") is not False
+        or joint.get("optimizer_state_allocated") is not True
+        or joint.get("optimizer_state_bytes", 0) <= 0
+        or joint.get("parameter_count") != 86_152_897
+        or not isinstance(joint_families, dict)
+        or set(joint_families) != expected_families
+    ):
+        raise ValueError("resource benchmark joint five-family objective/AdamW-state measurement did not pass")
+
+    memory = report.get("memory_accounting")
+    if not isinstance(memory, dict):
+        raise ValueError("resource benchmark is missing process-tree memory accounting")
+    memory_values = {}
+    for field in (
+        "parent_process_peak_rss_bytes",
+        "max_worker_process_peak_rss_bytes",
+        "observed_process_tree_peak_rss_bytes",
+        "conservative_process_tree_rss_upper_bound_bytes",
+    ):
+        value = memory.get(field)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"resource benchmark has invalid memory metric: {field}")
+        memory_values[field] = value
+    if memory_values["conservative_process_tree_rss_upper_bound_bytes"] < memory_values["observed_process_tree_peak_rss_bytes"]:
+        raise ValueError("conservative process-tree memory bound is below the measured observed peak")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify a manual OneCore V3 CPU benchmark artifact")
+    parser = argparse.ArgumentParser(description="Verify an explicitly triggered OneCore V3 CPU benchmark artifact")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--output", required=True)

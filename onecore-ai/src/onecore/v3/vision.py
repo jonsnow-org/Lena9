@@ -1,12 +1,14 @@
 """Variable-resolution image codec primitives for the versioned OneCore v3 architecture.
 
-These modules are trainable building blocks, not a quality-certified generator. They
-preserve source aspect ratio and spatial dimensions; quality depends on training data,
-losses, compute, and evaluation.
+These optional codec modules are experimental and are not registered in the canonical
+OneCore V3 model/checkpoint. The active corrected-spec-3 path uses core.py's shared
+patch encoder, quantizer and tied multimodal token embeddings. The pure patch-budget
+helpers below do not add trainable parameters.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 
 import torch
 from torch import nn
@@ -20,6 +22,57 @@ class ImageEncoding:
     grid_width: int
     image_height: int
     image_width: int
+
+
+def image_dimensions_for_patch_budget(
+    height: int, width: int, patch_size: int, max_patches: int,
+) -> tuple[int, int]:
+    """Return patch-aligned dimensions preserving aspect ratio within a token budget."""
+    values = (height, width, patch_size, max_patches)
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in values):
+        raise TypeError("image dimensions, patch_size and max_patches must be integers")
+    if min(values) < 1:
+        raise ValueError("image dimensions, patch_size and max_patches must be positive")
+    grid_h = max(1, height // patch_size)
+    grid_w = max(1, width // patch_size)
+    if grid_h * grid_w > max_patches:
+        scale = math.sqrt(max_patches / float(grid_h * grid_w))
+        grid_h = max(1, int(math.floor(grid_h * scale)))
+        grid_w = max(1, int(math.floor(grid_w * scale)))
+        target_ratio = height / float(width)
+        while grid_h * grid_w > max_patches:
+            height_candidate_error = (
+                abs(math.log(((grid_h - 1) / grid_w) / target_ratio))
+                if grid_h > 1 else float("inf")
+            )
+            width_candidate_error = (
+                abs(math.log((grid_h / (grid_w - 1)) / target_ratio))
+                if grid_w > 1 else float("inf")
+            )
+            if height_candidate_error == float("inf") and width_candidate_error == float("inf"):
+                raise RuntimeError("unable to fit one image patch within a positive budget")
+            if height_candidate_error <= width_candidate_error:
+                grid_h -= 1
+            else:
+                grid_w -= 1
+    return grid_h * patch_size, grid_w * patch_size
+
+
+def fit_images_to_patch_budget(
+    images: torch.Tensor, patch_size: int, max_patches: int,
+) -> torch.Tensor:
+    """Resize BCHW RGB tensors only when needed, keeping aspect ratio and patch budget."""
+    if images.ndim != 4 or images.shape[1] != 3:
+        raise ValueError("images must have shape [batch, 3, height, width]")
+    target_h, target_w = image_dimensions_for_patch_budget(
+        int(images.shape[-2]), int(images.shape[-1]), patch_size, max_patches
+    )
+    if (target_h, target_w) == tuple(images.shape[-2:]):
+        return images
+    return F.interpolate(
+        images, size=(target_h, target_w), mode="bicubic",
+        align_corners=False, antialias=True,
+    )
 
 
 def _sincos_2d(height: int, width: int, dim: int, *, device: torch.device,

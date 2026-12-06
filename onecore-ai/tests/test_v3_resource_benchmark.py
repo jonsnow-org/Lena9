@@ -142,7 +142,9 @@ def test_benchmark_rejects_unsafe_asset_paths(value):
 
 
 def test_process_tree_memory_accounting_includes_loader_worker_peak():
-    from onecore.v3.resource_benchmark import _process_tree_memory_accounting
+    from onecore.v3 import resource_benchmark as benchmark
+
+    _process_tree_memory_accounting = benchmark._process_tree_memory_accounting
 
     per_family = {"peak_rss_bytes": 180, "process_tree_peak_rss_bytes_observed": 240}
     loader = {"peak_rss_bytes": 320, "process_tree_peak_rss_bytes_observed": 370}
@@ -152,8 +154,11 @@ def test_process_tree_memory_accounting_includes_loader_worker_peak():
     )
 
     assert result["max_worker_process_peak_rss_bytes"] == 320
+    assert result["max_worker_process_tree_peak_rss_bytes_observed"] == 370
     assert result["observed_process_tree_peak_rss_bytes"] == 370
-    assert result["conservative_process_tree_rss_upper_bound_bytes"] == 470
+    assert result["conservative_process_tree_rss_upper_bound_bytes"] == 520
+    assert result["conservative_process_tree_rss_upper_bound_bytes"] >= result["observed_process_tree_peak_rss_bytes"]
+    assert result["sampling_interval_seconds"] == benchmark.RSS_SAMPLE_INTERVAL_SECONDS == 0.25
     assert "loader" in result["method"]
 
 
@@ -225,6 +230,69 @@ def test_family_worker_warms_backward_before_measuring_throughput(monkeypatch, t
     assert result["forward_backward_seconds_mean"] > 0
 
 
+@pytest.mark.parametrize(
+    ("family", "loaded_kind"),
+    [("image", "image"), ("audio", "audio"), ("video", "video")],
+)
+def test_modality_diagnostic_reconstruction_uses_decoder_native_target_shapes(family, loaded_kind):
+    from types import SimpleNamespace
+    from onecore.v3 import resource_benchmark as benchmark
+
+    config = SimpleNamespace(
+        image_size=64, audio_sample_rate=24_000,
+        video_generation_chunk_frames=4,
+    )
+
+    if loaded_kind == "image":
+        source = torch.rand(1, 3, 256, 384)
+
+        class FakeModel:
+            def forward_image(self, images):
+                target = torch.nn.functional.interpolate(
+                    images.float(), size=(64, 64), mode="bilinear", align_corners=False,
+                )
+                return target, SimpleNamespace(commitment_loss=torch.tensor(0.0))
+
+        loss = benchmark._diagnostic_reconstruction_loss(FakeModel(), family, source, config)
+        assert loss.item() == pytest.approx(0.0)
+        return
+
+    if loaded_kind == "audio":
+        source = torch.rand(1, 24_000)
+        expected_mel = torch.rand(1, 151, 80)
+
+        class FakeModel:
+            def _waveform_to_log_mel(self, waveform, sample_rate):
+                assert waveform is source and sample_rate == 24_000
+                return expected_mel
+
+            def forward_audio(self, waveform, sample_rate):
+                assert waveform is source and sample_rate == 24_000
+                return expected_mel.clone(), SimpleNamespace(commitment_loss=torch.tensor(0.25))
+
+        loss = benchmark._diagnostic_reconstruction_loss(FakeModel(), family, source, config)
+        assert loss.item() == pytest.approx(0.25)
+        return
+
+    source = torch.rand(1, 3, 3, 32, 48)
+    timestamps = torch.tensor([[0.0, 0.04, 0.08]])
+
+    class FakeModel:
+        def forward_video_chunks(self, frames, timestamps, frame_chunk_size):
+            assert timestamps is not None and frame_chunk_size == 4
+            normalized = torch.nn.functional.interpolate(
+                frames.flatten(0, 1).float(), size=(64, 64),
+                mode="bilinear", align_corners=False,
+            ).reshape(1, 3, 3, 64, 64)
+            yield normalized[:, :2]
+            yield normalized[:, 2:]
+
+    loss = benchmark._diagnostic_reconstruction_loss(
+        FakeModel(), family, (source, timestamps), config,
+    )
+    assert loss.item() == pytest.approx(0.0)
+
+
 def test_manifest_bundle_fingerprint_matches_serialized_identity(tmp_path):
     import hashlib
 
@@ -277,6 +345,78 @@ def test_tokenizer_artifact_filename_is_taken_from_its_own_evidence():
     )
     with pytest.raises(ValueError, match="plain tokenizer JSON filename"):
         _tokenizer_members(names, {"tokenizer_file": "../tokenizer.json"})
+
+def test_select_corrected_spec_sidecar_ignores_historical_prototype_sidecar():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    current_filename = "onecore-tokenizer-text32000-adopted-20261128.json"
+    old_filename = "onecore-tokenizer-text32000-prototype-2.json"
+    current_member = current_filename + ".evidence.json"
+    old_member = old_filename + ".evidence.json"
+    current = {
+        "architecture_family": "onecore-v3",
+        "architecture_version": config.architecture_version,
+        "config_sha256": config.fingerprint,
+        "vocab_size_actual": config.text_vocab_size,
+        "tokenizer_file": current_filename,
+    }
+    old = {
+        "architecture_family": "onecore-v3",
+        "architecture_version": "onecore-v3-prototype-2",
+        "config_sha256": "0" * 64,
+        "vocab_size_actual": 4096,
+        "tokenizer_file": old_filename,
+    }
+    names = [current_filename, current_member, old_filename, old_member]
+    selected_member, selected_evidence = _select_corrected_spec_tokenizer_evidence(
+        names,
+        {
+            current_member: json.dumps(current).encode("utf-8"),
+            old_member: json.dumps(old).encode("utf-8"),
+        },
+        config,
+    )
+    assert selected_member == current_member
+    assert selected_evidence == current
+
+
+def test_select_corrected_spec_sidecar_fails_closed_on_ambiguous_matches():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    names = []
+    payloads = {}
+    for index in range(2):
+        filename = f"tokenizer-{index}.json"
+        member = filename + ".evidence.json"
+        names.extend([filename, member])
+        payloads[member] = json.dumps({
+            "architecture_family": "onecore-v3",
+            "architecture_version": config.architecture_version,
+            "config_sha256": config.fingerprint,
+            "vocab_size_actual": config.text_vocab_size,
+            "tokenizer_file": filename,
+        }).encode("utf-8")
+    with pytest.raises(ValueError, match="exactly one tokenizer evidence sidecar"):
+        _select_corrected_spec_tokenizer_evidence(names, payloads, config)
+
+
+def test_select_corrected_spec_sidecar_rejects_missing_or_invalid_payload():
+    from onecore.v3.config import V3Config
+    from onecore.v3.resource_benchmark import _select_corrected_spec_tokenizer_evidence
+
+    config = V3Config()
+    names = ["tokenizer.json", "tokenizer.json.evidence.json"]
+    with pytest.raises(ValueError, match="missing or exceeds size limit"):
+        _select_corrected_spec_tokenizer_evidence(names, {}, config)
+    with pytest.raises(ValueError, match="invalid tokenizer evidence sidecar"):
+        _select_corrected_spec_tokenizer_evidence(
+            names, {"tokenizer.json.evidence.json": b"{not-json"}, config,
+        )
+
 
 def test_sequence_length_distributions_use_real_tokenizer_and_external_train_only(tmp_path):
     import hashlib
@@ -527,8 +667,6 @@ def test_joint_worker_uses_onecore_v3_objective_for_all_five_micro_batches(
                 audio_commitment=0.25, audio_adversarial=0.1, video_flow=1.0,
                 video_reconstruction=1.0, video_temporal=1.0, alignment=0.1,
             )
-            self.image_discriminator = None
-            self.audio_discriminator = None
 
         def __call__(self, batch):
             family, payload = next(iter(batch.items()))
@@ -626,15 +764,28 @@ def test_select_train_samples_preserves_same_row_media_conditions(tmp_path):
                 "duration_seconds": 0.08, "fps": 25.0,
             },
         }),
+        base("video-2", "video_caption", caption="A car crosses a bridge.", assets={
+            "video": {
+                "frames": [f"other-frames/{index}.png" for index in range(8)],
+                "frame_count": 8, "width": 1280, "height": 720,
+                "duration_seconds": 1.0, "fps": 24.0,
+            },
+        }),
     ]
     manifest = tmp_path / "train.jsonl"
     manifest.write_text("".join(json.dumps(row) + chr(10) for row in rows), encoding="utf-8")
 
-    selected, _stats = _select_train_samples(
+    selected, stats = _select_train_samples(
         manifest, max_image_megapixels=1.0, max_audio_seconds=5.0,
         max_video_megapixel_frames=16.0, max_video_frames=16,
     )
 
+    assert stats["video_width"] == {
+        "count": 2, "min": 1280.0, "median": 1600.0, "p95": 1920.0, "max": 1920.0,
+    }
+    assert stats["video_height"] == {
+        "count": 2, "min": 720.0, "median": 900.0, "p95": 1080.0, "max": 1080.0,
+    }
     assert selected["image"]["condition_field"] == "caption"
     assert selected["image"]["condition_text"] == "A red boat on a lake."
     assert selected["audio"]["condition_field"] == "transcript"
@@ -649,13 +800,14 @@ def test_select_train_samples_preserves_same_row_media_conditions(tmp_path):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RSS sampling uses Linux /proc")
-def test_monitored_subprocess_samples_parent_and_worker_rss():
+def test_monitored_subprocess_samples_parent_and_worker_rss_and_emits_heartbeats():
     from onecore.v3.resource_benchmark import (
         _load_current_rss_bytes,
         _run_monitored_subprocess,
     )
 
     baseline_parent_rss = _load_current_rss_bytes()
+    heartbeats = []
     code = (
         "import time; "
         "payload = bytearray(32 * 1024 * 1024); "
@@ -663,11 +815,105 @@ def test_monitored_subprocess_samples_parent_and_worker_rss():
         "time.sleep(0.3)"
     )
     completed, observed_tree_peak = _run_monitored_subprocess(
-        [sys.executable, "-c", code], timeout=10,
+        [sys.executable, "-c", code],
+        timeout=10,
+        poll_interval=0.01,
+        heartbeat_interval=0.05,
+        heartbeat_callback=lambda elapsed, peak: heartbeats.append((elapsed, peak)),
     )
 
     assert completed.returncode == 0
     assert observed_tree_peak >= baseline_parent_rss + 16 * 1024 * 1024
+    assert heartbeats and heartbeats[-1][0] >= heartbeats[0][0]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RSS sampling uses Linux /proc")
+def test_monitored_subprocess_includes_grandchild_rss():
+    from onecore.v3.resource_benchmark import (
+        _load_current_rss_bytes,
+        _run_monitored_subprocess,
+    )
+
+    baseline_parent_rss = _load_current_rss_bytes()
+    grandchild_code = (
+        "import time; "
+        "payload = bytearray(32 * 1024 * 1024); "
+        "[(payload.__setitem__(index, 1)) for index in range(0, len(payload), 4096)]; "
+        "time.sleep(0.4)"
+    )
+    code = (
+        "import subprocess, sys, time; "
+        f"grandchild = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}]); "
+        "time.sleep(0.35); grandchild.wait()"
+    )
+    completed, observed_tree_peak = _run_monitored_subprocess(
+        [sys.executable, "-c", code],
+        timeout=10,
+        poll_interval=0.01,
+        heartbeat_interval=0.05,
+    )
+
+    assert completed.returncode == 0
+    assert observed_tree_peak >= baseline_parent_rss + 16 * 1024 * 1024
+
+
+def test_atomic_progress_snapshot_replaces_the_previous_state_without_partial_files(tmp_path):
+    from onecore.v3.resource_benchmark import _write_json_atomic
+
+    output = tmp_path / "resource-report.json"
+    _write_json_atomic(output, {"status": "in_progress", "current_stage": "loader"})
+    assert json.loads(output.read_text(encoding="utf-8"))["current_stage"] == "loader"
+
+    _write_json_atomic(output, {"status": "failed", "current_stage": "loader", "error": "worker timeout"})
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["status"] == "failed"
+    assert payload["error"] == "worker timeout"
+    assert not output.with_name(output.name + ".partial").exists()
+
+
+def test_parent_failure_preserves_current_run_progress_snapshot(monkeypatch, tmp_path):
+    from pathlib import Path
+    from onecore.v3 import resource_benchmark as benchmark
+
+    output = tmp_path / "resource-report.json"
+    monkeypatch.setenv("GITHUB_RUN_ID", "12345")
+
+    def fail_after_progress(args):
+        benchmark._write_json_atomic(Path(args.output), {
+            "format_version": 1,
+            "status": "in_progress",
+            "github_run_id": "12345",
+            "current_stage": "benchmark_production_v3_joint_data_loader",
+            "completed_stages": ["validate_pinned_artifacts"],
+            "optimizer_updates": 0,
+        })
+        raise RuntimeError("simulated worker failure")
+
+    monkeypatch.setattr(benchmark, "_run_parent", fail_after_progress)
+    assert benchmark.main(["--github-token", "test-token", "--output", str(output)]) == 1
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["status"] == "failed"
+    assert payload["current_stage"] == "benchmark_production_v3_joint_data_loader"
+    assert payload["completed_stages"] == ["validate_pinned_artifacts"]
+    assert payload["error"] == "RuntimeError: simulated worker failure"
+    assert payload["optimizer_updates"] == 0
+
+
+def test_parent_failure_does_not_overwrite_a_previous_run_report(monkeypatch, tmp_path):
+    from onecore.v3 import resource_benchmark as benchmark
+
+    output = tmp_path / "resource-report.json"
+    original = {"status": "measured", "github_run_id": "previous-run"}
+    benchmark._write_json_atomic(output, original)
+    monkeypatch.setenv("GITHUB_RUN_ID", "current-run")
+    monkeypatch.setattr(
+        benchmark, "_run_parent",
+        lambda _args: (_ for _ in ()).throw(FileExistsError("refusing to overwrite")),
+    )
+
+    assert benchmark.main(["--github-token", "test-token", "--output", str(output)]) == 1
+    assert json.loads(output.read_text(encoding="utf-8")) == original
 
 
 def test_parent_benchmark_defaults_to_five_measured_iterations_and_rejects_short_runs(monkeypatch):
@@ -678,17 +924,45 @@ def test_parent_benchmark_defaults_to_five_measured_iterations_and_rejects_short
     def fake_run_parent(args):
         captured["iterations"] = args.iterations
         captured["video_budget"] = args.max_video_megapixel_frames
+        captured["tokenizer_artifact_id"] = args.tokenizer_artifact_id
+        captured["tokenizer_run_id"] = args.expected_tokenizer_run_id
         return 0
 
     monkeypatch.setattr(benchmark, "_run_parent", fake_run_parent)
     assert benchmark.main(["--github-token", "test-token"]) == 0
     assert captured["iterations"] == 5
     assert captured["video_budget"] == 16.0
+    pinned_tokenizer = benchmark.PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    assert captured["tokenizer_artifact_id"] == pinned_tokenizer["artifact_id"] == 15258954403
+    assert captured["tokenizer_run_id"] == pinned_tokenizer["workflow_run_id"] == 46135570153
     assert benchmark.main(["--github-token", "test-token", "--max-video-megapixels", "1"]) == 0
     assert captured["video_budget"] == 16.0
     with pytest.raises(SystemExit) as error:
         benchmark.main(["--iterations", "4", "--worker-plan", "unused.json"])
     assert error.value.code == 2
+
+
+def test_resource_benchmark_resolves_the_exact_historical_source_pair_to_the_adopted_artifact():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    selection = benchmark._resolve_tokenizer_artifact_selection(14894835517, 45336933362)
+    pinned = benchmark.PINNED_V3_BENCHMARK_ARTIFACTS["tokenizer"]
+    assert selection == {
+        "requested_artifact_id": 14894835517,
+        "requested_workflow_run_id": 45336933362,
+        "resolved_artifact_id": 15258954403,
+        "resolved_workflow_run_id": 46135570153,
+        "resolution": "exact_historical_source_pair_alias",
+    }
+    assert selection["resolved_artifact_id"] == pinned["artifact_id"]
+    assert selection["resolved_workflow_run_id"] == pinned["workflow_run_id"]
+
+
+def test_resource_benchmark_rejects_unrecognized_tokenizer_artifact_pair():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    with pytest.raises(RuntimeError, match="exact historical source artifact/run pair"):
+        benchmark._resolve_tokenizer_artifact_selection(14894835517, 46135570153)
 
 
 def test_video_budget_preserves_native_resolution_and_bounds_total_megapixel_frames():
@@ -706,14 +980,28 @@ def test_video_budget_preserves_native_resolution_and_bounds_total_megapixel_fra
         24, 3840 * 2160 / 1_000_000,
         max_video_megapixel_frames=16.0, max_video_frames=16,
     ) == 1
+    # A single native 8K frame exceeds the old 16 MPF cap, but fits the
+    # 64 MPF budget used with the production loader's four-frame window.
     assert _bounded_video_frame_count(
         1, 7680 * 4320 / 1_000_000,
         max_video_megapixel_frames=16.0, max_video_frames=16,
     ) == 0
+    assert _bounded_video_frame_count(
+        24, 7680 * 4320 / 1_000_000,
+        max_video_megapixel_frames=64.0, max_video_frames=4,
+    ) == 1
 
 
-def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkeypatch, tmp_path):
-    from pathlib import Path
+@pytest.mark.parametrize(
+    ("width", "height", "budget", "max_frames", "expected_frames"),
+    [
+        (1920, 1080, 16.0, 16, 7),
+        (7680, 4320, 64.0, 4, 1),
+    ],
+)
+def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(
+    monkeypatch, tmp_path, width, height, budget, max_frames, expected_frames,
+):
     from onecore.v3 import resource_benchmark as benchmark
 
     monkeypatch.setattr(benchmark, "TASK_GROUPS", {"video": {"video_caption"}})
@@ -738,8 +1026,8 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
                     "video": {
                         "frames": [f"assets/video/{record_id}/frame-{frame:03d}.png" for frame in range(24)],
                         "timestamps": [frame / 24 for frame in range(24)],
-                        "width": 1920,
-                        "height": 1080,
+                        "width": width,
+                        "height": height,
                         "frame_count": 24,
                     }
                 },
@@ -754,8 +1042,8 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
         manifests,
         max_image_megapixels=2.0,
         max_audio_seconds=5.0,
-        max_video_megapixel_frames=16.0,
-        max_video_frames=16,
+        max_video_megapixel_frames=budget,
+        max_video_frames=max_frames,
     )
 
     for split, quota in (("train", 100), ("validation", 10), ("test", 10)):
@@ -768,16 +1056,151 @@ def test_loader_video_quota_uses_adaptive_native_resolution_frame_windows(monkey
         }
         for row in rows:
             video = row["assets"]["video"]
-            assert (video["width"], video["height"]) == (1920, 1080)
-            assert len(video["frames"]) == 7
-            assert video["frame_count"] == 7
-            assert len(video["timestamps"]) == 7
+            assert (video["width"], video["height"]) == (width, height)
+            assert len(video["frames"]) == expected_frames
+            assert video["frame_count"] == expected_frames
+            assert len(video["timestamps"]) == expected_frames
             view = row["benchmark_view"]
             assert view["transform"] == "prefix_frame_window_under_megapixel_frame_budget"
             assert view["source_frame_count"] == 24
-            assert view["selected_frame_count"] == 7
-            assert view["selected_megapixel_frames"] <= 16.0
-            assert view["selected_megapixel_frames"] == pytest.approx(14.5152)
+            assert view["selected_frame_count"] == expected_frames
+            expected_megapixel_frames = width * height / 1_000_000 * expected_frames
+            assert view["selected_megapixel_frames"] <= budget
+            assert view["selected_megapixel_frames"] == pytest.approx(expected_megapixel_frames)
 
     for split, path in manifests.items():
         assert path.read_text(encoding="utf-8") == originals[split]
+
+
+def test_refreshing_artifact_session_retries_expired_signed_urls_for_get_and_head():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    class Response:
+        def __init__(self, status_code):
+            self.status_code = status_code
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.calls = []
+            self.closed = False
+
+        def get(self, url, **kwargs):
+            self.calls.append(("get", url, kwargs))
+            return self.responses.pop(0)
+
+        def head(self, url, **kwargs):
+            self.calls.append(("head", url, kwargs))
+            return self.responses.pop(0)
+
+        def close(self):
+            self.closed = True
+
+    for method in ("get", "head"):
+        expired = Response(403)
+        accepted = Response(206 if method == "get" else 200)
+        fake = FakeSession([expired, accepted])
+        refreshes = []
+        old_url = "https://artifact.invalid/archive.zip?sig=expired-secret"
+        new_url = "https://artifact.invalid/archive.zip?sig=fresh-secret"
+        client = benchmark._RefreshingArtifactSession(
+            old_url,
+            lambda: (refreshes.append(True) or new_url),
+            session=fake,
+        )
+        response = getattr(client, method)(
+            "the-original-remotezip-url",
+            headers={"Range": "bytes=10-20"},
+            stream=True,
+        )
+
+        assert response is accepted
+        assert refreshes == [True]
+        assert expired.closed is True
+        assert [call[1] for call in fake.calls] == [old_url, new_url]
+        assert all(call[2]["headers"]["Range"] == "bytes=10-20" for call in fake.calls)
+        assert all(call[2]["timeout"] == (20, 120) for call in fake.calls)
+        client.close()
+        assert fake.closed is True
+
+
+def test_refreshing_artifact_session_redacts_signed_url_after_second_403():
+    from onecore.v3 import resource_benchmark as benchmark
+
+    class Response:
+        def __init__(self):
+            self.status_code = 403
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeSession:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.urls = []
+
+        def get(self, url, **kwargs):
+            self.urls.append(url)
+            return self.responses.pop(0)
+
+    first, second = Response(), Response()
+    old_url = "https://artifact.invalid/archive.zip?sig=expired-secret"
+    new_url = "https://artifact.invalid/archive.zip?sig=fresh-secret"
+    fake = FakeSession([first, second])
+    client = benchmark._RefreshingArtifactSession(
+        old_url, lambda: new_url, session=fake
+    )
+
+    with pytest.raises(RuntimeError, match="signed URL redacted") as error:
+        client.get("ignored", headers={"Range": "bytes=0-1"}, stream=True)
+
+    assert fake.urls == [old_url, new_url]
+    assert old_url not in str(error.value)
+    assert new_url not in str(error.value)
+    assert first.closed is True and second.closed is True
+
+
+
+
+
+def test_extract_member_reports_bounded_copy_progress(tmp_path):
+    from io import BytesIO
+    from onecore.v3.resource_benchmark import _extract_member
+
+    payload = b"x" * (32 * 1024 * 1024 + 13)
+    events = []
+
+    class Archive:
+        def open(self, _member):
+            return BytesIO(payload)
+
+    destination = tmp_path / "sample.bin"
+    _extract_member(
+        Archive(),
+        "data/assets/sample.bin",
+        destination,
+        progress_callback=lambda copied, complete: events.append((copied, complete)),
+    )
+    assert destination.read_bytes() == payload
+    assert events[0] == (32 * 1024 * 1024, False)
+    assert events[-1] == (len(payload), True)
+
+
+def test_github_run_identity_captures_the_exact_actions_run_and_commit(monkeypatch):
+    from onecore.v3.resource_benchmark import _github_run_identity
+
+    monkeypatch.setenv("GITHUB_RUN_ID", "123456")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "jonsnow-org/Lena9")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/research/onecore-v3-implementation")
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    assert _github_run_identity() == {
+        "github_run_id": "123456",
+        "github_repository": "jonsnow-org/Lena9",
+        "github_ref": "refs/heads/research/onecore-v3-implementation",
+        "github_sha": "a" * 40,
+    }

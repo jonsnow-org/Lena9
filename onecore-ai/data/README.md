@@ -1,57 +1,74 @@
-# OneCore training data and source connectors
+# OneCore data and source registry
 
-Notebook 02 reads \`data/sources.yaml\`, streams the registered datasets and appends stable samples and local assets to the three split manifests. Repeated GitHub training segments use the same deterministic shards so the training manifest and checkpoint fingerprint remain stable.
+The source registry supplies acquisition and provenance configuration for the single OneCore model. It does not define another model, tokenizer, or training path.
 
-## Source coverage
+## Active model and tokenizer contract
 
-The registry connects:
-- General language: FineWeb-2, FineWeb2-HQ-Plus, Wikimedia Wikipedia, C4 and OSCAR.
-- Mathematics, proofs and code: Open-Web-Math-Pro, Proof-Pile-2 and Stack V2 Edu.
-- Speech and audio-language: FLEURS, Arabic Speech Corpus, GigaSpeech 3, GigaSpeech, GigaSpeech 2, WavCaps and Common Voice.
-- Images and documents: Open Images V7, SARD, Flickr30k, COYO-700M, Conceptual Captions 12M and ShareGPT4V.
-- Video and temporal data: MSR-VTT, WebVid-10M, ShareGPT4Video, HD-VILA-100M, YouCook2, FineVideo, LAION BVD-V-55M, BVD-A-10M, BVD-I-300M, InternVid-10M-FLT and Panda-70M.
-- Evaluation metadata: GigaSpeechBench.
+The active model contract is **`onecore-v3-corrected-spec-3`**:
 
-All five task families share one OneCore checkpoint. Images/video become 64×64 frames; audio becomes 80-bin log-mel features; text, tool actions and all media tokens use the same vocabulary, recurrent core and trainable parameter set. Only externally imported records are eligible for real tokenizer fitting and optimizer updates.
+- Text BPE vocabulary: **32,000**.
+- Unified vocabulary: **33,048**.
+- Trainable parameters: **86,152,897**.
+- Shared semantic Transformer: width 1,024, four unique blocks reused over three recurrent cycles (12 applications), eight attention heads, SwiGLU hidden width 2,730, context 512.
+- Native T-LDM: 16 latent slots, reuses the shared core and tied text head, adds zero trainable parameters; objective weight 0.15 for text/tool.
 
-## Manifest contract
+The previous corrected-spec-2 figures (4,096 text tokens, 5,144 unified IDs and 57,579,201 parameters) are historical and are not the active data/model contract.
 
-Each record preserves a stable identifier, task, source URL, source metadata, split, and data-class grouping. Local paths in \`image\`, \`audio_features\`, and \`frames\` resolve below \`data/assets/\`.
+The active 32K tokenizer is the byte-identical byte-level BPE preserved through adoption:
 
-Supported tasks: \`text\`, \`image_caption\`, \`image_reconstruction\`, \`audio_text\`, \`audio_reconstruction\`, \`video_caption\`, \`video_reconstruction\`, and \`tool_use\`.
+- Original source: workflow run `45336933362`, artifact `14894835517`, archive SHA-256 `47246c85500ed2647aacfd00187dacf4dedae1f10b180910ff55f71463851bd6`, source JSON SHA-256 `569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76`, source evidence SHA-256 `b60e5077767f79b1316635ed45343ed5c59ce2602f41d24759a25a386ea33e16`.
+- Adopted corrected-spec-3 artifact: run `46135570153`, artifact `15258954403`, name `onecore-v3-tokenizer-32000-adopted-45336933362`, size 787,772 bytes, archive SHA-256 `0fb1339bded0560673dc794b02e25e72b8c2014d940d02a63940147908e809b0`.
+- Tokenizer JSON bytes remain unchanged; vocabulary is 32,000; 591,525 external TRAIN text rows were used as the original fit evidence; validation/test rows used: 0; refit performed: false.
 
-## Split separation
+The immutable training request intentionally identifies the original tokenizer source artifact and source evidence. The training workflow validates that source pair, downloads it, then calls `adopt_v3_tokenizer` and `verify_v3_tokenizer` with the current `V3Config` before passing the re-attested tokenizer output to the runner. The source artifact and adopted artifact are therefore distinct provenance/output stages, not competing active tokenizers. The training workflow remains fail-closed; this documentation does not claim that an optimizer run has occurred.
 
-- \`train.jsonl\`: optimizer input only.
-- \`validation.jsonl\`: checkpoint selection and regression measurement.
-- \`test.jsonl\`: independent held-out measurement.
+## Five training families
 
-When a source provides only a training split, stable record-ID hashing assigns rows to train, validation and test. Published validation and test splits remain held out. The data gate checks record IDs, asset paths and identical asset hashes across splits.
+OneCore data is grouped into text, tool-use, image, waveform-audio and video families. These families share one semantic Transformer, one parameter set and one checkpoint lineage. Modality codecs and flow heads remain inside the same model.
 
-## Acquisition
+The pinned conversion report records the following external-only coverage:
 
-The same acquisition used by notebook 02 can be run on a GitHub runner:
+| Split | Text | Tool | Image | Audio | Video |
+|---|---:|---:|---:|---:|---:|
+| Train | 591,525 | 14,000 | 900 | 1,100 | 100 |
+| Validation | 22,552 | 400 | 10 | 165 | 10 |
+| Test | 22,758 | 400 | 10 | 148 | 10 |
 
-\`\`\`bash
-python -m onecore.acquire --root onecore-ai --profile initial
-\`\`\`
+The report records 654,088 converted records from 655,427 input rows, zero synthetic records added, 1,302 rows excluded as non-external, and 37 historical source rows not found. Do not describe this as complete restoration of every historical row.
 
-The module uses Hugging Face streaming, writes \`data/acquisition-report.json\`, and records metadata-only sources separately under \`data/metadata/\`. Sources that are unavailable in the current run do not stop other sources from being ingested. It does not download model weights.
+## Manifest contract and split isolation
 
-## Media preparation
+The canonical manifests are `train.jsonl`, `validation.jsonl` and `test.jsonl`. Each accepted record preserves its ID, task, split, source ID, immutable source revision, source-row SHA-256 and any media asset references. Media assets resolve beneath `data/assets/`.
 
-Audio features are normalized to mono 16 kHz and 80-bin log-mel arrays. Video ingestion samples up to four ordered frames per clip. A source row is emitted as a training example only when the corresponding media payload can be read; metadata-only rows are preserved separately rather than converted into invented visual content.
+Supported task labels include `text`, `tool_use`, `image_caption`, `image_reconstruction`, `audio_text`, `audio_reconstruction`, `video_caption` and `video_reconstruction`.
 
-The waveform decoder remains approximate (mel pseudoinverse plus Griffin–Lim), not a trained production vocoder.
+- `train.jsonl` is the only manifest consumed by optimizer updates.
+- `validation.jsonl` is reserved for diagnostics.
+- `test.jsonl` remains independent held-out evaluation data.
+- The 32K tokenizer fit used external TRAIN text rows only; validation/test rows were not used.
+- Manifest gates validate record identity, external provenance classification, split isolation, payload availability and asset hashes.
 
-## Real-training eligibility
+The `external` data class is a provenance classification, **not a license or commercial-use approval**.
 
-Only records classified as `external` are used to fit the tokenizer or enter optimizer updates. This applies to text, tool, image, audio, and video families. The tokenizer corpus is built from the same external-only training records as the optimizer sampler, and its class counts are recorded in checkpoint metadata and training reports.
+## Pinned corpus and source-registry snapshot
 
-Bootstrap, synthetic, and owner-curated records may remain in the repository for engineering smoke tests and diagnostics, but they are excluded from the real tokenizer corpus and optimizer inputs. Image, audio, and video training records still require readable media payloads; metadata-only catalogue rows remain outside the training manifests until their real payload is available. Validation and test stay held out and are never used for tokenizer fitting or gradient updates.
+The existing five-family corpus is stored in GitHub Actions artifact `14892594659` from run `45325008221`; its conversion report is artifact `14893020087`. The corpus snapshot contains manifests, source metadata and media payloads only. It is not model weights, optimizer state or a checkpoint. Do not reacquire this pinned corpus unless evidence shows the exact artifact is missing, expired or corrupt.
 
+`corpus-source-snapshot-45325008221.yaml` is the immutable registry snapshot used when creating the pinned corpus. It is used only by the explicit corpus-restore operation. `sources.yaml` is the current active acquisition registry.
 
+There is one verified setting difference for `stack_v2_code`:
 
-## Immutable external provenance
+- In the immutable corpus snapshot: `enabled: true`, `requires_access: true`, `required_for_training: false`.
+- In the current active `sources.yaml`: the same source has `enabled: false`, while the access and required-for-training flags remain the same.
 
-Every externally imported manifest row must retain a non-empty `source_id`, a pinned immutable `source_revision` (40–64 hexadecimal characters), and a 64-character `source_row_id_sha256`. Manifest validation rejects missing or malformed provenance, and split-integrity validation rejects the same source row appearing in more than one of train, validation, or test. These checks do not introduce a license filter and do not rewrite attribution or source-rights metadata.
+The pinned conversion report exposes aggregate task/family counts, not source-ID-level row counts. It therefore does not establish whether any `stack_v2_code` rows entered the corpus. Preserve the immutable snapshot and do not infer source inclusion, access approval or licensing from the registry flag.
+
+## Source access, licensing and commercial use
+
+The current registry has 58 source definitions: 48 enabled, 10 disabled and 10 marked `requires_access: true`. Access authorization and license permission are separate requirements.
+
+The source registry and manifest schema do not carry license, commercial-use or human-review evidence fields, and no source-license evidence/review file is tracked under `onecore-ai/`. Consequently, commercial rights for the corpus are **unverified**. Do not treat an external URL, source revision, row hash, enabled flag or `external` data class as permission to train or distribute commercially. Before commercial use, each source must undergo a documented human terms/rights review, including any access restrictions.
+
+## Streaming cursor
+
+`src/onecore/crawlers.py` provides the resumable streaming cursor used by the canonical data pipeline. Cursor identity includes the pipeline, source, configuration, split and immutable source revision; compatible historic cursor snapshots remain readable.
