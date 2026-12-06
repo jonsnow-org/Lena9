@@ -132,7 +132,7 @@ def verify_candidate_initialization_artifact(
             raise ValueError(f"candidate initialization run has an invalid {field}: {run.get(field)!r}")
     if run.get("head_branch") not in EXPECTED_BRANCHES:
             raise ValueError(f"candidate initialization run has an invalid head_branch: {run.get('head_branch')!r}")
-        head_sha = run.get("head_sha")
+    head_sha = run.get("head_sha")
     if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         raise ValueError("candidate initialization run is missing a valid head commit SHA")
     head_commit = run.get("head_commit")
