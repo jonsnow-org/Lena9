@@ -13,7 +13,8 @@ from urllib.request import Request, urlopen
 API_ROOT = "https://api.github.com/repos"
 EXPECTED_WORKFLOW_ID = 419034892
 EXPECTED_WORKFLOW_PATH = ".github/workflows/onecore-ci.yml"
-EXPECTED_BRANCH = "research/onecore-v3-implementation"
+EXPECTED_BRANCH = "main"
+EXPECTED_BRANCHES = ("main", "research/onecore-v3-implementation")
 VERIFY_JOB_NAME = "Verify the only OneCore model, architecture and tests"
 RESOURCE_BENCHMARK_PUSH_TAG = "[run-v3-resource-benchmark]"
 BENCHMARK_JOB_NAME = "Measure V3 CPU memory and throughput from existing artifacts"
@@ -70,7 +71,7 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
     expected_run_fields = {
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "path": EXPECTED_WORKFLOW_PATH,
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
         "status": "completed",
         "conclusion": "success",
     }
@@ -78,6 +79,8 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
         if run.get(field) != expected:
             raise ValueError(f"resource benchmark run has an invalid {field}: {run.get(field)!r}")
 
+    if run.get("head_branch") not in EXPECTED_BRANCHES:
+        raise ValueError(f"resource benchmark run has an invalid head_branch: {run.get('head_branch')!r}")
     event = run.get("event")
     trigger_tag = None
     if event == "push":
@@ -138,7 +141,7 @@ def verify_resource_benchmark_artifact(repo: str, run_id: str | int, token: str)
         "trigger_tag": trigger_tag,
         "run_status": "completed",
         "run_conclusion": "success",
-        "head_branch": EXPECTED_BRANCH,
+        "head_branch": run["head_branch"],
         "head_sha": head_sha,
         "verify_job_id": verify_job.get("id"),
         "benchmark_job_id": benchmark_job.get("id"),
@@ -163,7 +166,7 @@ def verify_resource_benchmark_report_binding(
         "repository": "jonsnow-org/Lena9",
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
         "run_status": "completed",
         "run_conclusion": "success",
         "artifact_expired": False,
@@ -171,6 +174,8 @@ def verify_resource_benchmark_report_binding(
     for field, expected in expected_metadata.items():
         if metadata.get(field) != expected:
             raise ValueError(f"verified resource artifact metadata has an invalid {field}")
+    if metadata.get("head_branch") not in EXPECTED_BRANCHES:
+        raise ValueError("verified resource artifact metadata has an invalid head_branch")
     event = metadata.get("event")
     if event == "push":
         if metadata.get("trigger_tag") != RESOURCE_BENCHMARK_PUSH_TAG:
@@ -210,7 +215,7 @@ def verify_resource_benchmark_report_binding(
         raise ValueError("resource benchmark report run id does not match verified artifact metadata")
     if report.get("github_repository") != metadata["repository"]:
         raise ValueError("resource benchmark report repository does not match verified artifact metadata")
-    if report.get("github_ref") != f"refs/heads/{EXPECTED_BRANCH}":
+    if report.get("github_ref") not in {f"refs/heads/{branch}" for branch in EXPECTED_BRANCHES}:
         raise ValueError("resource benchmark report ref does not match the canonical V3 branch")
     if report.get("github_sha") != head_sha:
         raise ValueError("resource benchmark report commit SHA does not match verified artifact metadata")
