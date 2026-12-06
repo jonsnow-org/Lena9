@@ -15,7 +15,8 @@ API_ROOT = "https://api.github.com/repos"
 EXPECTED_REPOSITORY = "jonsnow-org/Lena9"
 EXPECTED_WORKFLOW_ID = 419034892
 EXPECTED_WORKFLOW_PATH = ".github/workflows/onecore-ci.yml"
-EXPECTED_BRANCH = "research/onecore-v3-implementation"
+EXPECTED_BRANCH = "main"
+EXPECTED_BRANCHES = ("main", "research/onecore-v3-implementation")
 EXPECTED_VERIFY_JOB = "Verify the only OneCore model, architecture and tests"
 EXPECTED_DONOR_JOB = "Decompose and automatically select donor SwiGLU candidates"
 EXPECTED_RESOURCE_JOB = "Measure V3 CPU memory and throughput from existing artifacts"
@@ -124,12 +125,14 @@ def verify_candidate_initialization_artifact(
         "event": "push",
         "status": "completed",
         "conclusion": "success",
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
     }
     for field, expected in expected_run.items():
         if run.get(field) != expected:
             raise ValueError(f"candidate initialization run has an invalid {field}: {run.get(field)!r}")
-    head_sha = run.get("head_sha")
+    if run.get("head_branch") not in EXPECTED_BRANCHES:
+            raise ValueError(f"candidate initialization run has an invalid head_branch: {run.get('head_branch')!r}")
+        head_sha = run.get("head_sha")
     if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         raise ValueError("candidate initialization run is missing a valid head commit SHA")
     head_commit = run.get("head_commit")
@@ -185,7 +188,7 @@ def verify_candidate_initialization_artifact(
         "trigger_tags": ["[run-v3-donor-decomposition]", "[run-v3-resource-benchmark]"],
         "run_status": "completed",
         "run_conclusion": "success",
-        "head_branch": EXPECTED_BRANCH,
+        "head_branch": run["head_branch"],
         "head_sha": head_sha,
         "verify_job_id": verify_job["id"],
         "donor_job_id": donor_job["id"],
@@ -225,14 +228,16 @@ def verify_candidate_initialization_report(
         "trigger_tags": ["[run-v3-donor-decomposition]", "[run-v3-resource-benchmark]"],
         "run_status": "completed",
         "run_conclusion": "success",
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
         "artifact_name": f"{EXPECTED_INITIALIZATION_PREFIX}{metadata.get('run_id')}",
         "artifact_expired": False,
     }
     for field, expected in required_metadata.items():
         if metadata.get(field) != expected:
             raise ValueError(f"candidate initialization metadata has an invalid {field}")
-    if isinstance(metadata.get("run_id"), bool) or not isinstance(metadata.get("run_id"), int) or metadata["run_id"] <= 0:
+    if metadata.get("head_branch") not in EXPECTED_BRANCHES:
+            raise ValueError("candidate initialization metadata has an invalid head_branch")
+        if isinstance(metadata.get("run_id"), bool) or not isinstance(metadata.get("run_id"), int) or metadata["run_id"] <= 0:
         raise ValueError("candidate initialization metadata has an invalid run_id")
     if not isinstance(metadata.get("head_sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", metadata["head_sha"]):
         raise ValueError("candidate initialization metadata has an invalid head SHA")
