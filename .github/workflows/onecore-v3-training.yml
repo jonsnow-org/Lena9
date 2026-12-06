@@ -62,7 +62,7 @@ jobs:
   train:
     name: Train OneCore V3 from the pinned external corpus
     needs: verify
-    if: github.ref == 'refs/heads/research/onecore-v3-implementation' && inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && inputs.authorize_first_five_updates == true
+    if: (github.ref == 'refs/heads/research/onecore-v3-implementation' || github.ref == 'refs/heads/main')&& inputs.resource_benchmark_run_id != '' && inputs.checkpoint_audit_run_id != '' && inputs.authorize_first_five_updates == true
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
