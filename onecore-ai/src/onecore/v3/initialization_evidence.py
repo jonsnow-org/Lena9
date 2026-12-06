@@ -93,7 +93,7 @@ def _require_run_artifact(
         raise ValueError(f"required artifact has an invalid id: {name}")
     if isinstance(artifact.get("size_in_bytes"), bool) or not isinstance(artifact.get("size_in_bytes"), int) or artifact["size_in_bytes"] <= 0:
         raise ValueError(f"required artifact is empty or has an invalid size: {name}")
-    if not isinstance(artifact.get("digest"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]):
+    if not isinstance(artifact.get("digest"), str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]) or artifact["digest"] == "sha256:" + "0" * 64:
         raise ValueError(f"required artifact has no valid SHA-256 digest: {name}")
     if not isinstance(artifact.get("workflow_run"), dict) or artifact["workflow_run"].get("id") != run_id:
         raise ValueError(f"required artifact does not belong to the selected workflow run: {name}")
