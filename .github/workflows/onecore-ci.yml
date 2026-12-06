@@ -2,7 +2,7 @@ name: OneCore — single-model integrity and CPU gates
 
 on:
   push:
-    branches: [research/onecore-v3-implementation]
+    branches: [main, research/onecore-v3-implementation]
     paths:
       - "onecore-ai/**"
       - ".github/workflows/onecore-ci.yml"
