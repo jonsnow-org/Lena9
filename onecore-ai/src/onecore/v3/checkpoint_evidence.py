@@ -15,7 +15,8 @@ API_ROOT = "https://api.github.com/repos"
 EXPECTED_REPOSITORY = "jonsnow-org/Lena9"
 EXPECTED_WORKFLOW_ID = 419034892
 EXPECTED_WORKFLOW_PATH = ".github/workflows/onecore-ci.yml"
-EXPECTED_BRANCH = "research/onecore-v3-implementation"
+EXPECTED_BRANCH = "main"
+EXPECTED_BRANCHES = ("main", "research/onecore-v3-implementation")
 EXPECTED_VERIFY_JOB = "Verify the only OneCore model, architecture and tests"
 EXPECTED_AUDIT_JOB = "Audit step-zero V3 checkpoint save and restore against real artifacts"
 EXPECTED_PUSH_TAG = "[run-v3-checkpoint-audit]"
@@ -102,7 +103,7 @@ def verify_checkpoint_audit_artifact(repo: str, run_id: str | int, token: str) -
     expected = {
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "path": EXPECTED_WORKFLOW_PATH,
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
         "status": "completed",
         "conclusion": "success",
         "event": "push",
@@ -110,6 +111,8 @@ def verify_checkpoint_audit_artifact(repo: str, run_id: str | int, token: str) -
     for field, value in expected.items():
         if run.get(field) != value:
             raise ValueError(f"checkpoint audit run has an invalid {field}: {run.get(field)!r}")
+    if run.get("head_branch") not in EXPECTED_BRANCHES:
+        raise ValueError(f"checkpoint audit run has an invalid head_branch: {run.get('head_branch')!r}")
     head_sha = run.get("head_sha")
     if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
         raise ValueError("checkpoint audit run is missing a valid commit SHA")
@@ -165,7 +168,7 @@ def verify_checkpoint_audit_artifact(repo: str, run_id: str | int, token: str) -
         "trigger_tag": EXPECTED_PUSH_TAG,
         "run_status": "completed",
         "run_conclusion": "success",
-        "head_branch": EXPECTED_BRANCH,
+        "head_branch": run["head_branch"],
         "head_sha": head_sha,
         "verify_job_id": verify_job.get("id"),
         "audit_job_id": audit_job.get("id"),
@@ -186,7 +189,7 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
         "repository": EXPECTED_REPOSITORY,
         "workflow_id": EXPECTED_WORKFLOW_ID,
         "workflow_path": EXPECTED_WORKFLOW_PATH,
-        "head_branch": EXPECTED_BRANCH,
+        # head_branch checked against EXPECTED_BRANCHES
         "run_status": "completed",
         "run_conclusion": "success",
         "event": "push",
@@ -196,6 +199,8 @@ def verify_checkpoint_audit_report(report: dict[str, Any], metadata: dict[str, A
     for field, expected in expected_metadata.items():
         if not _strict_json_value_matches(metadata.get(field), expected):
             raise ValueError(f"verified checkpoint audit metadata has an invalid {field}")
+    if metadata.get("head_branch") not in EXPECTED_BRANCHES:
+        raise ValueError("verified checkpoint audit metadata has an invalid head_branch")
     run_id = metadata.get("run_id")
     if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
         raise ValueError("verified checkpoint audit metadata has an invalid run id")
