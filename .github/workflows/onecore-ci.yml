@@ -41,7 +41,7 @@ on:
         type: string
       run_v3_donor_decomposition:
         description: "Run OneCore v3 donor weight decomposition"
-         default: false
+        default: false
         required: false
         type: boolean
         
