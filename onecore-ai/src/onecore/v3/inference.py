@@ -93,6 +93,7 @@ class OneCoreV3Inference:
         expected_checkpoint_sha256: str,
         device: str | torch.device = "cpu",
         allow_untrained: bool = False,
+        quantize_cpu: bool = False,
     ) -> "OneCoreV3Inference":
         """Load only a hash-pinned checkpoint from a trusted OneCore artifact.
 
@@ -191,6 +192,11 @@ class OneCoreV3Inference:
         model.load_state_dict(model_state, strict=True)
         model.to(target_device)
         model.eval()
+        if quantize_cpu and target_device.type == "cpu":
+            from onecore.v3.quantization import configure_cpu_runtime, quantize_v3_for_cpu
+
+            configure_cpu_runtime()
+            model = quantize_v3_for_cpu(model)
         return cls(
             model,
             tokenizer,
@@ -355,7 +361,7 @@ class OneCoreV3Inference:
         prefix = torch.cat((
             torch.tensor([[self.config.special_id(BOS), self.config.special_id(IMAGE_START)]],
                          dtype=torch.long, device=self.device),
-            codes.reshape(1, -1),
+            codes.reshape(1, -1) + self.config.vision_start,
             torch.tensor([[self.config.special_id(IMAGE_END), self.config.special_id(TEXT_START)]],
                          dtype=torch.long, device=self.device),
         ), dim=1)
@@ -472,7 +478,7 @@ class OneCoreV3Inference:
             prefix = torch.cat((
                 torch.tensor([[self.config.special_id(BOS), self.config.special_id(AUDIO_START)]],
                              dtype=torch.long, device=self.device),
-                codes.reshape(1, -1),
+                codes.reshape(1, -1 + self.config.audio_start),
                 torch.tensor([[self.config.special_id(AUDIO_END), self.config.special_id(TEXT_START)]],
                              dtype=torch.long, device=self.device),
             ), dim=1)
