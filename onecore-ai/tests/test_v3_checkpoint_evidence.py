@@ -55,7 +55,7 @@ def test_checkpoint_evidence_accepts_exact_successful_tagged_audit_run(monkeypat
 
 @pytest.mark.parametrize(("field","value","message"), [
     ("workflow_id", 1, "workflow_id"), ("path", ".github/workflows/other.yml", "path"),
-    ("head_branch", "main", "head_branch"), ("status", "in_progress", "status"),
+    ("head_branch", "wrong-branch", "head_branch"), ("status", "in_progress", "status"),
     ("conclusion", "failure", "conclusion"), ("event", "workflow_dispatch", "event"),
     ("head_sha", "bad", "commit SHA"),
 ])
