@@ -26,3 +26,15 @@ The active 32K tokenizer is being re-attested from immutable artifact `148948355
 ## Execution status
 
 No optimizer update has been performed. No corrected-spec-3 CPU benchmark, step-zero real-artifact checkpoint audit, or held-out evaluation has passed. Keep the training workflow blocked. See `../docs/EXECUTIVE_HANDOVER.md`, `../docs/training-operations.md` and `../docs/ADR-corrected-spec-3.md` for current gates and provenance.
+## Additional CPU, tool, and donor modules
+
+- `quantization.py` (`onecore.v3.quantization`): CPU runtime configuration (`configure_cpu_runtime`), dynamic INT8 quantization on a copy of `nn.Linear` layers without altering the original module (`quantize_v3_for_cpu`), and CPU latency/size benchmarking (`benchmark_cpu_quantization`).
+- `tool_runtime.py` (`onecore.v3.tool_runtime`): deterministic tool-call parsing (`parse_tool_call`), allowlisted tools (`math_eval`, `json_extract`, `text_stats`), allowlist enforcement (`execute_tool_call`), and bounded two-step workflow evaluation (`evaluate_two_step_workflow`).
+- `donor_discovery.py` (`onecore.v3.donor_discovery`): curated SwiGLU CPU donor catalog (`CURATED_CPU_SWIGLU_DONORS`), compatibility ranking (`rank_donor_candidates`), and Hugging Face donor discovery with safe offline fallback (`discover_hf_swiglu_donors`).
+
+### Honest precision and training status
+
+- Base training weights remain in full precision (FP32); quantization helpers never overwrite or modify base weights.
+- INT8 dynamic quantization in `quantization.py` is strictly for CPU inference/benchmarking only.
+- The model is still pre-training (no training run or optimizer update has been completed yet).
+
