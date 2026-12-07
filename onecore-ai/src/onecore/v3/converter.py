@@ -759,7 +759,8 @@ def acquire_missing_media_rows(
                 scanned = 0
                 added = 0
                 try:
-                    stream = loader(repo, source.get("config"), split, revision)
+                    stream = loader(repo, source.get("config"), split, revision) 
+                   stream = _enable_source_image_identity_decoding(stream, source) 
                     for index, row in enumerate(stream):
                         scanned += 1
                         if scanned > max_scan_rows_per_source_split:
