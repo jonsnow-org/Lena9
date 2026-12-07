@@ -335,7 +335,7 @@ def evaluate_two_step_workflow(
         first_result = _run_step(workflow[0], context=workflow_context)
         if workflow_context is not None and first_result.get("ok") and isinstance(first_result.get("result"), dict):
             workflow_context.update(first_result["result"])
-        second_result = _run_step(workflow[1], context=workflow_context), step_results=[first_result]
+        second_result = _run_step(workflow[1], context=workflow_context, step_results=[first_result])
         step_results = [first_result, second_result]
         workflow_ok = all(res["ok"] for res in step_results)
         if workflow_ok:
