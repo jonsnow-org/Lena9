@@ -361,7 +361,7 @@ class OneCoreV3Inference:
         prefix = torch.cat((
             torch.tensor([[self.config.special_id(BOS), self.config.special_id(IMAGE_START)]],
                          dtype=torch.long, device=self.device),
-            codes.reshape(1, -1) + self.config.vision_start,
+            codes.reshape(1, -1),
             torch.tensor([[self.config.special_id(IMAGE_END), self.config.special_id(TEXT_START)]],
                          dtype=torch.long, device=self.device),
         ), dim=1)
@@ -478,7 +478,7 @@ class OneCoreV3Inference:
             prefix = torch.cat((
                 torch.tensor([[self.config.special_id(BOS), self.config.special_id(AUDIO_START)]],
                              dtype=torch.long, device=self.device),
-                codes.reshape(1, -1 + self.config.audio_start),
+                codes.reshape(1, -1),
                 torch.tensor([[self.config.special_id(AUDIO_END), self.config.special_id(TEXT_START)]],
                              dtype=torch.long, device=self.device),
             ), dim=1)
