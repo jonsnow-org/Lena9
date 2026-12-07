@@ -2070,7 +2070,7 @@ def _evaluate_direct_mlp_grafts(
         "distillation": False,
     }
 
-def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidate_output: str | Path | None = None, run_id: str = "") -> dict[str, Any]:
+def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidate_output: str | Path | None = None, run_id: str = "", donor_repo: str | None = None) -> dict[str, Any]:
     from huggingface_hub import HfApi, hf_hub_download
     from safetensors import safe_open
     from tokenizers import Tokenizer
@@ -2084,12 +2084,12 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
     cfg = V3Config()
     if not cfg.is_canonical or Tokenizer.from_file(str(tokenizer_path)).get_vocab_size()!=cfg.text_vocab_size:
         raise ValueError("OneCore corrected-spec-3 configuration/tokenizer mismatch")
-    api = HfApi()
-    if str(api.model_info(DONOR_REPO, revision=DONOR_REVISION).sha) != DONOR_REVISION:
+    api = HfApi(); active_donor_repo = donor_repo or DONOR_REPO; active_revision = DONOR_REVISION if active_donor_repo == DONOR_REPO else str(api.model_info(active_donor_repo).sha)
+    if active_donor_repo == DONOR_REPO and str(api.model_info(active_donor_repo, revision=active_revision).sha) != DONOR_REVISION:
         raise ValueError("donor revision no longer matches pinned immutable revision")
-    config_path = hf_hub_download(DONOR_REPO,"config.json",revision=DONOR_REVISION)
-    weight_path = Path(hf_hub_download(DONOR_REPO,"model.safetensors",revision=DONOR_REVISION))
-    if weight_path.stat().st_size!=DONOR_BYTES or sha256_file(weight_path)!=DONOR_SHA256:
+    config_path = hf_hub_download(active_donor_repo,"config.json",revision=active_revision)
+    weight_path = Path(hf_hub_download(active_donor_repo, "model.safetensors", revision=active_revision))
+    if active_donor_repo == DONOR_REPO and (weight_path.stat().st_size!=DONOR_BYTES or sha256_file(weight_path)!=DONOR_SHA256):
         raise ValueError("donor safetensors size or SHA-256 mismatch")
     donor_cfg=json.loads(Path(config_path).read_text())
     expected={"model_type":"qwen3","hidden_size":1024,"num_hidden_layers":28,
@@ -2107,8 +2107,8 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
                     raise ValueError(f"unexpected donor tensor shape: {name}")
     docs, sample_sha, data_revision=_probe_documents(DOCS)
     calibration_docs, selection_docs, heldout_docs=docs[:36],docs[36:48],docs[48:]
-    donor_tokenizer=AutoTokenizer.from_pretrained(DONOR_REPO,revision=DONOR_REVISION,use_fast=True,trust_remote_code=False)
-    model=AutoModel.from_pretrained(DONOR_REPO,revision=DONOR_REVISION,torch_dtype=torch.float32,
+    donor_tokenizer=AutoTokenizer.from_pretrained(active_donor_repo,revision=active_revision,use_fast=True,trust_remote_code=False)
+    model=AutoModel.from_pretrained(active_donor_repo,revision=active_revision,torch_dtype=torch.float32,
                                     low_cpu_mem_usage=True,use_safetensors=True,trust_remote_code=False,
                                     attn_implementation="eager").to("cpu")
     cal=_capture_inputs(model,donor_tokenizer,calibration_docs)
@@ -2212,7 +2212,7 @@ def run_decomposition(tokenizer_path: str | Path, expected_sha: str, *, candidat
     gc.collect()
     return {
         "format_version":6,"status":"completed_real_weight_decomposition",
-        "donor":{"repo_id":DONOR_REPO,"revision":DONOR_REVISION,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
+        "donor":{"repo_id":active_donor_repo,"revision":active_revision,"weight_bytes":DONOR_BYTES,"weight_sha256":DONOR_SHA256,
                  "architecture":donor_cfg},
         "probe_data":{"repo_id":PROBE_REPO,"config":PROBE_CONFIG,"split":PROBE_SPLIT,"revision":data_revision,
                       "documents":DOCS,"calibration_documents":36,"selection_documents":12,"heldout_documents":48,
@@ -2250,11 +2250,11 @@ def main(argv=None):
     parser.add_argument("--v3-tokenizer",required=True); parser.add_argument("--v3-tokenizer-sha256",required=True)
     parser.add_argument("--output",required=True)
     parser.add_argument("--candidate-output")
-    parser.add_argument("--run-id",default="manual-decomposition")
-    args=parser.parse_args(argv)
+    parser.add_argument("--run-id",default="manual-decomposition"); parser.add_argument("--auto-discover-donor",action="store_true"); parser.add_argument("--donor-repo",default=None)
+    args=parser.parse_args(argv); from onecore.v3.donor_discovery import discover_hf_swiglu_donors, rank_donor_candidates; donor_repo=rank_donor_candidates(discover_hf_swiglu_donors())[0]["model_id"] if args.auto_discover_donor else args.donor_repo
     report=run_decomposition(
         args.v3_tokenizer,args.v3_tokenizer_sha256,
-        candidate_output=args.candidate_output,run_id=args.run_id,
+        candidate_output=args.candidate_output,run_id=args.run_id,**({"donor_repo":donor_repo} if donor_repo is not None else {}),
     )
     output=Path(args.output).resolve(); output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text(json.dumps(report,ensure_ascii=False,indent=2,sort_keys=True,allow_nan=False)+"\n",encoding="utf-8")
