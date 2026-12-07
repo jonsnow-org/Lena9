@@ -118,7 +118,7 @@ def test_resource_evidence_accepts_only_a_successful_manual_v3_benchmark_legacy_
         ("workflow_id", 999, "workflow_id"),
         ("path", ".github/workflows/other.yml", "path"),
         ("event", "schedule", "unsupported event"),
-        ("head_branch", "main", "head_branch"),
+        ("head_branch", "wrong-branch", "head_branch"),
         ("status", "in_progress", "status"),
         ("conclusion", "failure", "conclusion"),
         ("head_sha", "not-a-commit", "commit SHA"),
@@ -251,7 +251,7 @@ def test_resource_evidence_rejects_push_metadata_without_the_required_tag():
     [
         ("github_run_id", "999999", "run id"),
         ("github_repository", "other/repository", "repository"),
-        ("github_ref", "refs/heads/main", "ref"),
+        ("github_ref", "refs/heads/wrong-branch", "ref"),
         ("github_sha", "f" * 40, "commit SHA"),
     ],
 )
