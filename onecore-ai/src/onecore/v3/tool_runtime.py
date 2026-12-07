@@ -264,8 +264,30 @@ def _normalize_workflows(steps: Sequence[Any]) -> list[list[Any]]:
         return [list(steps)]
     return [list(steps[i : i + 2]) for i in range(0, len(steps), 2)]
 
-
-def _run_step(step: Any, context: dict[str, Any] | None = None) -> dict[str, Any]:
+def _resolve_step_references(value: Any, context: dict[str, Any] | None, step_results: Sequence[dict[str, Any]] | None) -> Any:
+    if isinstance(value, dict):
+        return {k: _resolve_step_references(v, context, step_results) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_step_references(item, context, step_results) for item in value]
+    if isinstance(value, str):
+        if value == "$context":
+            return dict(context) if context is not None else {}
+        if step_results:
+            exact_match = re.fullmatch(r"\$step(\d+)\.result", value)
+            if exact_match:
+                step_idx = int(exact_match.group(1)) - 1
+                if 0 <= step_idx < len(step_results):
+                    return step_results[step_idx].get("result")
+            def _replace_step_ref(match: re.Match[str]) -> str:
+                step_idx = int(match.group(1)) - 1
+                if 0 <= step_idx < len(step_results):
+                    res = step_results[step_idx].get("result")
+                    return json.dumps(res) if isinstance(res, (dict, list)) else str(res)
+                return match.group(0)
+            return re.sub(r"\$step(\d+)\.result", _replace_step_ref, value)
+    return value
+    
+def _run_step(step: Any, context: dict[str, Any] | None = None, step_results: Sequence[dict[str, Any]] | None = None) -> dict[str, Any]:
     if isinstance(step, dict) and "ok" in step and "tool" not in step and "name" not in step:
         return {
             "ok": bool(step["ok"]),
@@ -275,7 +297,13 @@ def _run_step(step: Any, context: dict[str, Any] | None = None) -> dict[str, Any
         }
     if context and isinstance(step, dict):
         step = {**step, "context": {**context, **step["context"]}} if isinstance(step.get("context"), dict) else {**step, "context": dict(context)}
-        return execute_tool_call(step)
+    if isinstance(step, dict):
+        step = dict(step)
+        if "arguments" in step:
+            step["arguments"] = _resolve_step_references(step["arguments"], context, step_results)
+        elif "args" in step:
+            step["args"] = _resolve_step_references(step["args"], context, step_results)
+    return execute_tool_call(step)
 
 
 def evaluate_two_step_workflow(
@@ -307,7 +335,7 @@ def evaluate_two_step_workflow(
         first_result = _run_step(workflow[0], context=workflow_context)
         if workflow_context is not None and first_result.get("ok") and isinstance(first_result.get("result"), dict):
             workflow_context.update(first_result["result"])
-        second_result = _run_step(workflow[1], context=workflow_context)
+        second_result = _run_step(workflow[1], context=workflow_context), step_results=[first_result]
         step_results = [first_result, second_result]
         workflow_ok = all(res["ok"] for res in step_results)
         if workflow_ok:
