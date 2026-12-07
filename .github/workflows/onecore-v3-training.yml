@@ -110,7 +110,7 @@ jobs:
               "tokenizer_train_manifest_sha256": "d499968cdd5e1869ae7b5d9866261e8aad8fe091ad9096b13067bfb6a83f9205",
               "tokenizer_external_text_rows_sha256": "6d60d6a07fbd82932373c449735d1b73cd882bcd14390e07a60400c2cc97e720",
               "tokenizer_validation_or_test_rows_used": 0,
-              "v2_tokenizer_imported": false,
+              "v2_tokenizer_imported": False,
               "tokenizer_fit_revision": 605,
               "conversion_report_artifact_name": "onecore-v3-conversion-report-45325008221",
           }
