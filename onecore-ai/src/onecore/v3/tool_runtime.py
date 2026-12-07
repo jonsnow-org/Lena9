@@ -317,7 +317,7 @@ def evaluate_two_step_workflow(
 
     details: list[dict[str, Any]] = []
     successful_workflows = 0
-        final_result: Any = None
+    final_result: Any = None
     for idx, workflow in enumerate(workflows):
         if len(workflow) != 2:
             details.append(
