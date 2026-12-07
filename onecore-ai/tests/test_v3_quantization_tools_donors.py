@@ -1,0 +1,123 @@
+import urllib.error
+import urllib.request
+
+import pytest
+import torch
+import torch.nn as nn
+
+from onecore.v3.donor_discovery import (
+    CURATED_CPU_SWIGLU_DONORS,
+    discover_hf_swiglu_donors,
+    rank_donor_candidates,
+)
+from onecore.v3.quantization import (
+    benchmark_cpu_quantization,
+    configure_cpu_runtime,
+    quantize_v3_for_cpu,
+)
+from onecore.v3.tool_runtime import (
+    evaluate_two_step_workflow,
+    execute_tool_call,
+    json_extract,
+    math_eval,
+    parse_tool_call,
+    text_stats,
+)
+
+
+def test_quantization_configure_quantize_and_benchmark() -> None:
+    configure_cpu_runtime(threads=2)
+    assert torch.get_num_threads() == 2
+
+    linear = nn.Linear(16, 8)
+    original_weight = linear.weight.detach().clone()
+    original_bias = linear.bias.detach().clone()
+
+    quantized = quantize_v3_for_cpu(linear)
+    assert quantized is not linear
+    assert linear.weight.dtype == torch.float32
+    assert torch.equal(linear.weight, original_weight)
+    assert torch.equal(linear.bias, original_bias)
+
+    sample = torch.randn(2, 16)
+    output = quantized(sample)
+    assert output.shape == (2, 8)
+
+    metrics = benchmark_cpu_quantization(linear, sample, num_runs=2)
+    for key in (
+        "fp32_size_mb",
+        "quantized_size_mb",
+        "fp32_latency_ms",
+        "quantized_latency_ms",
+    ):
+        assert key in metrics
+        assert metrics[key] >= 0.0
+
+
+def test_tool_runtime_parsing_tools_allowlist_and_workflow() -> None:
+    parsed = parse_tool_call(
+        '```json\n{"tool": "math_eval", "arguments": {"expression": "2 + 3 * 4"}}\n```'
+    )
+    assert parsed["tool"] == "math_eval"
+    assert parsed["arguments"]["expression"] == "2 + 3 * 4"
+
+    assert math_eval("2 + 3 * 4") == 14
+    with pytest.raises(ValueError):
+        math_eval("__import__('os').system('echo hi')")
+
+    payload = {"items": [{"price": 25}, {"price": 42}]}
+    assert json_extract(payload, "items[1].price") == 42
+
+    stats = text_stats("Hello world.\nSecond line!")
+    assert stats["word_count"] == 4
+    assert stats["line_count"] == 2
+    assert stats["sentence_count"] == 2
+    assert stats["char_count"] > stats["char_count_no_spaces"]
+
+    disallowed = execute_tool_call({"tool": "shell_exec", "arguments": {"cmd": "ls"}})
+    assert disallowed["ok"] is False
+    assert disallowed["result"] is None
+    assert "allowlist" in (disallowed["error"] or "").lower()
+
+    workflow = evaluate_two_step_workflow(
+        steps=[
+            {
+                "tool": "json_extract",
+                "arguments": {"data": "$context", "path": "order.total"},
+            },
+            {
+                "tool": "math_eval",
+                "arguments": {"expression": "$step1.result * 2"},
+            },
+        ],
+        initial_context={"order": {"total": 21}},
+    )
+    assert workflow["ok"] is True
+    assert workflow["final_result"] == 42
+
+
+def test_donor_discovery_curated_ranking_and_offline_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert len(CURATED_CPU_SWIGLU_DONORS) > 0
+    assert all(donor.get("swiglu") is True for donor in CURATED_CPU_SWIGLU_DONORS)
+
+    ranked = rank_donor_candidates(
+        CURATED_CPU_SWIGLU_DONORS,
+        target_width=1024,
+        target_intermediate=2730,
+    )
+    assert len(ranked) == len(CURATED_CPU_SWIGLU_DONORS)
+    assert ranked[0]["rank"] == 1
+    assert ranked[0]["compatibility_score"] >= ranked[-1]["compatibility_score"]
+    assert "estimated_cpu_ram_gb" in ranked[0]
+    assert "arch_mismatch_score" in ranked[0]
+
+    def _offline_urlopen(*args, **kwargs):
+        raise urllib.error.URLError("network disabled in test")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _offline_urlopen)
+    fallback = discover_hf_swiglu_donors(max_params=1_200_000_000, limit=3)
+    assert 0 < len(fallback) <= 3
+    assert all(item["param_count"] <= 1_200_000_000 for item in fallback)
+    assert all(item.get("swiglu") is True for item in fallback)
