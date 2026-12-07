@@ -317,7 +317,7 @@ def evaluate_two_step_workflow(
 
     details: list[dict[str, Any]] = []
     successful_workflows = 0
-
+        final_result: Any = None
     for idx, workflow in enumerate(workflows):
         if len(workflow) != 2:
             details.append(
@@ -336,6 +336,7 @@ def evaluate_two_step_workflow(
         if workflow_context is not None and first_result.get("ok") and isinstance(first_result.get("result"), dict):
             workflow_context.update(first_result["result"])
         second_result = _run_step(workflow[1], context=workflow_context, step_results=[first_result])
+        final_result = second_result.get("result")
         step_results = [first_result, second_result]
         workflow_ok = all(res["ok"] for res in step_results)
         if workflow_ok:
@@ -359,5 +360,6 @@ def evaluate_two_step_workflow(
         "threshold_key": "tool_behavior_regression_floor",
         "passed": total_workflows > 0 and success_rate >= threshold,
         "ok": total_workflows > 0 and successful_workflows == total_workflows and success_rate >= threshold,
+        "final_result": final_result,
         "details": details,
     }
