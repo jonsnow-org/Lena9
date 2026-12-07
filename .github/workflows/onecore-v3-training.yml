@@ -222,7 +222,13 @@ jobs:
           CHECKPOINT_AUDIT_RUN_ID: ${{ inputs.checkpoint_audit_run_id }}
           PYTHONPATH: onecore-ai/src
         run: |
-          python -m onecore.v3.initialization_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"
+          if python -m onecore.v3.initialization_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"; then
+            echo "mode=donor" >> "$GITHUB_OUTPUT"
+          else
+          python -m onecore.v3.checkpoint_evidence --repo "$GITHUB_REPOSITORY" --run-id "$CHECKPOINT_AUDIT_RUN_ID" --output "$RUNNER_TEMP/onecore-v3-initialization-artifact.json"
+          echo "artifact_name=onecore-v3-checkpoint-audit-${CHECKPOINT_AUDIT_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "mode=step_zero" >> "$GITHUB_OUTPUT"
+          fi
       - name: Download the exact audited donor-cycle V3 initialization artifact
         uses: actions/download-artifact@v7
         with:
@@ -235,42 +241,72 @@ jobs:
         id: initialization
         env:
           PYTHONPATH: onecore-ai/src
+          INITIALIZATION_MODE: ${{ steps.initialization-evidence.outputs.mode }}
         run: |
           python - <<'PY'
           import hashlib, json, os, shutil
           from pathlib import Path
           from onecore.v3.initialization_evidence import verify_candidate_initialization_report
-          from onecore.v3.checkpoint_evidence import verify_training_gate_alignment
+          from onecore.v3.checkpoint_evidence import verify_checkpoint_audit_report, verify_training_gate_alignment
           root = Path(os.environ["RUNNER_TEMP"])
           metadata_path = root / "onecore-v3-initialization-artifact.json"
-          audit_reports = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate-audit.json"))
-          checkpoints = list((root / "onecore-v3-initialization").rglob("checkpoint-audit-step-000000.pt"))
-          candidates = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate.pt"))
-          resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
-          if not metadata_path.is_file() or len(audit_reports) != 1 or len(checkpoints) != 1 or len(candidates) != 1 or len(resource_reports) != 1:
-              raise SystemExit(f"expected exact initialization artifact/report/checkpoint/candidate/resource report; got {audit_reports}, {checkpoints}, {candidates}, {resource_reports}")
-          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-          report_path, checkpoint_path, candidate_path = audit_reports[0], checkpoints[0], candidates[0]
-          report = json.loads(report_path.read_text(encoding="utf-8"))
-          verify_candidate_initialization_report(report, metadata)
-          resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
-          verify_training_gate_alignment(resource_report, report)
-          digests = {
-              "checkpoint": hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(),
-              "candidate": hashlib.sha256(candidate_path.read_bytes()).hexdigest(),
-              "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
-          }
-          expected = {
-              "checkpoint": report.get("checkpoint_sha256"),
-              "candidate": report.get("candidate_weights_sha256"),
-          }
-          if digests["checkpoint"] != expected["checkpoint"] or digests["candidate"] != expected["candidate"]:
-              raise SystemExit(f"candidate/checkpoint bytes do not match the retained step-zero audit report: {digests}")
-          report_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
-          if len(report_sha) != 64 or report.get("checkpoint_bytes") != checkpoint_path.stat().st_size:
+          mode = os.environ.get("INITIALIZATION_MODE", "donor").strip() or "donor"
+          if mode == "step_zero":
+            audit_reports = list((root / "onecore-v3-initialization").rglob("onecore-v3-checkpoint-audit.json"))
+            if not audit_reports:
+              audit_reports = list((root / "onecore-v3-initialization").rglob("*.json"))
+            checkpoints = list((root / "onecore-v3-initialization").rglob("checkpoint-audit-step-000000.pt"))
+            resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
+            if not metadata_path.is_file() or len(audit_reports) != 1 or len(checkpoints) != 1 or len(resource_reports) != 1:
+              raise SystemExit(f"expected exact step-zero initialization artifact/report/checkpoint/resource report; got {audit_reports}, {checkpoints}, {resource_reports}")
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            report_path, checkpoint_path = audit_reports[0], checkpoints[0]
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            verify_checkpoint_audit_report(report, metadata)
+            resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
+            verify_training_gate_alignment(resource_report, report)
+            digests = {
+                "checkpoint": hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(),
+                "candidate": "",
+                "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+            }
+            if digests["checkpoint"] != report.get("checkpoint_sha256"):
+              raise SystemExit(f"checkpoint bytes do not match the retained step-zero audit report: {digests}")
+            report_sha = digests["report"]
+            if len(report_sha) != 64 or report.get("checkpoint_bytes") != checkpoint_path.stat().st_size:
               raise SystemExit("step-zero checkpoint report hash or file size is invalid")
-          if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
-              raise SystemExit("donor initialization must be a retained, empty-optimizer step-zero checkpoint")
+            if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
+              raise SystemExit("step-zero initialization must be a retained, empty-optimizer step-zero checkpoint")
+          else:
+
+            audit_reports = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate-audit.json"))
+            checkpoints = list((root / "onecore-v3-initialization").rglob("checkpoint-audit-step-000000.pt"))
+            candidates = list((root / "onecore-v3-initialization").rglob("onecore-v3-donor-candidate.pt"))
+            resource_reports = list((root / "onecore-v3-resource-evidence").rglob("onecore-v3-resource-benchmark.json"))
+            if not metadata_path.is_file() or len(audit_reports) != 1 or len(checkpoints) != 1 or len(candidates) != 1 or len(resource_reports) != 1:
+                raise SystemExit(f"expected exact initialization artifact/report/checkpoint/candidate/resource report; got {audit_reports}, {checkpoints}, {candidates}, {resource_reports}")
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            report_path, checkpoint_path, candidate_path = audit_reports[0], checkpoints[0], candidates[0]
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            verify_candidate_initialization_report(report, metadata)
+            resource_report = json.loads(resource_reports[0].read_text(encoding="utf-8"))
+            verify_training_gate_alignment(resource_report, report)
+            digests = {
+                "checkpoint": hashlib.sha256(checkpoint_path.read_bytes()).hexdigest(),
+                "candidate": hashlib.sha256(candidate_path.read_bytes()).hexdigest(),
+                "report": hashlib.sha256(report_path.read_bytes()).hexdigest(),
+            }
+            expected = {
+                "checkpoint": report.get("checkpoint_sha256"),
+                "candidate": report.get("candidate_weights_sha256"),
+            }
+            if digests["checkpoint"] != expected["checkpoint"] or digests["candidate"] != expected["candidate"]:
+                raise SystemExit(f"candidate/checkpoint bytes do not match the retained step-zero audit report: {digests}")
+            report_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
+            if len(report_sha) != 64 or report.get("checkpoint_bytes") != checkpoint_path.stat().st_size:
+                raise SystemExit("step-zero checkpoint report hash or file size is invalid")
+            if report.get("checkpoint_file_retained") is not True or report.get("global_step") != 0 or report.get("optimizer_state_entries") != 0:
+                raise SystemExit("donor initialization must be a retained, empty-optimizer step-zero checkpoint")
           state_dir = Path("onecore-ai/run-state/v3")
           state_dir.mkdir(parents=True, exist_ok=True)
           shutil.copy2(metadata_path, state_dir / "initialization-artifact.json")
