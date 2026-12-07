@@ -121,3 +121,28 @@ def test_donor_discovery_curated_ranking_and_offline_fallback(
     assert 0 < len(fallback) <= 3
     assert all(item["param_count"] <= 1_200_000_000 for item in fallback)
     assert all(item.get("swiglu") is True for item in fallback)
+
+def test_v3_inference_quantize_cpu_and_modality_offsets() -> None:
+    import inspect
+    from onecore.v3.inference import OneCoreV3Inference
+
+    sig = inspect.signature(OneCoreV3Inference.from_checkpoint)
+    assert "quantize_cpu" in sig.parameters
+    assert sig.parameters["quantize_cpu"].default is False
+
+    from_ckpt_src = inspect.getsource(OneCoreV3Inference.from_checkpoint)
+    assert "configure_cpu_runtime()" in from_ckpt_src
+    assert "quantize_v3_for_cpu(model)" in from_ckpt_src
+
+    configure_cpu_runtime()
+    dummy_model = nn.Sequential(nn.Linear(16, 16), nn.ReLU(), nn.Linear(16, 8))
+    quantized_model = quantize_v3_for_cpu(dummy_model)
+    assert quantized_model is not dummy_model
+    out = quantized_model(torch.randn(1, 16))
+    assert out.shape == (1, 8)
+
+    describe_src = inspect.getsource(OneCoreV3Inference.describe_image)
+    assert "self.config.vision_start" in describe_src
+
+    transcribe_src = inspect.getsource(OneCoreV3Inference.transcribe_audio)
+    assert "self.config.audio_start" in transcribe_src
