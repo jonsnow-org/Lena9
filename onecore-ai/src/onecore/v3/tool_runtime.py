@@ -265,7 +265,7 @@ def _normalize_workflows(steps: Sequence[Any]) -> list[list[Any]]:
     return [list(steps[i : i + 2]) for i in range(0, len(steps), 2)]
 
 
-def _run_step(step: Any) -> dict[str, Any]:
+def _run_step(step: Any, context: dict[str, Any] | None = None) -> dict[str, Any]:
     if isinstance(step, dict) and "ok" in step and "tool" not in step and "name" not in step:
         return {
             "ok": bool(step["ok"]),
@@ -273,12 +273,15 @@ def _run_step(step: Any) -> dict[str, Any]:
             "result": step.get("result"),
             "error": step.get("error"),
         }
-    return execute_tool_call(step)
+    if context and isinstance(step, dict):
+        step = {**step, "context": {**context, **step["context"]}} if isinstance(step.get("context"), dict) else {**step, "context": dict(context)}
+        return execute_tool_call(step)
 
 
 def evaluate_two_step_workflow(
     steps: Sequence[Any],
     thresholds_path: Path | str | None = None,
+    initial_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evaluate two-step tool-behavior success rate against promotion-thresholds.json."""
     workflows = _normalize_workflows(steps)
@@ -299,7 +302,13 @@ def evaluate_two_step_workflow(
             )
             continue
 
-        step_results = [_run_step(workflow[0]), _run_step(workflow[1])]
+        
+        workflow_context = dict(initial_context) if initial_context is not None else None
+        first_result = _run_step(workflow[0], context=workflow_context)
+        if workflow_context is not None and first_result.get("ok") and isinstance(first_result.get("result"), dict):
+            workflow_context.update(first_result["result"])
+        second_result = _run_step(workflow[1], context=workflow_context)
+        step_results = [first_result, second_result]
         workflow_ok = all(res["ok"] for res in step_results)
         if workflow_ok:
             successful_workflows += 1
