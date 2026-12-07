@@ -237,7 +237,7 @@ def verify_candidate_initialization_report(
             raise ValueError(f"candidate initialization metadata has an invalid {field}")
     if metadata.get("head_branch") not in EXPECTED_BRANCHES:
             raise ValueError("candidate initialization metadata has an invalid head_branch")
-        if isinstance(metadata.get("run_id"), bool) or not isinstance(metadata.get("run_id"), int) or metadata["run_id"] <= 0:
+    if isinstance(metadata.get("run_id"), bool) or not isinstance(metadata.get("run_id"), int) or metadata["run_id"] <= 0:
         raise ValueError("candidate initialization metadata has an invalid run_id")
     if not isinstance(metadata.get("head_sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", metadata["head_sha"]):
         raise ValueError("candidate initialization metadata has an invalid head SHA")
