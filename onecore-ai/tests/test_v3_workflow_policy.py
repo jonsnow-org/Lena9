@@ -21,7 +21,7 @@ def test_onecore_has_one_canonical_model_and_no_parallel_legacy_model():
 
 def test_canonical_ci_runs_on_the_only_active_branch_and_restore_is_explicit():
     workflow = (WORKFLOWS / "onecore-ci.yml").read_text(encoding="utf-8")
-    assert "branches: [research/onecore-v3-implementation]" in workflow
+    assert "branches: [main, research/onecore-v3-implementation]" in workflow
     assert "workflow_dispatch:" in workflow
     assert "restore_v3_corpus:" in workflow and "benchmark_v3_resources:" in workflow
     assert "inputs.restore_v3_corpus == true" in workflow
