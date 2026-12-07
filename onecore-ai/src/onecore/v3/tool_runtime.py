@@ -330,5 +330,6 @@ def evaluate_two_step_workflow(
         "threshold": threshold,
         "threshold_key": "tool_behavior_regression_floor",
         "passed": total_workflows > 0 and success_rate >= threshold,
+        "ok": total_workflows > 0 and successful_workflows == total_workflows and success_rate >= threshold,
         "details": details,
     }
