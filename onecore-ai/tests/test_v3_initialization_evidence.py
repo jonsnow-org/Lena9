@@ -154,7 +154,7 @@ def test_initialization_evidence_accepts_a_dynamic_successful_run(monkeypatch):
     ("field", "value"),
     [
         ("workflow_id", 1),
-        ("head_branch", "main"),
+        ("head_branch", "wrong-branch"),
         ("head_sha", "0" * 40),
         ("status", "in_progress"),
         ("conclusion", "failure"),
