@@ -59,9 +59,10 @@ def inspect_and_try_decompose_donors(
     top_donor_id = None
     if ranked_donors:
         first = ranked_donors[0]
-       top_donor_id = getattr(first, "model_id", None) or getattr(first, "repo_id", None) or ( 
-            (first.get("model_id") or first.get("repo_id")) if isinstance(first, dict) else str(first)
-        )
+       if isinstance(first, dict):
+           top_donor_id = first.get("model_id") or first.get("repo_id")
+       else:
+           top_donor_id = getattr(first, "model_id", None) or getattr(first, "repo_id", None) or str(first)
 
     decomposition_result: dict[str, Any] = {
         "candidate_count": len(candidates),
