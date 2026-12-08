@@ -1,4 +1,5 @@
 from __future__ import annotations
+import gc
 
 import glob
 import hashlib
@@ -58,8 +59,8 @@ def inspect_and_try_decompose_donors(
     top_donor_id = None
     if ranked_donors:
         first = ranked_donors[0]
-        top_donor_id = getattr(first, "repo_id", None) or (
-            first.get("repo_id") if isinstance(first, dict) else str(first)
+       top_donor_id = getattr(first, "model_id", None) or getattr(first, "repo_id", None) or ( 
+            (first.get("model_id") or first.get("repo_id")) if isinstance(first, dict) else str(first)
         )
 
     decomposition_result: dict[str, Any] = {
@@ -201,13 +202,16 @@ def main() -> None:
 
         metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         if isinstance(metrics, dict):
-            loss_val = float(metrics.get("total_loss", metrics.get("loss", 0.0)))
+            loss_val = float(metrics.get("total", metrics.get("text/language_loss", 0.0)))
+            lang_loss = float(metrics.get("text/language_loss", 0.0))
+            tldm_loss = float(metrics.get("text/tldm_loss", 0.0))
+            grad_norm = float(metrics.get("gradient_norm", 0.0))
         else:
             loss_val = float(metrics)
-
+            lang_loss = tldm_loss = grad_norm = 0.0
         if step % LOG_EVERY == 0 or step == TOTAL_STEPS:
-            loss_history.append({"step": step, "loss": loss_val})
-            print(f"[OneCore v3] step={step}/{TOTAL_STEPS} loss={loss_val:.6f}")
+            loss_history.append({"step": step, "loss": loss_val, "text/language_loss": lang_loss, "text/tldm_loss": tldm_loss, "gradient_norm": grad_norm})
+            print(f"[OneCore v3] step={step}/{TOTAL_STEPS} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f})
 
         if step % SAVE_EVERY == 0 or step == TOTAL_STEPS:
             save_checkpoint(WORKING_CHECKPOINT, model, optimizer, step, loss_history)
@@ -240,7 +244,18 @@ def main() -> None:
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[OneCore v3] Report saved to {REPORT_PATH} (sha256={report['sha256']})")
-
+    for obj in (stream_iter, stream_ds):
+       close_fn = getattr(obj, "close", None)
+       if callable(close_fn):
+           try:
+               close_fn()
+           except Exception:
+               pass
+    del stream_iter, stream_ds
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 if __name__ == "__main__":
     main()
+    sys.exit(0)
