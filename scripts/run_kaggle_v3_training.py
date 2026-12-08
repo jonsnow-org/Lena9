@@ -210,7 +210,7 @@ def main() -> None:
             lang_loss = tldm_loss = grad_norm = 0.0
         if step % LOG_EVERY == 0 or step == TOTAL_STEPS:
             loss_history.append({"step": step, "loss": loss_val, "text/language_loss": lang_loss, "text/tldm_loss": tldm_loss, "gradient_norm": grad_norm})
-            print(f"[OneCore v3] step={step}/{TOTAL_STEPS} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f})
+            print(f"[OneCore v3] step={step}/{TOTAL_STEPS} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f}")
 
         if step % SAVE_EVERY == 0 or step == TOTAL_STEPS:
             save_checkpoint(WORKING_CHECKPOINT, model, optimizer, step, loss_history)
