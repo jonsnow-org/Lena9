@@ -406,8 +406,8 @@ def main() -> None:
     if hasattr(cfg, "is_extensible_v3"):
         assert cfg.is_extensible_v3, "OneCoreV3Config must have is_extensible_v3=True"
 
-    from onecore.v3 import OneCoreV3Model
-    model = OneCoreV3Model(cfg).to(device)
+    from onecore.v3.core import OneCoreV3
+    model = OneCoreV3(cfg).to(device)
 
     graft_path = find_graft_candidate()
     if graft_path is not None:
