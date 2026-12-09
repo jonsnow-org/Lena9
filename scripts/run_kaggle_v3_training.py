@@ -527,13 +527,13 @@ def main() -> None:
         audio_tensor = sample_cached_batch("audio", audio_stream, batch_size, step)
         video_tensor = sample_cached_batch("video", video_stream, batch_size, step)
 
-         micro_batches = [
-              SimpleNamespace(family="text", batch={"text": text_ids if isinstance(text_ids, dict) else {"input_ids": text_ids}}),
-              SimpleNamespace(family="tool", batch={"tool": tool_ids if isinstance(tool_ids, dict) else {"input_ids": tool_ids}}),
-              SimpleNamespace(family="image", batch={"image": image_tensor if isinstance(image_tensor, dict) else {"images": image_tensor}}),
-              SimpleNamespace(family="audio", batch={"audio": audio_tensor if isinstance(audio_tensor, dict) else {"waveform": audio_tensor, "sample_rate": audio_sr}}),
-              SimpleNamespace(family="video", batch={"video": video_tensor if isinstance(video_tensor, dict) else {"frames": video_tensor}}),
-          ]
+     micro_batches = [
+          SimpleNamespace(family="text", batch={"text": text_ids if isinstance(text_ids, dict) else {"input_ids": text_ids}}),
+          SimpleNamespace(family="tool", batch={"tool": tool_ids if isinstance(tool_ids, dict) else {"input_ids": tool_ids}}),
+          SimpleNamespace(family="image", batch={"image": image_tensor if isinstance(image_tensor, dict) else {"images": image_tensor}}),
+          SimpleNamespace(family="audio", batch={"audio": audio_tensor if isinstance(audio_tensor, dict) else {"waveform": audio_tensor, "sample_rate": audio_sr}}),
+          SimpleNamespace(family="video", batch={"video": video_tensor if isinstance(video_tensor, dict) else {"frames": video_tensor}}),
+      ]
         metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
         total_loss = last_metrics.get("total_loss", float("inf"))
