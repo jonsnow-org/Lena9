@@ -98,30 +98,30 @@ def inspect_and_try_decompose_donors(
         "decomposition_status": "skipped_no_candidates" if not top_donor_id else "pending",
     }
 
-        decomposition_result["decomposition_attempted"] = True
-        decomposition_result["primary_donor"] = PRIMARY_DECOMPOSITION_DONOR
-        decomposition_result["candidate_output"] = str(GRAFT_CANDIDATE_PATH)
-        try:
-            from onecore.v3.donor_weight_decomposition import run_decomposition
-    
-            tokenizer_path = find_adopted_tokenizer()
-            expected_sha = ADOPTED_TOKENIZER_SHA256
-            if tokenizer_path and expected_sha:
-                decomposition_result["tokenizer_path"] = str(tokenizer_path)
-                output = run_decomposition(
-                    tokenizer_path=tokenizer_path,
-                    expected_sha=expected_sha,
-                    candidate_output=GRAFT_CANDIDATE_PATH,
-                    donor_repo=PRIMARY_DECOMPOSITION_DONOR,
-                )
-                decomposition_result["decomposition_status"] = "ok"
-                decomposition_result["decomposition_output"] = str(output)
-            else:
-                decomposition_result["decomposition_status"] = (
-                    "skipped_missing_tokenizer_or_sha"
-                )
-        except Exception as exc:
-            decomposition_result["decomposition_status"] = f"safe_error: {exc}"
+    decomposition_result["decomposition_attempted"] = True
+    decomposition_result["primary_donor"] = PRIMARY_DECOMPOSITION_DONOR
+    decomposition_result["candidate_output"] = str(GRAFT_CANDIDATE_PATH)
+    try:
+        from onecore.v3.donor_weight_decomposition import run_decomposition
+
+        tokenizer_path = find_adopted_tokenizer()
+        expected_sha = ADOPTED_TOKENIZER_SHA256
+        if tokenizer_path and expected_sha:
+            decomposition_result["tokenizer_path"] = str(tokenizer_path)
+            output = run_decomposition(
+                tokenizer_path=tokenizer_path,
+                expected_sha=expected_sha,
+                candidate_output=GRAFT_CANDIDATE_PATH,
+                donor_repo=PRIMARY_DECOMPOSITION_DONOR,
+            )
+            decomposition_result["decomposition_status"] = "ok"
+            decomposition_result["decomposition_output"] = str(output)
+        else:
+            decomposition_result["decomposition_status"] = (
+                "skipped_missing_tokenizer_or_sha"
+            )
+    except Exception as exc:
+        decomposition_result["decomposition_status"] = f"safe_error: {exc}"
 
     return decomposition_result
 
