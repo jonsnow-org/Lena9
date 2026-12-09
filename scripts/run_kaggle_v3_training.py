@@ -420,8 +420,9 @@ def main() -> None:
         gc.collect()
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=0.01)
-    objective = OneCoreV3Objective(V3ObjectiveWeights(tldm_weight=TLDM_WEIGHT))
-
+    weights = V3ObjectiveWeights(tldm_diffusion=TLDM_WEIGHT)
+    objective = OneCoreV3Objective(model, weights=weights).to(device)
+    
     start_step = 0
     best_loss = float("inf")
     resume_ckpt = find_resume_checkpoint()
