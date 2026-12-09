@@ -5,6 +5,10 @@ on:
     - cron: "0 2 * * *"
   workflow_dispatch:
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
   train:
     runs-on: ubuntu-latest
@@ -19,10 +23,18 @@ jobs:
             exit 0
           fi
 
-          pip install --quiet kaggle
+          pip install --quiet "kaggle>=1.8.0"
+          kaggle --version
+          case "$KAGGLE_KEY" in
+            KGAT_*)
+              export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              ;;
+            *)
           mkdir -p ~/.kaggle
           printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
           chmod 600 ~/.kaggle/kaggle.json
+              ;;
+          esac
 
           mkdir -p kernel_work
           cd kernel_work
