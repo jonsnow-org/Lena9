@@ -33,10 +33,10 @@ from onecore.v3.tool_runtime import evaluate_two_step_workflow
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
 MAX_TOTAL_STEPS = 20000
-STEPS_PER_RUN_GPU = 1000
-STEPS_PER_RUN_CPU = 100
+STEPS_PER_RUN_GPU = 4000
+STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
-SAVE_EVERY = 100
+SAVE_EVERY = 250
 TLDM_WEIGHT = 0.15
 ADOPTED_TOKENIZER_NAME = "onecore-tokenizer-text32000-adopted-20261128.json"
 ADOPTED_TOKENIZER_SHA256 = "569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76"
