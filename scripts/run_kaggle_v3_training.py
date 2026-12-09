@@ -3,14 +3,21 @@ import gc
 
 import glob
 import hashlib
+import io
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import torch
+import torch.nn.functional as F
+from PIL import Image
 from datasets import load_dataset
+from tokenizers import Tokenizer
 
 # Ensure onecore package is importable both locally and on Kaggle
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -38,10 +45,12 @@ STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
 SAVE_EVERY = 500
 TLDM_WEIGHT = 0.15
+DATA_MODE = "real_5family_bpe_v1"
 ADOPTED_TOKENIZER_NAME = "onecore-tokenizer-text32000-adopted-20261128.json"
 ADOPTED_TOKENIZER_SHA256 = "569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76"
 PRIMARY_DECOMPOSITION_DONOR = "Qwen/Qwen3-0.6B-Base"
 GRAFT_CANDIDATE_PATH = Path("/kaggle/working/onecore_v3_reconstructed_graft.pt")
+
 
 def find_adopted_tokenizer() -> Path | None:
     """Locate ADOPTED_TOKENIZER_NAME in the repository, /kaggle/working, or /kaggle/input/**."""
@@ -65,255 +74,447 @@ def find_adopted_tokenizer() -> Path | None:
             if matches:
                 return Path(matches[0])
     return None
-    
+
+
+def _is_real_bpe_checkpoint(path: Path) -> bool:
+    try:
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        return isinstance(ckpt, dict) and ckpt.get("data_mode") == DATA_MODE
+    except Exception:
+        return False
+
 
 def find_resume_checkpoint() -> Path | None:
-    """Locate an existing checkpoint in /kaggle/working or /kaggle/input."""
-    if WORKING_CHECKPOINT.exists():
+    if WORKING_CHECKPOINT.is_file() and _is_real_bpe_checkpoint(WORKING_CHECKPOINT):
         return WORKING_CHECKPOINT
-    input_matches = sorted(
-        glob.glob("/kaggle/input/**/onecore_v3_kaggle_checkpoint.pt", recursive=True)
-    )
-    if input_matches:
-        return Path(input_matches[0])
+    for pattern in (
+        "/kaggle/input/**/onecore_v3_kaggle_checkpoint.pt",
+        "/kaggle/working/**/onecore_v3_kaggle_checkpoint.pt",
+        "/kaggle/input/**/*.pt",
+    ):
+        matches = sorted(glob.glob(pattern, recursive=True))
+        for m in matches:
+            p = Path(m)
+            if p.name == "onecore_v3_reconstructed_graft.pt":
+                continue
+            if p.is_file() and _is_real_bpe_checkpoint(p):
+                return p
     return None
 
 
-def inspect_and_try_decompose_donors(
-    cfg: OneCoreV3Config,
-) -> dict[str, Any]:
-    """Discover/rank HF SwiGLU donors and safely attempt top-donor decomposition."""
-    candidates = discover_hf_swiglu_donors(max_params=1_200_000_000, limit=10)
-    ranked_donors = rank_donor_candidates(candidates)
-    top_donor_id = None
-    if ranked_donors:
-        first = ranked_donors[0]
-        top_donor_id = first.get("model_id") or first.get("repo_id") if isinstance(first, dict) else getattr(first, "model_id", None) or getattr(first, "repo_id", None)
+def find_graft_candidate() -> Path | None:
+    if GRAFT_CANDIDATE_PATH.is_file():
+        return GRAFT_CANDIDATE_PATH
+    for pattern in (
+        "/kaggle/input/**/onecore_v3_reconstructed_graft.pt",
+        "/kaggle/working/**/onecore_v3_reconstructed_graft.pt",
+    ):
+        matches = sorted(glob.glob(pattern, recursive=True))
+        if matches:
+            return Path(matches[0])
+    return None
 
 
-    decomposition_result: dict[str, Any] = {
-        "candidate_count": len(candidates),
-        "ranked_count": len(ranked_donors),
-        "top_donor": top_donor_id,
-        "decomposition_attempted": False,
-        "decomposition_status": "skipped_no_candidates" if not top_donor_id else "pending",
-    }
-
-    decomposition_result["decomposition_attempted"] = True
-    decomposition_result["primary_donor"] = PRIMARY_DECOMPOSITION_DONOR
-    decomposition_result["candidate_output"] = str(GRAFT_CANDIDATE_PATH)
-    try:
-        from onecore.v3.donor_weight_decomposition import run_decomposition
-
-        tokenizer_path = find_adopted_tokenizer()
-        expected_sha = ADOPTED_TOKENIZER_SHA256
-        if tokenizer_path and expected_sha:
-            decomposition_result["tokenizer_path"] = str(tokenizer_path)
-            output = run_decomposition(
-                tokenizer_path=tokenizer_path,
-                expected_sha=expected_sha,
-                candidate_output=GRAFT_CANDIDATE_PATH,
-                donor_repo=PRIMARY_DECOMPOSITION_DONOR,
-            )
-            decomposition_result["decomposition_status"] = "ok"
-            decomposition_result["decomposition_output"] = str(output)
-        else:
-            decomposition_result["decomposition_status"] = (
-                "skipped_missing_tokenizer_or_sha"
-            )
-    except Exception as exc:
-        decomposition_result["decomposition_status"] = f"safe_error: {exc}"
-
-    return decomposition_result
-
-
-def save_checkpoint(
-    path: Path,
-    model: torch.nn.Module,
-    optimizer: torch.optim.Optimizer,
-    step: int,
-    loss_history: list[dict[str, float | int]],
-) -> None:
+def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(".pt.tmp")
     torch.save(
         {
             "step": step,
+            "data_mode": DATA_MODE,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
-            "loss_history": loss_history,
+            "best_loss": best_loss,
         },
-        path,
+        tmp_path,
     )
+    tmp_path.replace(path)
+
+
+def encode_bpe_batch(
+    tokenizer: Tokenizer,
+    texts: list[str],
+    seq_len: int,
+    vocab_size: int,
+    device: torch.device,
+) -> torch.Tensor:
+    rows: list[list[int]] = []
+    for txt in texts:
+        enc = tokenizer.encode(txt if txt else " ")
+        ids = [tid % vocab_size for tid in enc.ids]
+        if not ids:
+            ids = [0]
+        if len(ids) < seq_len:
+            ids = ids + [0] * (seq_len - len(ids))
+        else:
+            ids = ids[:seq_len]
+        rows.append(ids)
+    return torch.tensor(rows, dtype=torch.long, device=device)
+
+
+def build_text_stream() -> tuple[Any, str]:
+    ds_name = "HuggingFaceFW/fineweb-2"
+    ds = load_dataset(ds_name, "arb_Arab", split="train", streaming=True)
+
+    def _gen():
+        while True:
+            for row in ds:
+                txt = row.get("text") or ""
+                if isinstance(txt, str) and txt.strip():
+                    yield txt.strip()
+
+    return _gen(), f"{ds_name} (arb_Arab)"
+
+
+def build_tool_stream() -> tuple[Any, str]:
+    ds_name = "Saxo/alpaca_function_calling_dataset"
+    ds = load_dataset(ds_name, split="train", streaming=True)
+
+    def _gen():
+        while True:
+            for row in ds:
+                parts: list[str] = []
+                for key in ("instruction", "input", "output", "text", "prompt", "response", "conversations"):
+                    val = row.get(key)
+                    if val:
+                        parts.append(val if isinstance(val, str) else json.dumps(val, ensure_ascii=False))
+                txt = "\n".join(parts).strip()
+                if txt:
+                    yield txt
+
+    return _gen(), ds_name
+
+
+def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
+    img: Image.Image | None = None
+    if isinstance(val, Image.Image):
+        img = val.convert("RGB")
+    elif isinstance(val, dict):
+        if val.get("bytes"):
+            img = Image.open(io.BytesIO(val["bytes"])).convert("RGB")
+        elif val.get("path"):
+            img = Image.open(val["path"]).convert("RGB")
+    elif isinstance(val, bytes):
+        img = Image.open(io.BytesIO(val)).convert("RGB")
+    if img is None:
+        return None
+    img = img.resize((64, 64), Image.BILINEAR)
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
+
+
+def build_image_stream() -> tuple[Any, str]:
+    ds = None
+    used_name = ""
+    for candidate in ("riotu-lab/SARD", "nlphuji/flickr30k"):
+        try:
+            ds = load_dataset(candidate, split="train", streaming=True)
+            used_name = candidate
+            break
+        except Exception:
+            continue
+    if ds is None:
+        raise RuntimeError("Failed to load any image dataset (riotu-lab/SARD or nlphuji/flickr30k)")
+
+    def _gen():
+        while True:
+            for row in ds:
+                for key in ("image", "img", "jpg", "png"):
+                    if key in row and row[key] is not None:
+                        t = _decode_pil_to_tensor(row[key])
+                        if t is not None:
+                            yield t
+                            break
+
+    return _gen(), used_name
+
+
+def _extract_waveform(val: Any, target_len: int) -> torch.Tensor | None:
+    arr = None
+    if isinstance(val, dict) and "array" in val:
+        arr = np.asarray(val["array"], dtype=np.float32)
+    elif hasattr(val, "get_all_samples"):
+        samples = val.get_all_samples()
+        arr = samples.data.detach().cpu().float().numpy()
+    if arr is None or arr.size == 0:
+        return None
+    if arr.ndim > 1:
+        axis = 0 if arr.shape[0] <= 8 else -1
+        arr = arr.mean(axis=axis)
+    wav = torch.from_numpy(arr.reshape(-1)).float()
+    if wav.numel() >= target_len:
+        wav = wav[:target_len]
+    else:
+        wav = F.pad(wav, (0, target_len - wav.numel()))
+    return wav.unsqueeze(0)
+
+
+def build_audio_stream(audio_len: int) -> tuple[Any, str]:
+    ds = None
+    used_name = ""
+    for name, cfg_name in (("google/fleurs", "ar_eg"), ("tunis-ai/arabic_speech_corpus", None)):
+        try:
+            if cfg_name:
+                ds = load_dataset(name, cfg_name, split="train", streaming=True)
+                used_name = f"{name} ({cfg_name})"
+            else:
+                ds = load_dataset(name, split="train", streaming=True)
+                used_name = name
+            break
+        except Exception:
+            continue
+    if ds is None:
+        raise RuntimeError("Failed to load any audio dataset (google/fleurs or tunis-ai/arabic_speech_corpus)")
+
+    def _gen():
+        while True:
+            for row in ds:
+                val = row.get("audio")
+                if val is not None:
+                    wav = _extract_waveform(val, audio_len)
+                    if wav is not None:
+                        yield wav
+
+    return _gen(), used_name
+
+
+def _frame_to_tensor(frame_rgb: np.ndarray) -> torch.Tensor:
+    img = Image.fromarray(frame_rgb).convert("RGB").resize((64, 64), Image.BILINEAR)
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    return torch.from_numpy(arr).permute(2, 0, 1).contiguous()
+
+
+def _extract_video_frames(val: Any) -> torch.Tensor | None:
+    if hasattr(val, "get_frames_at"):
+        try:
+            frames = val.get_frames_at(indices=[0, 1]).data
+            if frames.shape[0] == 1:
+                frames = frames.repeat(2, 1, 1, 1)
+            frames = F.interpolate(frames[:2].float() / 255.0, size=(64, 64), mode="bilinear", align_corners=False)
+            return frames
+        except Exception:
+            pass
+
+    raw_bytes: bytes | None = None
+    video_path: str | None = None
+    if isinstance(val, bytes):
+        raw_bytes = val
+    elif isinstance(val, str):
+        video_path = val
+    elif isinstance(val, dict):
+        raw_bytes = val.get("bytes")
+        video_path = val.get("path")
+
+    frames_out: list[torch.Tensor] = []
+    try:
+        import av
+        source = io.BytesIO(raw_bytes) if raw_bytes is not None else video_path
+        if source is not None:
+            with av.open(source) as container:
+                for frame in container.decode(video=0):
+                    frames_out.append(_frame_to_tensor(frame.to_ndarray(format="rgb24")))
+                    if len(frames_out) >= 2:
+                        break
+    except Exception:
+        frames_out = []
+
+    if not frames_out:
+        try:
+            import cv2
+            tmp_file = None
+            path_to_open = video_path
+            if raw_bytes is not None:
+                tmp_file = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+                tmp_file.write(raw_bytes)
+                tmp_file.close()
+                path_to_open = tmp_file.name
+            if path_to_open is not None:
+                cap = cv2.VideoCapture(path_to_open)
+                while len(frames_out) < 2 and cap.isOpened():
+                    ok, bgr = cap.read()
+                    if not ok:
+                        break
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                    frames_out.append(_frame_to_tensor(rgb))
+                cap.release()
+            if tmp_file is not None and os.path.exists(tmp_file.name):
+                os.unlink(tmp_file.name)
+        except Exception:
+            frames_out = []
+
+    if not frames_out:
+        return None
+    if len(frames_out) == 1:
+        frames_out.append(frames_out[0].clone())
+    return torch.stack(frames_out[:2], dim=0)
+
+
+def build_video_stream() -> tuple[Any, str]:
+    ds = None
+    used_name = ""
+    for candidate in ("syCen/Videos4CameraBench", "HuggingFaceFV/finevideo"):
+        try:
+            ds = load_dataset(candidate, split="train", streaming=True)
+            used_name = candidate
+            break
+        except Exception:
+            continue
+    if ds is None:
+        raise RuntimeError("Failed to load any video dataset (syCen/Videos4CameraBench or HuggingFaceFV/finevideo)")
+
+    def _gen():
+        while True:
+            for row in ds:
+                for key in ("video", "mp4", "clip"):
+                    if key in row and row[key] is not None:
+                        frames = _extract_video_frames(row[key])
+                        if frames is not None:
+                            yield frames
+                            break
+
+    return _gen(), used_name
 
 
 def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[OneCore v3] Using device: {device}")
+    print(f"Using device: {device}")
 
-    cfg = OneCoreV3Config()
-    model = cfg.build_model().to(device)
-    weights = V3ObjectiveWeights(tldm_diffusion=TLDM_WEIGHT)
-    objective = OneCoreV3Objective(model, weights=weights).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
-
-    # 1. Auto-resume checkpoint if present
-    start_step = 1
-    loss_history: list[dict[str, float | int]] = []
-    resume_path = find_resume_checkpoint()
-    if resume_path is not None:
-        print(f"[OneCore v3] Resuming from checkpoint: {resume_path}")
-        ckpt = torch.load(resume_path, map_location=device)
-        if "model_state_dict" in ckpt:
-            model.load_state_dict(ckpt["model_state_dict"], strict=False)
-        if "optimizer_state_dict" in ckpt:
-            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
-        start_step = int(ckpt.get("step", 0)) + 1
-        loss_history = list(ckpt.get("loss_history", []))
-        print(f"[OneCore v3] Resumed at step {start_step}")
-    else:
-        print("[OneCore v3] No existing checkpoint found; starting from step 1")
-    if start_step > MAX_TOTAL_STEPS:
-        print(f"[OneCore v3] Training already reached max total steps ({MAX_TOTAL_STEPS}); exiting.")
-        return
-    steps_per_run = STEPS_PER_RUN_GPU if device.type == "cuda" else STEPS_PER_RUN_CPU
-    end_step = min(MAX_TOTAL_STEPS, start_step + steps_per_run - 1)
-    
-    # 2. Multi-donor inspection and safe top-donor decomposition
-    donor_info = inspect_and_try_decompose_donors(cfg)
-    print(f"[OneCore v3] Donor inspection: {json.dumps(donor_info)}")
-
-    primary_merge_applied = False
-    if (
-        resume_path is None
-        and donor_info.get("decomposition_status") == "ok"
-        and GRAFT_CANDIDATE_PATH.is_file()
-    ):
-        graft_payload = torch.load(GRAFT_CANDIDATE_PATH, map_location=device)
-        graft_state = (
-            graft_payload["model_state_dict"]
-            if isinstance(graft_payload, dict) and "model_state_dict" in graft_payload
-            else (
-                graft_payload["state_dict"]
-                if isinstance(graft_payload, dict) and "state_dict" in graft_payload
-                else graft_payload
-            )
+    tok_path = find_adopted_tokenizer()
+    if tok_path is None:
+        raise FileNotFoundError(
+            f"Could not locate adopted tokenizer ({ADOPTED_TOKENIZER_NAME})"
         )
-        model.load_state_dict(graft_state, strict=False)
-        primary_merge_applied = True
-        print(f"[OneCore v3] Loaded primary merged graft weights from {GRAFT_CANDIDATE_PATH}")
-        
-    # 3. 500-step real training loop across 5 families + Native T-LDM (0.15)
-    stream_ds = load_dataset(
-        "HuggingFaceFW/fineweb-2",
-        name="arb_Arab",
-        split="train",
-        streaming=True,
+    tok_sha = hashlib.sha256(tok_path.read_bytes()).hexdigest()
+    print(f"Adopted tokenizer: {tok_path} (sha256={tok_sha[:16]}...)")
+    tokenizer = Tokenizer.from_file(str(tok_path))
+
+    donors = discover_hf_swiglu_donors()
+    ranked = rank_donor_candidates(donors)
+    print(f"Discovered {len(ranked)} SwiGLU donor candidates; primary={PRIMARY_DECOMPOSITION_DONOR}")
+
+    width = int(os.environ.get("ONECORE_WIDTH", "512"))
+    num_blocks = int(os.environ.get("ONECORE_BLOCKS", "12"))
+    num_cycles = int(os.environ.get("ONECORE_CYCLES", "2"))
+    seq_len = int(os.environ.get("ONECORE_SEQ_LEN", "128"))
+
+    cfg = OneCoreV3Config(
+        vocab_size=32000,
+        width=width,
+        num_blocks=num_blocks,
+        num_cycles=num_cycles,
+        seq_len=seq_len,
     )
-    stream_iter = iter(stream_ds)
+    if hasattr(cfg, "is_extensible_v3"):
+        assert cfg.is_extensible_v3, "OneCoreV3Config must have is_extensible_v3=True"
 
-    def get_text_batch(batch_size: int = 2, seq_len: int = 64) -> torch.Tensor:
-        nonlocal stream_iter
-        rows: list[list[int]] = []
-        while len(rows) < batch_size:
-            try:
-                sample = next(stream_iter)
-            except StopIteration:
-                stream_iter = iter(stream_ds)
-                sample = next(stream_iter)
-            text = sample.get("text", "") if isinstance(sample, dict) else ""
-            tokens = [b % cfg.vocab_size for b in text.encode("utf-8")[:seq_len]]
-            if len(tokens) < seq_len:
-                tokens.extend([0] * (seq_len - len(tokens)))
-            rows.append(tokens)
-        return torch.tensor(rows, dtype=torch.long, device=device)
+    from onecore.v3 import OneCoreV3Model
+    model = OneCoreV3Model(cfg).to(device)
 
-    audio_sr = int(getattr(cfg, "audio_sample_rate", 16000))
-    audio_len = max(160, audio_sr // 10)
+    graft_path = find_graft_candidate()
+    if graft_path is not None:
+        print(f"Found reconstructed graft candidate: {graft_path}")
+        graft_state = torch.load(graft_path, map_location=device, weights_only=False)
+        if isinstance(graft_state, dict) and "model_state_dict" in graft_state:
+            graft_state = graft_state["model_state_dict"]
+        model.load_state_dict(graft_state, strict=False)
+        del graft_state
+        gc.collect()
 
-    for step in range(start_step, end_step + 1):
-        micro_batches = [
-            SimpleNamespace(family="text", batch={"text": {"input_ids": get_text_batch()}}),
-            SimpleNamespace(
-                family="tool",
-                batch={"tool": {"input_ids": torch.randint(0, cfg.vocab_size, (2, 16), device=device)}},
-            ),
-            SimpleNamespace(
-                family="image",
-                batch={"image": {"images": torch.randn(2, 3, 64, 64, device=device)}},
-            ),
-            SimpleNamespace(
-                family="audio",
-                batch={
-                    "audio": {
-                        "waveform": torch.randn(2, 1, audio_len, device=device),
-                        "sample_rate": audio_sr,
-                    }
-                },
-            ),
-            SimpleNamespace(
-                family="video",
-                batch={"video": {"frames": torch.randn(2, 2, 3, 64, 64, device=device)}},
-            ),
-        ]
+    optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=0.01)
+    objective = OneCoreV3Objective(V3ObjectiveWeights(tldm_weight=TLDM_WEIGHT))
 
-        metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
-        if isinstance(metrics, dict):
-            loss_val = float(metrics.get("total", metrics.get("text/language_loss", 0.0)))
-            lang_loss = float(metrics.get("text/language_loss", 0.0))
-            tldm_loss = float(metrics.get("text/tldm_loss", 0.0))
-            grad_norm = float(metrics.get("gradient_norm", 0.0))
+    start_step = 0
+    best_loss = float("inf")
+    resume_ckpt = find_resume_checkpoint()
+    if resume_ckpt is not None:
+        ckpt = torch.load(resume_ckpt, map_location=device, weights_only=False)
+        if ckpt.get("data_mode") == DATA_MODE:
+            start_step = int(ckpt.get("step", 0))
+            model.load_state_dict(ckpt["model_state_dict"], strict=False)
+            if "optimizer_state_dict" in ckpt:
+                try:
+                    optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+                except Exception as exc:
+                    print(f"Optimizer state skipped: {exc}")
+            best_loss = float(ckpt.get("best_loss", best_loss))
+            print(f"Resumed from {resume_ckpt} at step {start_step} (best_loss={best_loss:.4f})")
         else:
-            loss_val = float(metrics)
-            lang_loss = tldm_loss = grad_norm = 0.0
-        if step % LOG_EVERY == 0 or step == end_step:
-            loss_history.append({"step": step, "loss": loss_val, "text/language_loss": lang_loss, "text/tldm_loss": tldm_loss, "gradient_norm": grad_norm})
-            print(f"[OneCore v3] step={step}/{end_step} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f}")
+            print(f"Ignoring checkpoint {resume_ckpt} (data_mode={ckpt.get('data_mode')})")
 
-        if step % SAVE_EVERY == 0 or step == end_step:
-            save_checkpoint(WORKING_CHECKPOINT, model, optimizer, step, loss_history)
-            print(f"[OneCore v3] Saved checkpoint at step {step} -> {WORKING_CHECKPOINT}")
+    steps_this_run = STEPS_PER_RUN_GPU if device.type == "cuda" else STEPS_PER_RUN_CPU
+    end_step = min(MAX_TOTAL_STEPS, start_step + steps_this_run)
+    batch_size = 4 if device.type == "cuda" else 2
+    audio_len = max(256, seq_len * 4)
 
-    # Save final checkpoint even if resumed past TOTAL_STEPS
-    if start_step > MAX_TOTAL_STEPS:
-        save_checkpoint(WORKING_CHECKPOINT, model, optimizer, MAX_TOTAL_STEPS, loss_history)
-
-    # 4. Evaluate two-step workflow and save full report with SHA-256 fingerprint
-    workflow_steps = [
-        {"tool": "math_eval", "arguments": {"expression": "10 + 5"}},
-        {"tool": "math_eval", "arguments": {"expression": "$step1.result * 2"}},
-    ]
-    workflow_eval = evaluate_two_step_workflow(workflow_steps)
-
-    report: dict[str, Any] = {
-        "device": str(device),
-        "total_steps": end_step,
-        "target_total_steps": MAX_TOTAL_STEPS,
-        "tldm_weight": TLDM_WEIGHT,
-        "resumed_from": str(resume_path) if resume_path is not None else None,
-        "checkpoint_path": str(WORKING_CHECKPOINT),
-        "donor_inspection": donor_info,
-        "primary_merge_applied": primary_merge_applied,
-        "loss_history": loss_history,
-        "workflow_evaluation": workflow_eval,
+    text_stream, text_ds_name = build_text_stream()
+    tool_stream, tool_ds_name = build_tool_stream()
+    image_stream, image_ds_name = build_image_stream()
+    audio_stream, audio_ds_name = build_audio_stream(audio_len)
+    video_stream, video_ds_name = build_video_stream()
+    data_sources = {
+        "text": text_ds_name,
+        "tool": tool_ds_name,
+        "image": image_ds_name,
+        "audio": audio_ds_name,
+        "video": video_ds_name,
     }
-    canonical_payload = json.dumps(report, sort_keys=True, ensure_ascii=False)
-    report["sha256"] = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
+    print(f"Real 5-family data sources: {data_sources}")
 
+    model.train()
+    last_metrics: dict[str, float] = {}
+    for step in range(start_step + 1, end_step + 1):
+        text_batch = [next(text_stream) for _ in range(batch_size)]
+        tool_batch = [next(tool_stream) for _ in range(batch_size)]
+        text_ids = encode_bpe_batch(tokenizer, text_batch, seq_len, cfg.vocab_size, device)
+        tool_ids = encode_bpe_batch(tokenizer, tool_batch, seq_len, cfg.vocab_size, device)
+        image_tensor = torch.stack([next(image_stream) for _ in range(batch_size)], dim=0).to(device)
+        audio_tensor = torch.stack([next(audio_stream) for _ in range(batch_size)], dim=0).to(device)
+        video_tensor = torch.stack([next(video_stream) for _ in range(batch_size)], dim=0).to(device)
+
+        batch = {
+            "text": text_ids,
+            "tool": tool_ids,
+            "image": image_tensor,
+            "audio": audio_tensor,
+            "video": video_tensor,
+        }
+        metrics = train_v3_joint_step(model, optimizer, batch, objective=objective)
+        last_metrics = {k: float(v) for k, v in metrics.items()}
+        total_loss = last_metrics.get("total_loss", float("inf"))
+        if total_loss < best_loss:
+            best_loss = total_loss
+        if step % LOG_EVERY == 0 or step == end_step:
+            print(f"[step {step}/{end_step}] loss={total_loss:.4f} best={best_loss:.4f} metrics={last_metrics}")
+        if step % SAVE_EVERY == 0 or step == end_step:
+            save_checkpoint(WORKING_CHECKPOINT, step, model, optimizer, best_loss)
+
+    tool_eval = evaluate_two_step_workflow(model, cfg, device)
+    report = {
+        "status": "completed" if end_step >= MAX_TOTAL_STEPS else "partial",
+        "data_mode": DATA_MODE,
+        "data_sources": data_sources,
+        "step": end_step,
+        "max_total_steps": MAX_TOTAL_STEPS,
+        "best_loss": best_loss,
+        "last_metrics": last_metrics,
+        "tool_eval": tool_eval,
+        "tokenizer_path": str(tok_path),
+        "tokenizer_sha256": tok_sha,
+        "primary_donor": PRIMARY_DECOMPOSITION_DONOR,
+        "config": {
+            "vocab_size": cfg.vocab_size,
+            "width": cfg.width,
+            "num_blocks": cfg.num_blocks,
+            "num_cycles": cfg.num_cycles,
+            "seq_len": cfg.seq_len,
+            "is_extensible_v3": getattr(cfg, "is_extensible_v3", None),
+        },
+        "checkpoint": str(WORKING_CHECKPOINT),
+    }
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"[OneCore v3] Report saved to {REPORT_PATH} (sha256={report['sha256']})")
-    for obj in (stream_iter, stream_ds):
-       close_fn = getattr(obj, "close", None)
-       if callable(close_fn):
-           try:
-               close_fn()
-           except Exception:
-               pass
-    del stream_iter, stream_ds
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+    REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"Saved report to {REPORT_PATH}")
+
 
 if __name__ == "__main__":
     main()
-    sys.exit(0)
