@@ -1,0 +1,49 @@
+name: Kaggle Auto Train
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Kaggle training with GPU-first and CPU fallback
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "KAGGLE_USERNAME or KAGGLE_KEY secret is not set. Skipping Kaggle training."
+            exit 0
+          fi
+
+          pip install --quiet kaggle
+          mkdir -p ~/.kaggle
+          printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+          chmod 600 ~/.kaggle/kaggle.json
+
+          mkdir -p kernel_work
+          cd kernel_work
+          kaggle kernels pull mahasyaan/onecore-v3-training -m
+
+          python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=True; json.dump(d, open(f,'w'), indent=2)"
+
+          gpu_ok=true
+          if ! kaggle kernels push -p .; then
+            gpu_ok=false
+          else
+            sleep 15
+            STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
+            echo "Kaggle GPU status: $STATUS"
+            if echo "$STATUS" | grep -qiE "error|failed|cancel"; then
+              gpu_ok=false
+            fi
+          fi
+
+          if [ "$gpu_ok" = "false" ]; then
+            echo "GPU push or status failed. Falling back to CPU..."
+            python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; json.dump(d, open(f,'w'), indent=2)"
+            kaggle kernels push -p .
+          fi
