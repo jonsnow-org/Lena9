@@ -504,7 +504,7 @@ def main() -> None:
     last_metrics: dict[str, float] = {}
     cache_pools: dict[str, list[torch.Tensor]] = {"image": [], "audio": [], "video": []}
     CACHE_POOL_SIZE = 32
-
+    audio_sr = int(getattr(cfg, "audio_sample_rate", 24000))
     def sample_cached_batch(name: str, stream: Any, count: int, step_idx: int) -> torch.Tensor:
         pool = cache_pools[name]
         if len(pool) < CACHE_POOL_SIZE:
