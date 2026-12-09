@@ -70,7 +70,7 @@ def main() -> None:
     ckpt_sha256 = sha256_file(ckpt_path)
 
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    raw_cfg = payload["config"]
+    raw_cfg = payload.get("config") or {}
     if isinstance(raw_cfg, dict):
         config = OneCoreV3Config.from_dict(raw_cfg) if hasattr(OneCoreV3Config, "from_dict") else OneCoreV3Config(**raw_cfg)
     else:
