@@ -4,6 +4,7 @@ import gc
 import glob
 import hashlib
 import io
+import base64
 import json
 import os
 import sys
@@ -115,6 +116,8 @@ def find_graft_candidate() -> Path | None:
     return None
 
 
+
+
 def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss: float) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".pt.tmp")
@@ -152,6 +155,21 @@ def encode_bpe_batch(
     return torch.tensor(rows, dtype=torch.long, device=device)
 
 
+try:
+    from onecore.v3.donor_discovery import inspect_and_try_decompose_donors
+except ImportError:
+    def inspect_and_try_decompose_donors(cfg: Any) -> dict[str, Any]:
+        donors = discover_hf_swiglu_donors()
+        ranked = rank_donor_candidates(donors)
+        graft = find_graft_candidate()
+        return {
+            "primary_donor": PRIMARY_DECOMPOSITION_DONOR,
+            "candidate_count": len(ranked),
+            "graft_candidate_path": str(graft) if graft is not None else None,
+            "primary_merge_applied": bool(GRAFT_CANDIDATE_PATH.is_file()),
+        }
+
+
 def build_text_stream() -> tuple[Any, str]:
     ds_name = "HuggingFaceFW/fineweb-2"
     ds = load_dataset(ds_name, "arb_Arab", split="train", streaming=True)
@@ -167,8 +185,18 @@ def build_text_stream() -> tuple[Any, str]:
 
 
 def build_tool_stream() -> tuple[Any, str]:
-    ds_name = "Saxo/alpaca_function_calling_dataset"
-    ds = load_dataset(ds_name, split="train", streaming=True)
+    ds = None
+    ds_name = ""
+    for candidate, cfg_name, split in (("Saxo/alpaca_function_calling_dataset", None, "train"), ("NousResearch/hermes-function-calling-v1", None, "train")):
+        try:
+            ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
+            ds_name = candidate
+            break
+        except Exception as e:
+            print(f"[tool_stream] failed {candidate}: {e}")
+            continue
+    if ds is None:
+        raise RuntimeError("Failed to load any tool dataset")
 
     def _gen():
         while True:
@@ -194,6 +222,8 @@ def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
             img = Image.open(io.BytesIO(val["bytes"])).convert("RGB")
         elif val.get("path"):
             img = Image.open(val["path"]).convert("RGB")
+    elif isinstance(val, str):
+        img = Image.open(io.BytesIO(base64.b64decode(val.split(",", 1)[-1])))
     elif isinstance(val, bytes):
         img = Image.open(io.BytesIO(val)).convert("RGB")
     if img is None:
@@ -206,12 +236,13 @@ def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
 def build_image_stream() -> tuple[Any, str]:
     ds = None
     used_name = ""
-    for candidate in ("riotu-lab/SARD", "nlphuji/flickr30k"):
+    for candidate, cfg_name, split in (("riotu-lab/SARD", None, "train"), ("bitmind/open-images-v7", None, "train"), ("zh-plus/tiny-imagenet", None, "train"), ("uoft-cs/cifar100", None, "train")):
         try:
-            ds = load_dataset(candidate, split="train", streaming=True)
+            ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
             used_name = candidate
             break
-        except Exception:
+        except Exception as e:
+            print(f"[image_stream] failed {candidate}: {e}")
             continue
     if ds is None:
         raise RuntimeError("Failed to load any image dataset (riotu-lab/SARD or nlphuji/flickr30k)")
@@ -219,7 +250,7 @@ def build_image_stream() -> tuple[Any, str]:
     def _gen():
         while True:
             for row in ds:
-                for key in ("image", "img", "jpg", "png"):
+                for key in ("image", "img", "image_base64", "jpg", "png"):
                     if key in row and row[key] is not None:
                         t = _decode_pil_to_tensor(row[key])
                         if t is not None:
@@ -352,12 +383,13 @@ def _extract_video_frames(val: Any) -> torch.Tensor | None:
 def build_video_stream() -> tuple[Any, str]:
     ds = None
     used_name = ""
-    for candidate in ("syCen/Videos4CameraBench", "HuggingFaceFV/finevideo"):
+    for candidate, cfg_name, split in (("HuggingFaceFV/finevideo", None, "train"), ("syCen/Videos4CameraBench", None, "train")):
         try:
-            ds = load_dataset(candidate, split="train", streaming=True)
+            ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
             used_name = candidate
             break
-        except Exception:
+        except Exception as e:
+            print(f"[video_stream] failed {candidate}: {e}")
             continue
     if ds is None:
         raise RuntimeError("Failed to load any video dataset (syCen/Videos4CameraBench or HuggingFaceFV/finevideo)")
@@ -409,7 +441,10 @@ def main() -> None:
     from onecore.v3.core import OneCoreV3
     model = OneCoreV3(cfg).to(device)
 
-    graft_path = find_graft_candidate()
+    donor_info = inspect_and_try_decompose_donors(cfg)
+    print(f"[OneCore v3] Donor inspection: {json.dumps(donor_info)}")
+
+    graft_path = GRAFT_CANDIDATE_PATH if donor_info.get("primary_merge_applied") and GRAFT_CANDIDATE_PATH.is_file() else find_graft_candidate()
     if graft_path is not None:
         print(f"Found reconstructed graft candidate: {graft_path}")
         graft_state = torch.load(graft_path, map_location=device, weights_only=False)
