@@ -79,7 +79,10 @@ class V3Config:
                   self.audio_sample_rate,self.audio_channels,self.max_video_frames,
                   self.tldm_latent_slots,self.dropout)
         return self.architecture_version == "onecore-v3-corrected-spec-3" and actual == expected
-
+    @property
+    def is_extensible_v3(self) -> bool:
+        return self.architecture_version == "onecore-v3-corrected-spec-3" and self.width >= 512 and self.width % self.attention_heads == 0 and self.unique_blocks >= 1 and self.recurrent_cycles >= 1 and self.max_sequence_length >= 512
+        
     def special_id(self, offset: int) -> int:
         if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset < self.special_tokens:
             raise ValueError(f"special token offset {offset} is out of range")
