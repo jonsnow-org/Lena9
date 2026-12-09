@@ -398,11 +398,10 @@ def main() -> None:
     seq_len = int(os.environ.get("ONECORE_SEQ_LEN", "128"))
 
     cfg = OneCoreV3Config(
-        vocab_size=32000,
         width=width,
-        num_blocks=num_blocks,
-        num_cycles=num_cycles,
-        seq_len=seq_len,
+        unique_blocks=num_blocks,
+        recurrent_cycles=num_cycles,
+        max_sequence_length=seq_len,
     )
     if hasattr(cfg, "is_extensible_v3"):
         assert cfg.is_extensible_v3, "OneCoreV3Config must have is_extensible_v3=True"
@@ -465,8 +464,8 @@ def main() -> None:
     for step in range(start_step + 1, end_step + 1):
         text_batch = [next(text_stream) for _ in range(batch_size)]
         tool_batch = [next(tool_stream) for _ in range(batch_size)]
-        text_ids = encode_bpe_batch(tokenizer, text_batch, seq_len, cfg.vocab_size, device)
-        tool_ids = encode_bpe_batch(tokenizer, tool_batch, seq_len, cfg.vocab_size, device)
+        text_ids = encode_bpe_batch(tokenizer, text_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
+        tool_ids = encode_bpe_batch(tokenizer, tool_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
         image_tensor = torch.stack([next(image_stream) for _ in range(batch_size)], dim=0).to(device)
         audio_tensor = torch.stack([next(audio_stream) for _ in range(batch_size)], dim=0).to(device)
         video_tensor = torch.stack([next(video_stream) for _ in range(batch_size)], dim=0).to(device)
@@ -502,11 +501,11 @@ def main() -> None:
         "tokenizer_sha256": tok_sha,
         "primary_donor": PRIMARY_DECOMPOSITION_DONOR,
         "config": {
-            "vocab_size": cfg.vocab_size,
+            "vocab_size": getattr(cfg, "vocab_size", cfg.text_vocab_size),
             "width": cfg.width,
             "num_blocks": cfg.num_blocks,
             "num_cycles": cfg.num_cycles,
-            "seq_len": cfg.seq_len,
+            "seq_len": getattr(cfg, "seq_len", cfg.max_sequence_length),
             "is_extensible_v3": getattr(cfg, "is_extensible_v3", None),
         },
         "checkpoint": str(WORKING_CHECKPOINT),
