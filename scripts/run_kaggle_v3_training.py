@@ -392,10 +392,10 @@ def main() -> None:
     ranked = rank_donor_candidates(donors)
     print(f"Discovered {len(ranked)} SwiGLU donor candidates; primary={PRIMARY_DECOMPOSITION_DONOR}")
 
-    width = int(os.environ.get("ONECORE_WIDTH", "512"))
-    num_blocks = int(os.environ.get("ONECORE_BLOCKS", "12"))
-    num_cycles = int(os.environ.get("ONECORE_CYCLES", "2"))
-    seq_len = int(os.environ.get("ONECORE_SEQ_LEN", "512))
+    width = int(os.environ.get("ONECORE_WIDTH", "1024"))
+    num_blocks = int(os.environ.get("ONECORE_BLOCKS", "4"))
+    num_cycles = int(os.environ.get("ONECORE_CYCLES", "3"))
+    seq_len = int(os.environ.get("ONECORE_SEQ_LEN", "512"))
 
     cfg = OneCoreV3Config(
         width=width,
