@@ -17,6 +17,7 @@ jobs:
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
             echo "KAGGLE_USERNAME or KAGGLE_KEY secret is not set. Skipping Kaggle training."
@@ -35,13 +36,22 @@ jobs:
           chmod 600 ~/.kaggle/kaggle.json
               ;;
           esac
+          mkdir -p tokenizer_ds
+          gh run download 45336933362 --repo "${{ github.repository }}" -D tokenizer_ds || true
+          HAS_TOK=0
+          if [ -n "$(find tokenizer_ds -name '*.json' ! -name 'dataset-metadata.json' | head -n 1)" ]; then
+            HAS_TOK=1
+              find tokenizer_ds -mindepth 2 -type f -exec cp -n {} tokenizer_ds/ \; 2>/dev/null || true
+              printf '{"title":"onecore-v3-tokenizer","id":"%s/onecore-v3-tokenizer","licenses":[{"name":"CC0-1.0"}]}\n' "$KAGGLE_USERNAME" > tokenizer_ds/dataset-metadata.json
+              kaggle datasets version -p tokenizer_ds -m "sync tokenizer" || kaggle datasets create -p tokenizer_ds || true
+              fi
 
           mkdir -p kernel_work
           cd kernel_work
           kaggle kernels pull mahasyaan/onecore-v3-training -m
 
           python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=True; json.dump(d, open(f,'w'), indent=2)"
-
+          HAS_TOK=$HAS_TOK python3 -c "import json, os; f='kernel-metadata.json'; d=json.load(open(f)); u=os.environ['KAGGLE_USERNAME']; ks=d.get('kernel_sources', []); k_ref=f'{u}/onecore-v3-training'; ks.append(k_ref) if k_ref not in ks else None; d['kernel_sources']=ks; ds=d.get('dataset_sources', []); d_ref=f'{u}/onecore-v3-tokenizer'; (ds.append(d_ref) if os.environ.get('HAS_TOK')=='1' and d_ref not in ds else None); d['dataset_sources']=ds; json.dump(d, open(f,'w'), indent=2)"
           gpu_ok=true
           if ! kaggle kernels push -p .; then
             gpu_ok=false
