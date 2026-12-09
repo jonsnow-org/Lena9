@@ -118,7 +118,7 @@ def find_graft_candidate() -> Path | None:
 
 
 
-def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss: float) -> None:
+def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss: float, cfg: Any = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".pt.tmp")
     torch.save(
@@ -128,6 +128,9 @@ def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "best_loss": best_loss,
+            "architecture_version": "onecore-v3-corrected-spec-3",
+            "rng_state": {"torch": torch.get_rng_state().cpu()},
+            "config": asdict(cfg) if cfg is not None else {},
         },
         tmp_path,
     )
@@ -236,7 +239,7 @@ def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
 def build_image_stream() -> tuple[Any, str]:
     ds = None
     used_name = ""
-    for candidate, cfg_name, split in (("riotu-lab/SARD", None, "train"), ("bitmind/open-images-v7", None, "train"), ("zh-plus/tiny-imagenet", None, "train"), ("uoft-cs/cifar100", None, "train")):
+    for candidate, cfg_name, split in (("riotu-lab/SARD", None, "train"), ("zh-plus/tiny-imagenet", None, "train"), ("uoft-cs/cifar100", None, "train"), ("bitmind/open-images-v7", None, "train")):
         try:
             ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
             used_name = candidate
@@ -497,14 +500,30 @@ def main() -> None:
 
     model.train()
     last_metrics: dict[str, float] = {}
+    cache_pools: dict[str, list[torch.Tensor]] = {"image": [], "audio": [], "video": []}
+    CACHE_POOL_SIZE = 32
+
+    def sample_cached_batch(name: str, stream: Any, count: int, step_idx: int) -> torch.Tensor:
+        pool = cache_pools[name]
+        if len(pool) < CACHE_POOL_SIZE:
+            items = []
+            for _ in range(count):
+                item = next(stream)
+                if len(pool) < CACHE_POOL_SIZE:
+                    pool.append(item)
+                items.append(item)
+            return torch.stack(items, dim=0).to(device)
+        if step_idx % 8 == 0:
+            pool[step_idx % CACHE_POOL_SIZE] = next(stream)
+        return torch.stack([random.choice(pool) for _ in range(count)], dim=0).to(device)
     for step in range(start_step + 1, end_step + 1):
         text_batch = [next(text_stream) for _ in range(batch_size)]
         tool_batch = [next(tool_stream) for _ in range(batch_size)]
         text_ids = encode_bpe_batch(tokenizer, text_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
         tool_ids = encode_bpe_batch(tokenizer, tool_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
-        image_tensor = torch.stack([next(image_stream) for _ in range(batch_size)], dim=0).to(device)
-        audio_tensor = torch.stack([next(audio_stream) for _ in range(batch_size)], dim=0).to(device)
-        video_tensor = torch.stack([next(video_stream) for _ in range(batch_size)], dim=0).to(device)
+        image_tensor = sample_cached_batch("image", image_stream, batch_size, step)
+        audio_tensor = sample_cached_batch("audio", audio_stream, batch_size, step)
+        video_tensor = sample_cached_batch("video", video_stream, batch_size, step)
 
         batch = {
             "text": text_ids,
@@ -518,10 +537,10 @@ def main() -> None:
         total_loss = last_metrics.get("total_loss", float("inf"))
         if total_loss < best_loss:
             best_loss = total_loss
-        if step % LOG_EVERY == 0 or step == end_step:
-            print(f"[step {step}/{end_step}] loss={total_loss:.4f} best={best_loss:.4f} metrics={last_metrics}")
+        if step == start_step or step == start_step + 1 or step % LOG_EVERY == 0 or step == end_step:
+            print(f"[step {step}/{end_step}] loss={total_loss:.4f} best={best_loss:.4f} metrics={last_metrics}", flush=True)
         if step % SAVE_EVERY == 0 or step == end_step:
-            save_checkpoint(WORKING_CHECKPOINT, step, model, optimizer, best_loss)
+            save_checkpoint(WORKING_CHECKPOINT, step, model, optimizer, best_loss, cfg)
 
     tool_eval = evaluate_two_step_workflow(model, cfg, device)
     report = {
@@ -531,6 +550,9 @@ def main() -> None:
         "step": end_step,
         "max_total_steps": MAX_TOTAL_STEPS,
         "best_loss": best_loss,
+            "architecture_version": "onecore-v3-corrected-spec-3",
+            "rng_state": {"torch": torch.get_rng_state().cpu()},
+            "config": asdict(cfg) if cfg is not None else {},
         "last_metrics": last_metrics,
         "tool_eval": tool_eval,
         "tokenizer_path": str(tok_path),
