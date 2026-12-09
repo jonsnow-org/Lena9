@@ -38,7 +38,33 @@ STEPS_PER_RUN_CPU = 100
 LOG_EVERY = 25
 SAVE_EVERY = 100
 TLDM_WEIGHT = 0.15
+ADOPTED_TOKENIZER_NAME = "onecore-tokenizer-text32000-adopted-20261128.json"
+ADOPTED_TOKENIZER_SHA256 = "569f1b61e017dcf5c8ba9fef22a8002cc48d5ea3c26504bdae83f53834d00e76"
+PRIMARY_DECOMPOSITION_DONOR = "Qwen/Qwen3-0.6B-Base"
+GRAFT_CANDIDATE_PATH = Path("/kaggle/working/onecore_v3_reconstructed_graft.pt")
 
+def find_adopted_tokenizer() -> Path | None:
+    """Locate ADOPTED_TOKENIZER_NAME in the repository, /kaggle/working, or /kaggle/input/**."""
+    direct_candidates = [
+        Path("/kaggle/working/Lena9") / ADOPTED_TOKENIZER_NAME,
+        Path("/kaggle/working/Lena9/assets") / ADOPTED_TOKENIZER_NAME,
+        REPO_ROOT / ADOPTED_TOKENIZER_NAME,
+        REPO_ROOT / "assets" / ADOPTED_TOKENIZER_NAME,
+        Path("/kaggle/working") / ADOPTED_TOKENIZER_NAME,
+    ]
+    for candidate in direct_candidates:
+        if candidate.is_file():
+            return candidate
+    for pattern in (
+        f"/kaggle/working/Lena9/**/{ADOPTED_TOKENIZER_NAME}",
+        f"/kaggle/working/**/{ADOPTED_TOKENIZER_NAME}",
+        f"/kaggle/input/**/{ADOPTED_TOKENIZER_NAME}",
+    ):
+        matches = sorted(glob.glob(pattern, recursive=True))
+        if matches:
+            return Path(matches[0])
+    return None
+    
 
 def find_resume_checkpoint() -> Path | None:
     """Locate an existing checkpoint in /kaggle/working or /kaggle/input."""
@@ -72,18 +98,21 @@ def inspect_and_try_decompose_donors(
         "decomposition_status": "skipped_no_candidates" if not top_donor_id else "pending",
     }
 
-    if top_donor_id:
         decomposition_result["decomposition_attempted"] = True
+        decomposition_result["primary_donor"] = PRIMARY_DECOMPOSITION_DONOR
+        decomposition_result["candidate_output"] = str(GRAFT_CANDIDATE_PATH)
         try:
             from onecore.v3.donor_weight_decomposition import run_decomposition
-
-            tokenizer_path = getattr(cfg, "tokenizer_path", None)
-            expected_sha = getattr(cfg, "tokenizer_sha256", "")
+    
+            tokenizer_path = find_adopted_tokenizer()
+            expected_sha = ADOPTED_TOKENIZER_SHA256
             if tokenizer_path and expected_sha:
+                decomposition_result["tokenizer_path"] = str(tokenizer_path)
                 output = run_decomposition(
                     tokenizer_path=tokenizer_path,
                     expected_sha=expected_sha,
-                    donor_repo=top_donor_id,
+                    candidate_output=GRAFT_CANDIDATE_PATH,
+                    donor_repo=PRIMARY_DECOMPOSITION_DONOR,
                 )
                 decomposition_result["decomposition_status"] = "ok"
                 decomposition_result["decomposition_output"] = str(output)
@@ -152,6 +181,26 @@ def main() -> None:
     donor_info = inspect_and_try_decompose_donors(cfg)
     print(f"[OneCore v3] Donor inspection: {json.dumps(donor_info)}")
 
+    primary_merge_applied = False
+    if (
+        resume_path is None
+        and donor_info.get("decomposition_status") == "ok"
+        and GRAFT_CANDIDATE_PATH.is_file()
+    ):
+        graft_payload = torch.load(GRAFT_CANDIDATE_PATH, map_location=device)
+        graft_state = (
+            graft_payload["model_state_dict"]
+            if isinstance(graft_payload, dict) and "model_state_dict" in graft_payload
+            else (
+                graft_payload["state_dict"]
+                if isinstance(graft_payload, dict) and "state_dict" in graft_payload
+                else graft_payload
+            )
+        )
+        model.load_state_dict(graft_state, strict=False)
+        primary_merge_applied = True
+        print(f"[OneCore v3] Loaded primary merged graft weights from {GRAFT_CANDIDATE_PATH}")
+        
     # 3. 500-step real training loop across 5 families + Native T-LDM (0.15)
     stream_ds = load_dataset(
         "HuggingFaceFW/fineweb-2",
@@ -242,6 +291,7 @@ def main() -> None:
         "resumed_from": str(resume_path) if resume_path is not None else None,
         "checkpoint_path": str(WORKING_CHECKPOINT),
         "donor_inspection": donor_info,
+        "primary_merge_applied": primary_merge_applied,
         "loss_history": loss_history,
         "workflow_evaluation": workflow_eval,
     }
