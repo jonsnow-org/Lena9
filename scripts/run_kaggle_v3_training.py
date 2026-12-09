@@ -45,24 +45,25 @@ GRAFT_CANDIDATE_PATH = Path("/kaggle/working/onecore_v3_reconstructed_graft.pt")
 
 def find_adopted_tokenizer() -> Path | None:
     """Locate ADOPTED_TOKENIZER_NAME in the repository, /kaggle/working, or /kaggle/input/**."""
-    direct_candidates = [
-        Path("/kaggle/working/Lena9") / ADOPTED_TOKENIZER_NAME,
-        Path("/kaggle/working/Lena9/assets") / ADOPTED_TOKENIZER_NAME,
-        REPO_ROOT / ADOPTED_TOKENIZER_NAME,
-        REPO_ROOT / "assets" / ADOPTED_TOKENIZER_NAME,
-        Path("/kaggle/working") / ADOPTED_TOKENIZER_NAME,
-    ]
-    for candidate in direct_candidates:
-        if candidate.is_file():
-            return candidate
-    for pattern in (
-        f"/kaggle/working/Lena9/**/{ADOPTED_TOKENIZER_NAME}",
-        f"/kaggle/working/**/{ADOPTED_TOKENIZER_NAME}",
-        f"/kaggle/input/**/{ADOPTED_TOKENIZER_NAME}",
-    ):
-        matches = sorted(glob.glob(pattern, recursive=True))
-        if matches:
-            return Path(matches[0])
+    names = (ADOPTED_TOKENIZER_NAME, "onecore-v3-tokenizer-run605-vocab32000.json")
+    for name in names:
+        for candidate in (
+            Path("/kaggle/working/Lena9") / name,
+            Path("/kaggle/working/Lena9/assets") / name,
+            REPO_ROOT / name,
+            REPO_ROOT / "assets" / name,
+            Path("/kaggle/working") / name,
+        ):
+            if candidate.is_file():
+                return candidate
+        for pattern in (
+            f"/kaggle/working/Lena9/**/{name}",
+            f"/kaggle/working/**/{name}",
+            f"/kaggle/input/**/{name}",
+        ):
+            matches = sorted(glob.glob(pattern, recursive=True))
+            if matches:
+                return Path(matches[0])
     return None
     
 
