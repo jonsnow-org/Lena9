@@ -170,7 +170,7 @@ def main() -> None:
         loss_history = list(ckpt.get("loss_history", []))
         print(f"[OneCore v3] Resumed at step {start_step}")
     else:
-        print("[OneCore v3] No existing checkpoint found; starting from step 1"
+        print("[OneCore v3] No existing checkpoint found; starting from step 1")
     if start_step > MAX_TOTAL_STEPS:
         print(f"[OneCore v3] Training already reached max total steps ({MAX_TOTAL_STEPS}); exiting.")
         return
