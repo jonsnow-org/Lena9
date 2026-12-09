@@ -527,14 +527,14 @@ def main() -> None:
         audio_tensor = sample_cached_batch("audio", audio_stream, batch_size, step)
         video_tensor = sample_cached_batch("video", video_stream, batch_size, step)
 
-        batch = {
-            "text": text_ids,
-            "tool": tool_ids,
-            "image": image_tensor,
-            "audio": audio_tensor,
-            "video": video_tensor,
-        }
-        metrics = train_v3_joint_step(model, optimizer, batch, objective=objective)
+       micro_batches = [
+          SimpleNamespace(family="text", batch={"text": text_ids}),
+          SimpleNamespace(family="tool", batch={"tool": tool_ids}),
+          SimpleNamespace(family="image", batch={"image": image_tensor}),
+          SimpleNamespace(family="audio", batch={"audio": audio_tensor}),
+          SimpleNamespace(family="video", batch={"video": video_tensor}),
+      ]
+        metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
         total_loss = last_metrics.get("total_loss", float("inf"))
         if total_loss < best_loss:
