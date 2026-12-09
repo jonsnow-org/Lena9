@@ -27,7 +27,7 @@ jobs:
             exit 0
           fi
 
-          pip install --quiet "kaggle>=1.8.0"
+          pip install --quiet "kaggle>=1.8.0" six
           kaggle --version
           case "$KAGGLE_KEY" in
             KGAT_*)
