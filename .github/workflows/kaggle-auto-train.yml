@@ -13,6 +13,9 @@ jobs:
   train:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Check Python syntax
+        run: python3 -m py_compile scripts/run_kaggle_v3_training.py
       - name: Run Kaggle training with GPU-first and CPU fallback
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
