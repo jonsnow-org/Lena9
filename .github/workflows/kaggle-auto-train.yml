@@ -68,6 +68,6 @@ jobs:
                         fi
                         if [ "$gpu_ok" = "false" ]; then
                           echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
-            python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; json.dump(d, open(f,'w'), indent=2)"
+            python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); json.dump(d, open(f,'w'), indent=2)"
             kaggle kernels push -p .
           fi
