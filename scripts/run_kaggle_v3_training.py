@@ -32,7 +32,9 @@ from onecore.v3.tool_runtime import evaluate_two_step_workflow
 
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
-TOTAL_STEPS = 500
+MAX_TOTAL_STEPS = 20000
+STEPS_PER_RUN_GPU = 1000
+STEPS_PER_RUN_CPU = 100
 LOG_EVERY = 25
 SAVE_EVERY = 100
 TLDM_WEIGHT = 0.15
@@ -139,8 +141,13 @@ def main() -> None:
         loss_history = list(ckpt.get("loss_history", []))
         print(f"[OneCore v3] Resumed at step {start_step}")
     else:
-        print("[OneCore v3] No existing checkpoint found; starting from step 1")
-
+        print("[OneCore v3] No existing checkpoint found; starting from step 1"
+    if start_step > MAX_TOTAL_STEPS:
+        print(f"[OneCore v3] Training already reached max total steps ({MAX_TOTAL_STEPS}); exiting.")
+        return
+    steps_per_run = STEPS_PER_RUN_GPU if device.type == "cuda" else STEPS_PER_RUN_CPU
+    end_step = min(MAX_TOTAL_STEPS, start_step + steps_per_run - 1)
+    
     # 2. Multi-donor inspection and safe top-donor decomposition
     donor_info = inspect_and_try_decompose_donors(cfg)
     print(f"[OneCore v3] Donor inspection: {json.dumps(donor_info)}")
@@ -173,7 +180,7 @@ def main() -> None:
     audio_sr = int(getattr(cfg, "audio_sample_rate", 16000))
     audio_len = max(160, audio_sr // 10)
 
-    for step in range(start_step, TOTAL_STEPS + 1):
+    for step in range(start_step, end_step + 1):
         micro_batches = [
             SimpleNamespace(family="text", batch={"text": {"input_ids": get_text_batch()}}),
             SimpleNamespace(
@@ -208,17 +215,17 @@ def main() -> None:
         else:
             loss_val = float(metrics)
             lang_loss = tldm_loss = grad_norm = 0.0
-        if step % LOG_EVERY == 0 or step == TOTAL_STEPS:
+        if step % LOG_EVERY == 0 or step == end_step:
             loss_history.append({"step": step, "loss": loss_val, "text/language_loss": lang_loss, "text/tldm_loss": tldm_loss, "gradient_norm": grad_norm})
-            print(f"[OneCore v3] step={step}/{TOTAL_STEPS} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f}")
+            print(f"[OneCore v3] step={step}/{end_step} loss={loss_val:.6f} text/language_loss={lang_loss:.6f} text/tldm_loss={tldm_loss:.6f} gradient_norm={grad_norm:.6f}")
 
-        if step % SAVE_EVERY == 0 or step == TOTAL_STEPS:
+        if step % SAVE_EVERY == 0 or step == end_step:
             save_checkpoint(WORKING_CHECKPOINT, model, optimizer, step, loss_history)
             print(f"[OneCore v3] Saved checkpoint at step {step} -> {WORKING_CHECKPOINT}")
 
     # Save final checkpoint even if resumed past TOTAL_STEPS
-    if start_step > TOTAL_STEPS:
-        save_checkpoint(WORKING_CHECKPOINT, model, optimizer, TOTAL_STEPS, loss_history)
+    if start_step > MAX_TOTAL_STEPS:
+        save_checkpoint(WORKING_CHECKPOINT, model, optimizer, MAX_TOTAL_STEPS, loss_history)
 
     # 4. Evaluate two-step workflow and save full report with SHA-256 fingerprint
     workflow_steps = [
@@ -229,7 +236,8 @@ def main() -> None:
 
     report: dict[str, Any] = {
         "device": str(device),
-        "total_steps": TOTAL_STEPS,
+        "total_steps": end_step,
+        "target_total_steps": MAX_TOTAL_STEPS,
         "tldm_weight": TLDM_WEIGHT,
         "resumed_from": str(resume_path) if resume_path is not None else None,
         "checkpoint_path": str(WORKING_CHECKPOINT),
