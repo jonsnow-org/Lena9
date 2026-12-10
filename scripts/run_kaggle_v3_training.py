@@ -538,7 +538,7 @@ def main() -> None:
             ]
         metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
-        total_loss = last_metrics.get("total_loss", float("inf"))
+        total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf"))))
         if total_loss < best_loss:
             best_loss = total_loss
         if step == start_step or step == start_step + 1 or step % LOG_EVERY == 0 or step == end_step:
@@ -560,8 +560,6 @@ def main() -> None:
         "max_total_steps": MAX_TOTAL_STEPS,
         "best_loss": best_loss,
             "architecture_version": "onecore-v3-corrected-spec-3",
-            "rng_state": {"torch": torch.get_rng_state().cpu()},
-            "config": asdict(cfg) if cfg is not None else {},
         "last_metrics": last_metrics,
         "tool_eval": tool_eval,
         "tokenizer_path": str(tok_path),
@@ -570,8 +568,8 @@ def main() -> None:
         "config": {
             "vocab_size": getattr(cfg, "vocab_size", cfg.text_vocab_size),
             "width": cfg.width,
-            "num_blocks": cfg.num_blocks,
-            "num_cycles": cfg.num_cycles,
+            "num_blocks": cfg.unique_blocks,
+            "num_cycles": cfg.recurrent_cycles,
             "seq_len": getattr(cfg, "seq_len", cfg.max_sequence_length),
             "is_extensible_v3": getattr(cfg, "is_extensible_v3", None),
         },
@@ -586,4 +584,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+   try:
+       main()
+   except Exception:
+       import traceback
+       traceback.print_exc()
+       sys.stdout.flush()
+       sys.stderr.flush()
+       os._exit(1)
