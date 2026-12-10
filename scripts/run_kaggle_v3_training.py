@@ -538,7 +538,7 @@ def main() -> None:
             ]
         metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
-        total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf"))))
+        total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf")))
         if total_loss < best_loss:
             best_loss = total_loss
         if step == start_step or step == start_step + 1 or step % LOG_EVERY == 0 or step == end_step:
