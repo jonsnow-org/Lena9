@@ -48,7 +48,13 @@ jobs:
               printf '{"title":"onecore-v3-tokenizer","id":"%s/onecore-v3-tokenizer","licenses":[{"name":"CC0-1.0"}]}\n' "$KAGGLE_USERNAME" > tokenizer_ds/dataset-metadata.json
               kaggle datasets version -p tokenizer_ds -m "sync tokenizer" || kaggle datasets create -p tokenizer_ds || true
               fi
-
+                    STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
+             echo "Current Kaggle kernel status: $STATUS"
+          if echo "$STATUS" | grep -qiE "RUNNING|QUEUED"; then
+            echo "Training is already running or queued ($STATUS). Skipping duplicate push."
+            exit 0
+          fi
+          
           mkdir -p kernel_work
           cd kernel_work
           kaggle kernels pull mahasyaan/onecore-v3-training -m
