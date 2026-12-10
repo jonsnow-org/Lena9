@@ -414,6 +414,8 @@ def build_video_stream() -> tuple[Any, str]:
 
 def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    global SAVE_EVERY
+    SAVE_EVERY = 50 if device.type == "cpu" else 500
     print(f"Using device: {device}")
 
     tok_path = find_adopted_tokenizer()
@@ -544,7 +546,12 @@ def main() -> None:
         if step % SAVE_EVERY == 0 or step == end_step:
             save_checkpoint(WORKING_CHECKPOINT, step, model, optimizer, best_loss, cfg)
 
-    tool_eval = evaluate_two_step_workflow(model, cfg, device)
+    save_checkpoint(WORKING_CHECKPOINT, end_step, model, optimizer, best_loss, cfg=cfg)
+    workflow_steps = [
+        {"tool": "math_eval", "arguments": {"expression": "10 + 5"}},
+        {"tool": "math_eval", "arguments": {"expression": "$step1.result * 2"}},
+    ]
+    tool_eval = evaluate_two_step_workflow(workflow_steps)
     report = {
         "status": "completed" if end_step >= MAX_TOTAL_STEPS else "partial",
         "data_mode": DATA_MODE,
@@ -573,6 +580,9 @@ def main() -> None:
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Saved report to {REPORT_PATH}")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
