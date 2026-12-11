@@ -5,7 +5,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-
+import time
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +53,12 @@ def find_latest_checkpoint() -> Path:
         raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME} in /kaggle/input/** or /kaggle/working")
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
+def find_tokenizer_file() -> Path:
+    for pattern in ("/kaggle/input/**/onecore-v3-tokenizer-run605-vocab32000.json", "/kaggle/input/**/onecore-v3-tokenizer*.json"):
+        matches = sorted(Path(p) for p in glob.glob(pattern, recursive=True) if Path(p).is_file())
+        if matches:
+            return matches[0]
+    raise FileNotFoundError("Could not locate onecore-v3-tokenizer*.json in /kaggle/input/**")
 
 def find_thresholds_path() -> Path:
     for candidate in (
@@ -84,21 +90,23 @@ def main() -> None:
     quantized_model = quantize_v3_for_cpu(model)
     sample_ids = torch.randint(0, int(getattr(config, "vocab_size", 32000)), (1, 16), dtype=torch.long)
     quant_benchmark = benchmark_cpu_quantization(quantized_model, sample_ids)
+    global_step = int(payload.get("global_step") or payload.get("step") or 0)
+    tokenizer_path = find_tokenizer_file()
+    tokenizer_json = tokenizer_path.read_bytes()
+    tokenizer_sha256 = hashlib.sha256(tokenizer_json).hexdigest()
+    inference_ckpt_path = Path("/kaggle/working/onecore_v3_inference_checkpoint.pt")
+    inference_ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    inference_payload = {"format_version": 1, "architecture_family": "onecore-v3", "config": config.to_dict(), "config_sha256": config.fingerprint, "global_step": global_step, "tokenizer_json": tokenizer_json, "tokenizer_sha256": tokenizer_sha256, "tokenizer_vocab_size": config.text_vocab_size, "model_state_dict": model.state_dict()}
+    torch.save(inference_payload, inference_ckpt_path)
+    inference_ckpt_sha256 = sha256_file(inference_ckpt_path)
+    inference = OneCoreV3Inference.from_checkpoint(inference_ckpt_path, expected_checkpoint_sha256=inference_ckpt_sha256, device="cpu", quantize_cpu=True, allow_untrained=(global_step == 0))
+    test_prompts = [("ar", "\u0645\u0631\u062d\u0628\u0627\u060c \u0645\u0627 \u0647\u0648 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a\u061f"), ("en", "Explain briefly what a transformer language model does."), ("math_tool", "Calculate 27 * 14 + 58 step by step.")]
+    sample_generations = []
+        for label, prompt in test_prompts:
+        t0 = time.perf_counter()
+        output = inference.generate_text(prompt, max_new_tokens=48)
+        sample_generations.append({"label": label, "prompt": prompt, "output": output, "generation_time_sec": round(time.perf_counter() - t0, 4)})
 
-    allow_untrained = int(payload.get("global_step", 0) or 0) == 0 
-    try:
-        inference = OneCoreV3Inference.from_checkpoint(
-            ckpt_path,
-            expected_checkpoint_sha256=ckpt_sha256,
-            device="cpu",
-            allow_untrained=allow_untrained,
-            quantize_cpu=True,
-        )
-    except ValueError as exc:
-        with torch.no_grad():
-            _ = quantized_model(sample_ids)
-            inference = quantized_model
-            print(f"Skipping from_checkpoint ({exc}); verified quantized_model")
     thresholds_path = find_thresholds_path()
     thresholds = json.loads(thresholds_path.read_text(encoding="utf-8"))
     workflow_eval = evaluate_two_step_workflow(
@@ -109,7 +117,7 @@ def main() -> None:
     report = {
         "checkpoint_path": str(ckpt_path),
         "checkpoint_sha256": ckpt_sha256,
-        "global_step": int(payload.get("global_step", 0) or 0),
+                "global_step": global_step, "tokenizer_path": str(tokenizer_path), "tokenizer_sha256": tokenizer_sha256, "inference_checkpoint_path": str(inference_ckpt_path), "inference_checkpoint_sha256": inference_ckpt_sha256, "sample_generations": sample_generations,
         "quantized_inference_ready": inference is not None,
         "quantization_benchmark": quant_benchmark,
         "promotion_thresholds": thresholds,
