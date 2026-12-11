@@ -36,14 +36,15 @@ try:
 except ImportError:
     from onecore.v3 import V3Config as OneCoreV3Config
 
-from onecore.v3 import OneCoreV3Objective, V3ObjectiveWeights, train_v3_joint_step
+from onecore.v3 import OneCoreV3Objective, train_v3_joint_step
+from onecore.v3.training import V3ObjectiveWeights
 from onecore.v3.donor_discovery import discover_hf_swiglu_donors, rank_donor_candidates
 from onecore.v3.tool_runtime import evaluate_two_step_workflow
 
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
-MAX_TOTAL_STEPS = 20000
-STEPS_PER_RUN_GPU = 9000
+MAX_TOTAL_STEPS = 30000
+STEPS_PER_RUN_GPU = 10000
 STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
 SAVE_EVERY = 500
@@ -126,6 +127,7 @@ def save_checkpoint(path: Path, step: int, model: Any, optimizer: Any, best_loss
     torch.save(
         {
             "step": step,
+            "global_step": step,
             "data_mode": DATA_MODE,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
@@ -462,7 +464,7 @@ def main() -> None:
         gc.collect()
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=0.01)
-    weights = V3ObjectiveWeights(tldm_diffusion=TLDM_WEIGHT)
+    weights = V3ObjectiveWeights(text=2.0, tool=2.0, tldm_diffusion=0.15, codec_reconstruction=0.05, codec_commitment=0.05)
     objective = OneCoreV3Objective(model, weights=weights).to(device)
     
     start_step = 0
@@ -478,6 +480,9 @@ def main() -> None:
                     optimizer.load_state_dict(ckpt["optimizer_state_dict"])
                 except Exception as exc:
                     print(f"Optimizer state skipped: {exc}")
+            if start_step >= 15000:
+                for pg in optimizer.param_groups:
+                    pg["lr"] = 1e-4
             best_loss = float(ckpt.get("best_loss", best_loss))
             print(f"Resumed from {resume_ckpt} at step {start_step} (best_loss={best_loss:.4f})")
         else:
