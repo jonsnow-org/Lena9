@@ -60,7 +60,7 @@ jobs:
               "is_private": True,
               "enable_gpu": False,
               "enable_internet": True,
-              "dataset_sources": [],
+              "dataset_sources": ["mahasyaan/onecore-v3-tokenizer"],
               "competition_sources": [],
               "kernel_sources": [f"{username}/onecore-v3-training"],
               "model_sources": [],
@@ -95,5 +95,5 @@ jobs:
           }
           (out / "eval_quant.ipynb").write_text(json.dumps(notebook, indent=2), encoding="utf-8")
           PY
-
+          python3 -m py_compile scripts/run_kaggle_v3_eval_quant.py
           kaggle kernels push -p eval_kernel
