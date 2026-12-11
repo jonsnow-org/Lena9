@@ -245,11 +245,11 @@ class OneCoreV3Inference:
             raise ValueError("top_k must be a positive integer")
         if (isinstance(max_context_tokens, bool) or not isinstance(max_context_tokens, int)
                 or max_context_tokens < 2 or max_context_tokens > self.config.max_sequence_length):
-            raise ValueError(f"max_context_tokens must be an integer from 2 to {self.config.max_sequence_length}"
+            raise ValueError(f"max_context_tokens must be an integer from 2 to {self.config.max_sequence_length}")
         if isinstance(repetition_penalty, bool) or not isinstance(repetition_penalty, (int, float)) or not math.isfinite(repetition_penalty) or repetition_penalty < 1.0:
             raise ValueError("repetition_penalty must be finite and >= 1.0")
         if isinstance(no_repeat_ngram_size, bool) or not isinstance(no_repeat_ngram_size, int) or no_repeat_ngram_size < 0:
-            raise ValueError("no_repeat_ngram_size must be a non-negative integer"))
+            raise ValueError("no_repeat_ngram_size must be a non-negative integer")
 
         sequence = self._prompt_ids(prompt, append_eos=False)
         if len(sequence) > max_context_tokens:
