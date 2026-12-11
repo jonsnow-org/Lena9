@@ -102,7 +102,7 @@ def main() -> None:
     inference = OneCoreV3Inference.from_checkpoint(inference_ckpt_path, expected_checkpoint_sha256=inference_ckpt_sha256, device="cpu", quantize_cpu=True, allow_untrained=(global_step == 0))
     test_prompts = [("ar", "\u0645\u0631\u062d\u0628\u0627\u060c \u0645\u0627 \u0647\u0648 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a\u061f"), ("en", "Explain briefly what a transformer language model does."), ("math_tool", "Calculate 27 * 14 + 58 step by step.")]
     sample_generations = []
-        for label, prompt in test_prompts:
+    for label, prompt in test_prompts:
         t0 = time.perf_counter()
         output = inference.generate_text(prompt, max_new_tokens=48)
         sample_generations.append({"label": label, "prompt": prompt, "output": output, "generation_time_sec": round(time.perf_counter() - t0, 4)})
