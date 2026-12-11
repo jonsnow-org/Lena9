@@ -43,7 +43,7 @@ from onecore.v3.tool_runtime import evaluate_two_step_workflow
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
 MAX_TOTAL_STEPS = 20000
-STEPS_PER_RUN_GPU = 15000
+STEPS_PER_RUN_GPU = 9000
 STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
 SAVE_EVERY = 500
@@ -79,17 +79,17 @@ def find_adopted_tokenizer() -> Path | None:
     return None
 
 
-def _is_real_bpe_checkpoint(path: Path) -> bool:
+def _is_real_bpe_checkpoint(path: Path) -> int | None:
     try:
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
-        return isinstance(ckpt, dict) and ckpt.get("data_mode") == DATA_MODE
+        return int(ckpt.get("step", 0)) if isinstance(ckpt, dict) and ckpt.get("data_mode") == DATA_MODE else None
     except Exception:
-        return False
+        return None
 
 
 def find_resume_checkpoint() -> Path | None:
-    if WORKING_CHECKPOINT.is_file() and _is_real_bpe_checkpoint(WORKING_CHECKPOINT):
-        return WORKING_CHECKPOINT
+    candidates: list[tuple[int, Path]] = []
+    if WORKING_CHECKPOINT.is_file() and (s := _is_real_bpe_checkpoint(WORKING_CHECKPOINT)) is not None: candidates.append((s, WORKING_CHECKPOINT))
     for pattern in (
         "/kaggle/input/**/onecore_v3_kaggle_checkpoint.pt",
         "/kaggle/working/**/onecore_v3_kaggle_checkpoint.pt",
@@ -100,9 +100,9 @@ def find_resume_checkpoint() -> Path | None:
             p = Path(m)
             if p.name == "onecore_v3_reconstructed_graft.pt":
                 continue
-            if p.is_file() and _is_real_bpe_checkpoint(p):
-                return p
-    return None
+            if p.is_file() and (s := _is_real_bpe_checkpoint(p)) is not None:
+                candidates.append((s, p))
+    return max(candidates, key=lambda x: x[0])[1] if candidates else None
 
 
 def find_graft_candidate() -> Path | None:
