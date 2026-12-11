@@ -232,6 +232,8 @@ class OneCoreV3Inference:
         top_k: int = 50,
         seed: int | None = None,
         max_context_tokens: int = 512,
+        repetition_penalty: float = 1.0,
+        no_repeat_ngram_size: int = 0,
     ) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("text generation prompt must not be empty")
@@ -243,7 +245,11 @@ class OneCoreV3Inference:
             raise ValueError("top_k must be a positive integer")
         if (isinstance(max_context_tokens, bool) or not isinstance(max_context_tokens, int)
                 or max_context_tokens < 2 or max_context_tokens > self.config.max_sequence_length):
-            raise ValueError(f"max_context_tokens must be an integer from 2 to {self.config.max_sequence_length}")
+            raise ValueError(f"max_context_tokens must be an integer from 2 to {self.config.max_sequence_length}"
+        if isinstance(repetition_penalty, bool) or not isinstance(repetition_penalty, (int, float)) or not math.isfinite(repetition_penalty) or repetition_penalty < 1.0:
+            raise ValueError("repetition_penalty must be finite and >= 1.0")
+        if isinstance(no_repeat_ngram_size, bool) or not isinstance(no_repeat_ngram_size, int) or no_repeat_ngram_size < 0:
+            raise ValueError("no_repeat_ngram_size must be a non-negative integer"))
 
         sequence = self._prompt_ids(prompt, append_eos=False)
         if len(sequence) > max_context_tokens:
@@ -268,6 +274,15 @@ class OneCoreV3Inference:
             logits.masked_fill_(~allowed, -torch.inf)
             for token_id in tokenizer_blocked:
                 logits[token_id] = -torch.inf
+            if repetition_penalty > 1.0:
+                for token_id in set(sequence):
+                    score = logits[token_id]
+                    logits[token_id] = score / repetition_penalty if score > 0 else score * repetition_penalty
+            if no_repeat_ngram_size >= 2 and len(sequence) >= no_repeat_ngram_size - 1:
+                prefix = tuple(sequence[-(no_repeat_ngram_size - 1):])
+                for i in range(len(sequence) - no_repeat_ngram_size + 1):
+                    if tuple(sequence[i : i + no_repeat_ngram_size - 1]) == prefix:
+                        logits[sequence[i + no_repeat_ngram_size - 1]] = -torch.inf
             if temperature == 0:
                 next_id = int(torch.argmax(logits).item())
             else:
