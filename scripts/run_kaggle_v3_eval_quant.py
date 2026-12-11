@@ -104,7 +104,7 @@ def main() -> None:
     sample_generations = []
     for label, prompt in test_prompts:
         t0 = time.perf_counter()
-        output = inference.generate_text(prompt, max_new_tokens=48)
+        output = inference.generate_text(prompt, max_new_tokens=48, temperature=0.7, top_k=40, repetition_penalty=1.2, no_repeat_ngram_size=3, seed=42)
         sample_generations.append({"label": label, "prompt": prompt, "output": output, "generation_time_sec": round(time.perf_counter() - t0, 4)})
 
     thresholds_path = find_thresholds_path()
