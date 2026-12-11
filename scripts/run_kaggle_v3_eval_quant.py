@@ -106,6 +106,7 @@ def main() -> None:
         t0 = time.perf_counter()
         output = inference.generate_text(prompt, max_new_tokens=48, temperature=0.7, top_k=40, repetition_penalty=1.2, no_repeat_ngram_size=3, seed=42)
         sample_generations.append({"label": label, "prompt": prompt, "output": output, "generation_time_sec": round(time.perf_counter() - t0, 4)})
+        print(f"[sample:{label}] prompt={prompt!r} -> output={output!r}")
 
     thresholds_path = find_thresholds_path()
     thresholds = json.loads(thresholds_path.read_text(encoding="utf-8"))
