@@ -363,3 +363,79 @@ def evaluate_two_step_workflow(
         "final_result": final_result,
         "details": details,
     }
+
+
+def execute_multi_step_workflow(
+    steps: Sequence[Any],
+    initial_context: dict[str, Any] | None = None,
+    max_steps: int = 8,
+) -> dict[str, Any]:
+    """Execute a multi-step agent workflow (1..max_steps) with context and step-result passing."""
+    if max_steps < 1:
+        raise ValueError("max_steps must be at least 1.")
+
+    workflow_context: dict[str, Any] = dict(initial_context) if initial_context is not None else {}
+    if not isinstance(steps, Sequence) or isinstance(steps, (str, bytes)):
+        return {
+            "ok": False,
+            "total_steps": 0,
+            "completed_steps": 0,
+            "final_result": None,
+            "step_results": [],
+            "trace": [],
+            "context": workflow_context,
+            "error": "steps must be a sequence of tool call steps.",
+        }
+
+    step_list = list(steps)
+    if not step_list or len(step_list) > max_steps:
+        return {
+            "ok": False,
+            "total_steps": len(step_list),
+            "completed_steps": 0,
+            "final_result": None,
+            "step_results": [],
+            "trace": [],
+            "context": workflow_context,
+            "error": f"Expected between 1 and {max_steps} steps, got {len(step_list)}.",
+        }
+
+    step_results: list[dict[str, Any]] = []
+    trace: list[dict[str, Any]] = []
+    for idx, raw_step in enumerate(step_list, start=1):
+        step_obj = parse_tool_call(raw_step) if isinstance(raw_step, str) else raw_step
+        res = _run_step(step_obj, context=workflow_context, step_results=step_results)
+        step_results.append(res)
+        trace.append(
+            {
+                "step_index": idx,
+                "tool": res.get("tool"),
+                "ok": bool(res.get("ok")),
+                "result": res.get("result"),
+                "error": res.get("error"),
+            }
+        )
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "total_steps": len(step_list),
+                "completed_steps": len(step_results),
+                "final_result": None,
+                "step_results": step_results,
+                "trace": trace,
+                "context": workflow_context,
+                "error": res.get("error") or f"Step {idx} failed.",
+            }
+        if isinstance(res.get("result"), dict):
+            workflow_context.update(res["result"])
+
+    return {
+        "ok": True,
+        "total_steps": len(step_list),
+        "completed_steps": len(step_results),
+        "final_result": step_results[-1].get("result"),
+        "step_results": step_results,
+        "trace": trace,
+        "context": workflow_context,
+        "error": None,
+    }
