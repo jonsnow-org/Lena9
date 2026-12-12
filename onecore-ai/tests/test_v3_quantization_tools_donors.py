@@ -173,3 +173,30 @@ def test_execute_multi_step_workflow_three_linked_steps() -> None:
         "math_eval",
         "text_stats",
     ]
+
+
+def test_v3_inference_generate_with_tools_math_eval() -> None:
+    from onecore.v3.inference import OneCoreV3Inference
+
+    dummy = OneCoreV3Inference.__new__(OneCoreV3Inference)
+    seen_prompts: list[str] = []
+
+    def _fake_generate_text(prompt: str, **kwargs) -> str:
+        seen_prompts.append(prompt)
+        if len(seen_prompts) == 1:
+            return '```json\n{"tool": "math_eval", "arguments": {"expression": "6 * 7"}}\n```'
+        return "The answer is 42."
+
+    dummy.generate_text = _fake_generate_text
+    result = dummy.generate_with_tools("What is 6 * 7?")
+
+    assert result["text"] == "The answer is 42."
+    assert len(result["tool_trace"]) == 1
+    trace_entry = result["tool_trace"][0]
+    assert trace_entry["turn"] == 1
+    assert trace_entry["call"] == {"tool": "math_eval", "arguments": {"expression": "6 * 7"}}
+    assert trace_entry["execution"]["ok"] is True
+    assert trace_entry["execution"]["result"] == 42
+    assert len(seen_prompts) == 2
+    assert "Observation:" in seen_prompts[1]
+    assert "42" in seen_prompts[1]
