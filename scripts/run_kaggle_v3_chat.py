@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import glob
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_ROOT = REPO_ROOT / "onecore-ai" / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+try:
+    from onecore.v3 import OneCoreV3Config, OneCoreV3Model
+except ImportError:
+    from onecore.v3 import OneCoreV3 as OneCoreV3Model, V3Config as OneCoreV3Config
+
+from onecore.v3.inference import OneCoreV3Inference
+from onecore.v3.quantization import configure_cpu_runtime
+from onecore.v3.tool_runtime import execute_tool_call
+
+CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
+INFERENCE_CKPT_PATH = Path("/kaggle/working/onecore_v3_inference_checkpoint.pt")
+
+
+def ensure_gradio():
+    try:
+        import gradio as gr
+        return gr
+    except ImportError:
+        print("Installing gradio...", flush=True)
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "gradio"])
+        import gradio as gr
+        return gr
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_highest_checkpoint() -> Path:
+    candidates: list[Path] = []
+    for pattern in (
+        f"/kaggle/input/**/{CHECKPOINT_NAME}",
+        f"/kaggle/working/**/{CHECKPOINT_NAME}",
+        str(Path("/kaggle/working") / CHECKPOINT_NAME),
+    ):
+        for match in glob.glob(pattern, recursive=True):
+            p = Path(match)
+            if p.is_file() and p not in candidates:
+                candidates.append(p)
+    if not candidates:
+        raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME} in /kaggle/input/** or /kaggle/working")
+
+    best_path = candidates[0]
+    best_key = (-1, -1.0)
+    for p in candidates:
+        step = -1
+        try:
+            meta = torch.load(p, map_location="cpu", weights_only=False)
+            if isinstance(meta, dict):
+                step = int(meta.get("global_step") or meta.get("step") or 0)
+        except Exception:
+            step = -1
+        key = (step, p.stat().st_mtime)
+        if key > best_key:
+            best_key = key
+            best_path = p
+    return best_path
+
+
+def find_tokenizer_file() -> Path:
+    patterns = (
+        "/kaggle/input/onecore-v3-tokenizer/onecore-v3-tokenizer-run605-vocab32000.json",
+        "/kaggle/input/onecore-v3-tokenizer/*.json",
+        "/kaggle/input/onecore-v3-tokenizer/**/*.json",
+        "/kaggle/input/**/onecore-v3-tokenizer-run605-vocab32000.json",
+        "/kaggle/input/**/onecore-v3-tokenizer*.json",
+    )
+    for pattern in patterns:
+        matches = sorted(Path(p) for p in glob.glob(pattern, recursive=True) if Path(p).is_file())
+        if matches:
+            return matches[0]
+    raise FileNotFoundError("Could not locate tokenizer JSON in /kaggle/input/onecore-v3-tokenizer/ or /kaggle/input/**")
+
+
+def load_inference_engine() -> tuple[OneCoreV3Inference, dict[str, Any]]:
+    configure_cpu_runtime()
+    ckpt_path = find_highest_checkpoint()
+    ckpt_sha256 = sha256_file(ckpt_path)
+
+    payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    raw_cfg = payload.get("config") or {}
+    if isinstance(raw_cfg, dict):
+        config = OneCoreV3Config.from_dict(raw_cfg) if hasattr(OneCoreV3Config, "from_dict") else OneCoreV3Config(**raw_cfg)
+    else:
+        config = raw_cfg
+
+    model = OneCoreV3Model(config).to("cpu")
+    state_dict = payload.get("model_state_dict") or payload.get("model") or payload
+    model.load_state_dict(state_dict, strict=False)
+    model.eval()
+
+    global_step = int(payload.get("global_step") or payload.get("step") or 0)
+    tokenizer_path = find_tokenizer_file()
+    tokenizer_json = tokenizer_path.read_bytes()
+    tokenizer_sha256 = hashlib.sha256(tokenizer_json).hexdigest()
+    vocab_size = int(getattr(config, "text_vocab_size", getattr(config, "vocab_size", 32000)))
+
+    INFERENCE_CKPT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    inference_payload = {
+        "format_version": 1,
+        "architecture_family": "onecore-v3",
+        "config": config.to_dict(),
+        "config_sha256": config.fingerprint,
+        "global_step": global_step,
+        "tokenizer_json": tokenizer_json,
+        "tokenizer_sha256": tokenizer_sha256,
+        "tokenizer_vocab_size": vocab_size,
+        "model_state_dict": model.state_dict(),
+    }
+    torch.save(inference_payload, INFERENCE_CKPT_PATH)
+    inference_ckpt_sha256 = sha256_file(INFERENCE_CKPT_PATH)
+
+    inference = OneCoreV3Inference.from_checkpoint(
+        INFERENCE_CKPT_PATH,
+        expected_checkpoint_sha256=inference_ckpt_sha256,
+        device="cpu",
+        quantize_cpu=True,
+        allow_untrained=(global_step == 0),
+    )
+
+    info = {
+        "global_step": global_step,
+        "checkpoint_path": str(ckpt_path),
+        "checkpoint_sha256": ckpt_sha256,
+        "tokenizer_path": str(tokenizer_path),
+        "tokenizer_sha256": tokenizer_sha256,
+        "inference_checkpoint_path": str(INFERENCE_CKPT_PATH),
+        "inference_checkpoint_sha256": inference_ckpt_sha256,
+        "architecture_family": "onecore-v3",
+        "vocab_size": vocab_size,
+        "device": "cpu",
+        "quantize_cpu": True,
+    }
+    return inference, info
+
+
+def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
+    model_info_md = (
+        f"### معلومات النموذج | Model Information\n"
+        f"- **الخطوة الحالية | Current Step:** `{info['global_step']}`\n"
+        f"- **المعمارية | Architecture:** `{info['architecture_family']}` (`device={info['device']}`, `quantize_cpu={info['quantize_cpu']}`)\n"
+        f"- **حجم المفردات | Vocab Size:** `{info['vocab_size']}`\n"
+        f"- **نقطة التفتيش | Checkpoint:** `{info['checkpoint_path']}`\n"
+        f"- **SHA256:** `{info['checkpoint_sha256'][:16]}...`\n"
+        f"- **المحوّل اللغوي | Tokenizer:** `{info['tokenizer_path']}`"
+    )
+
+    def chat_respond(message, history, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size):
+        history = list(history or [])
+        if not message or not str(message).strip():
+            return "", history
+        t0 = time.perf_counter()
+        reply = inference.generate_text(
+            str(message),
+            max_new_tokens=int(max_new_tokens),
+            temperature=float(temperature),
+            top_k=40,
+            repetition_penalty=float(repetition_penalty),
+            no_repeat_ngram_size=int(no_repeat_ngram_size),
+        )
+        elapsed = time.perf_counter() - t0
+        formatted_reply = f"{reply}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
+        history.append({"role": "user", "content": str(message)})
+        history.append({"role": "assistant", "content": formatted_reply})
+        return "", history
+
+    def run_math_eval(expression: str) -> str:
+        res = execute_tool_call({"tool": "math_eval", "arguments": {"expression": expression}})
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    def run_text_stats(text: str) -> str:
+        res = execute_tool_call({"tool": "text_stats", "arguments": {"text": text}})
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    with gr.Blocks(title="OneCore V3 Chat | محادثة OneCore V3") as demo:
+        gr.Markdown("# OneCore V3 Chat | واجهة محادثة OneCore V3")
+        gr.Markdown(model_info_md)
+
+        with gr.Tabs():
+            with gr.Tab("المحادثة | Chat"):
+                with gr.Row():
+                    with gr.Column(scale=3):
+                        chatbot = gr.Chatbot(label="المحادثة | Conversation", height=420, type="messages")
+                        msg_box = gr.Textbox(
+                            label="رسالتك | Your Message",
+                            placeholder="اكتب رسالتك بالعربية أو الإنجليزية... | Type your message in Arabic or English...",
+                            lines=2,
+                        )
+                        with gr.Row():
+                            send_btn = gr.Button("إرسال | Send", variant="primary")
+                            clear_btn = gr.Button("مسح | Clear")
+                    with gr.Column(scale=1):
+                        max_new_tokens = gr.Slider(16, 256, value=64, step=8, label="max_new_tokens")
+                        temperature = gr.Slider(0.0, 1.5, value=0.7, step=0.05, label="temperature")
+                        repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
+                        no_repeat_ngram_size = gr.Slider(0, 6, value=3, step=1, label="no_repeat_ngram_size")
+
+                inputs = [msg_box, chatbot, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size]
+                outputs = [msg_box, chatbot]
+                send_btn.click(chat_respond, inputs=inputs, outputs=outputs)
+                msg_box.submit(chat_respond, inputs=inputs, outputs=outputs)
+                clear_btn.click(lambda: ("", []), outputs=outputs)
+
+            with gr.Tab("اختبار الأدوات | Tools Test"):
+                with gr.Row():
+                    with gr.Column():
+                        gr.Markdown("### أداة الحساب | `math_eval`")
+                        math_expr = gr.Textbox(label="التعبير الرياضي | Expression", placeholder="27 * 14 + 58")
+                        math_btn = gr.Button("تنفيذ math_eval | Run math_eval")
+                        math_out = gr.Code(label="النتيجة | Result", language="json")
+                        math_btn.click(run_math_eval, inputs=[math_expr], outputs=[math_out])
+
+                    with gr.Column():
+                        gr.Markdown("### إحصائيات النص | `text_stats`")
+                        stats_text = gr.Textbox(label="النص | Text", placeholder="أدخل نصاً هنا... | Enter text here...", lines=3)
+                        stats_btn = gr.Button("تنفيذ text_stats | Run text_stats")
+                        stats_out = gr.Code(label="النتيجة | Result", language="json")
+                        stats_btn.click(run_text_stats, inputs=[stats_text], outputs=[stats_out])
+
+    return demo
+
+
+def main() -> None:
+    gr = ensure_gradio()
+    inference, info = load_inference_engine()
+    print(f"Loaded OneCore V3 inference (step={info['global_step']}, ckpt={info['checkpoint_path']})", flush=True)
+    demo = build_ui(gr, inference, info)
+    launch_result = demo.launch(share=True, prevent_thread_lock=True, server_name="0.0.0.0")
+    local_url = launch_result[1] if isinstance(launch_result, tuple) and len(launch_result) > 1 else None
+    share_url = launch_result[2] if isinstance(launch_result, tuple) and len(launch_result) > 2 else None
+    print("=" * 60, flush=True)
+    print(f"GRADIO_LOCAL_URL: {local_url}", flush=True)
+    print(f"GRADIO_SHARE_URL: {share_url}", flush=True)
+    print("=" * 60, flush=True)
+    if hasattr(demo, "block_thread"):
+        demo.block_thread()
+    else:
+        while True:
+            time.sleep(60)
+
+
+if __name__ == "__main__":
+    main()
