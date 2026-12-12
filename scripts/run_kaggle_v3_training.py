@@ -177,18 +177,106 @@ except ImportError:
         }
 
 
+def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
+    if source_key == "fineweb-2":
+        txt = row.get("text") or ""
+        return txt.strip() if isinstance(txt, str) else ""
+    if source_key == "python_code":
+        parts = [
+            str(row.get("instruction") or "").strip(),
+            str(row.get("input") or "").strip(),
+            str(row.get("output") or "").strip(),
+        ]
+        if not any(parts) and row.get("prompt"):
+            parts = [str(row.get("prompt") or "").strip()]
+        return "\n".join(p for p in parts if p).strip()
+    if source_key == "gsm8k":
+        q = str(row.get("question") or "").strip()
+        a = str(row.get("answer") or "").strip()
+        if q and a:
+            return f"Question: {q}\nAnswer: {a}"
+        return (q or a).strip()
+    return str(row.get("text") or "").strip()
+
+
 def build_text_stream() -> tuple[Any, str]:
-    ds_name = "HuggingFaceFW/fineweb-2"
-    ds = load_dataset(ds_name, "arb_Arab", split="train", streaming=True)
+    primary_name = "HuggingFaceFW/fineweb-2"
+    primary_ds = load_dataset(primary_name, "arb_Arab", split="train", streaming=True)
+
+    sources: list[dict[str, Any]] = [
+        {"key": "fineweb-2", "label": f"{primary_name} (arb_Arab)", "ds": primary_ds, "is_primary": True}
+    ]
+    for key, name, cfg_name, split in (
+        ("python_code", "iamtarun/python_code_instructions_18k_alpaca", None, "train"),
+        ("gsm8k", "gsm8k", "main", "train"),
+    ):
+        try:
+            ds = load_dataset(name, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(name, split=split, streaming=True)
+            label = f"{name} ({cfg_name})" if cfg_name else name
+            sources.append({"key": key, "label": label, "ds": ds, "is_primary": False})
+        except Exception as exc:
+            print(f"[text_stream] failed {name}, falling back to FineWeb-2: {exc}")
+
+    used_label = " + ".join(src["label"] for src in sources)
 
     def _gen():
+        active = [{"key": s["key"], "ds": s["ds"], "it": iter(s["ds"]), "is_primary": s["is_primary"]} for s in sources]
         while True:
-            for row in ds:
-                txt = row.get("text") or ""
-                if isinstance(txt, str) and txt.strip():
-                    yield txt.strip()
+            idx = 0
+            while idx < len(active):
+                entry = active[idx]
+                try:
+                    row = next(entry["it"])
+                    txt = _format_text_row(entry["key"], row)
+                    if txt:
+                        yield txt
+                    idx += 1
+                except StopIteration:
+                    entry["it"] = iter(entry["ds"])
+                    idx += 1
+                except Exception as exc:
+                    print(f"[text_stream] runtime error on {entry['key']}, falling back to FineWeb-2: {exc}")
+                    if entry["is_primary"]:
+                        entry["it"] = iter(entry["ds"])
+                        idx += 1
+                    else:
+                        active.pop(idx)
 
-    return _gen(), f"{ds_name} (arb_Arab)"
+    return _gen(), used_label
+
+
+_ONECORE_MULTI_STEP_EXAMPLES: tuple[str, ...] = (
+    json.dumps(
+        {
+            "workflow": [
+                {"tool": "json_extract", "arguments": {"data": "$context", "path": "order.subtotal"}},
+                {"tool": "math_eval", "arguments": {"expression": "$step1.result * 1.15"}},
+                {"tool": "text_stats", "arguments": {"text": "Final invoice total is $step2.result USD."}},
+            ]
+        },
+        ensure_ascii=False,
+    ),
+    json.dumps(
+        {
+            "workflow": [
+                {"tool": "json_extract", "arguments": {"data": "$context", "path": "metrics.latency_ms"}},
+                {"tool": "math_eval", "arguments": {"expression": "($step1.result + 12.5) / 2"}},
+                {"tool": "text_stats", "arguments": {"text": "Average latency reported as $step2.result ms."}},
+            ]
+        },
+        ensure_ascii=False,
+    ),
+    json.dumps(
+        {
+            "workflow": [
+                {"tool": "json_extract", "arguments": {"data": "$context", "path": "summary.body"}},
+                {"tool": "text_stats", "arguments": {"text": "$step1.result"}},
+                {"tool": "math_eval", "arguments": {"expression": "100 - 25"}},
+            ]
+        },
+        ensure_ascii=False,
+    ),
+)
 
 
 def build_tool_stream() -> tuple[Any, str]:
@@ -206,6 +294,8 @@ def build_tool_stream() -> tuple[Any, str]:
         raise RuntimeError("Failed to load any tool dataset")
 
     def _gen():
+        ex_idx = 0
+        row_count = 0
         while True:
             for row in ds:
                 parts: list[str] = []
@@ -216,8 +306,12 @@ def build_tool_stream() -> tuple[Any, str]:
                 txt = "\n".join(parts).strip()
                 if txt:
                     yield txt
+                    row_count += 1
+                    if row_count % 3 == 0:
+                        yield _ONECORE_MULTI_STEP_EXAMPLES[ex_idx % len(_ONECORE_MULTI_STEP_EXAMPLES)]
+                        ex_idx += 1
 
-    return _gen(), ds_name
+    return _gen(), f"{ds_name} + onecore_multi_step_tools"
 
 
 def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
@@ -243,7 +337,7 @@ def _decode_pil_to_tensor(val: Any) -> torch.Tensor | None:
 def build_image_stream() -> tuple[Any, str]:
     ds = None
     used_name = ""
-    for candidate, cfg_name, split in (("riotu-lab/SARD", None, "train"), ("zh-plus/tiny-imagenet", None, "train"), ("uoft-cs/cifar100", None, "train"), ("bitmind/open-images-v7", None, "train")):
+    for candidate, cfg_name, split in (("zh-plus/tiny-imagenet", None, "train"), ("uoft-cs/cifar100", None, "train")):
         try:
             ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
             used_name = candidate
@@ -252,7 +346,7 @@ def build_image_stream() -> tuple[Any, str]:
             print(f"[image_stream] failed {candidate}: {e}")
             continue
     if ds is None:
-        raise RuntimeError("Failed to load any image dataset (riotu-lab/SARD or nlphuji/flickr30k)")
+        raise RuntimeError("Failed to load any image dataset (zh-plus/tiny-imagenet or uoft-cs/cifar100)")
 
     def _gen():
         while True:
@@ -390,7 +484,7 @@ def _extract_video_frames(val: Any) -> torch.Tensor | None:
 def build_video_stream() -> tuple[Any, str]:
     ds = None
     used_name = ""
-    for candidate, cfg_name, split in (("HuggingFaceFV/finevideo", None, "train"), ("syCen/Videos4CameraBench", None, "train")):
+    for candidate, cfg_name, split in (("syCen/Videos4CameraBench", None, "train"),):
         try:
             ds = load_dataset(candidate, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(candidate, split=split, streaming=True)
             used_name = candidate
@@ -399,7 +493,7 @@ def build_video_stream() -> tuple[Any, str]:
             print(f"[video_stream] failed {candidate}: {e}")
             continue
     if ds is None:
-        raise RuntimeError("Failed to load any video dataset (syCen/Videos4CameraBench or HuggingFaceFV/finevideo)")
+        raise RuntimeError("Failed to load any video dataset (syCen/Videos4CameraBench)")
 
     def _gen():
         while True:
