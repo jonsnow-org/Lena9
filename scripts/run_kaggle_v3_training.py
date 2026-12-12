@@ -44,7 +44,7 @@ from onecore.v3.tool_runtime import evaluate_two_step_workflow
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
 MAX_TOTAL_STEPS = 60000
-STEPS_PER_RUN_GPU = 10000
+STEPS_PER_RUN_GPU = 5000
 STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
 SAVE_EVERY = 500
@@ -182,12 +182,12 @@ def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
         txt = row.get("text") or ""
         return txt.strip() if isinstance(txt, str) else ""
     if source_key == "python_code":
-       instr = str(row.get("instruction") or "").strip()
-    inp = str(row.get("input") or "").strip()
-    out = str(row.get("output") or "").strip()
-    user_msg = f"{instr}\n{inp}".strip() if inp else instr
-    if not user_msg and row.get("prompt"):
-        user_msg = str(row.get("prompt") or "").strip()
+        instr = str(row.get("instruction") or "").strip()
+        inp = str(row.get("input") or "").strip()
+        out = str(row.get("output") or "").strip()
+        user_msg = f"{instr}\n{inp}".strip() if inp else instr
+        if not user_msg and row.get("prompt"):
+            user_msg = str(row.get("prompt") or "").strip()
         if user_msg and out:
             return f"User: {user_msg}\nAssistant: {out}"
         return (user_msg or out).strip()
@@ -198,7 +198,7 @@ def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
             return f"User: {q}\nAssistant: {a}"
         return (q or a).strip()
     if source_key in ("arabic_chat", "english_chat"):
-          conv = row.get("conversations")
+     conv = row.get("conversations")
         if isinstance(conv, list) and conv:
             turns: list[str] = []
             for turn in conv:
@@ -211,13 +211,13 @@ def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
             if turns:
                return "\n".join(turns)
         instr = str(row.get("instruction") or row.get("prompt") or "").strip()
-    inp = str(row.get("input") or "").strip()
-    out = str(row.get("output") or row.get("response") or "").strip()
-    user_msg = f"{instr}\n{inp}".strip() if inp else instr
-    if user_msg and out:
-        return f"User: {user_msg}\nAssistant: {out}"
-    return (user_msg or out).strip()
-return str(row.get("text") or "").strip()
+        inp = str(row.get("input") or "").strip()
+        out = str(row.get("output") or row.get("response") or "").strip()
+        user_msg = f"{instr}\n{inp}".strip() if inp else instr
+        if user_msg and out:
+            return f"User: {user_msg}\nAssistant: {out}"
+        return (user_msg or out).strip()
+    return str(row.get("text") or "").strip()
 
 def build_text_stream() -> tuple[Any, str]:
     primary_name = "HuggingFaceFW/fineweb-2"
