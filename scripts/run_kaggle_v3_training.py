@@ -228,7 +228,7 @@ def build_text_stream() -> tuple[Any, str]:
     ]
     for key, name, cfg_name, split in (
         ("python_code", "iamtarun/python_code_instructions_18k_alpaca", None, "train"),
-        ("gsm8k", "gsm8k", "main", "train"),
+        ("gsm8k", "openai/gsm8k", "main", "train"),
         ("arabic_chat", "FreedomIntelligence/alpaca-gpt4-arabic", None, "train"),
         ("english_chat", "yahma/alpaca-cleaned", None, "train"),
     ):
