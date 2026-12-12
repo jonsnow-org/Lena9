@@ -24,7 +24,7 @@ from onecore.v3.quantization import (
     configure_cpu_runtime,
     quantize_v3_for_cpu,
 )
-from onecore.v3.tool_runtime import evaluate_two_step_workflow
+from onecore.v3.tool_runtime import evaluate_two_step_workflow, execute_multi_step_workflow
 
 CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
 REPORT_PATH = Path("/kaggle/working/onecore_v3_eval_quant_report.json")
@@ -53,12 +53,14 @@ def find_latest_checkpoint() -> Path:
         raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME} in /kaggle/input/** or /kaggle/working")
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
+
 def find_tokenizer_file() -> Path:
     for pattern in ("/kaggle/input/**/onecore-v3-tokenizer-run605-vocab32000.json", "/kaggle/input/**/onecore-v3-tokenizer*.json"):
         matches = sorted(Path(p) for p in glob.glob(pattern, recursive=True) if Path(p).is_file())
         if matches:
             return matches[0]
     raise FileNotFoundError("Could not locate onecore-v3-tokenizer*.json in /kaggle/input/**")
+
 
 def find_thresholds_path() -> Path:
     for candidate in (
@@ -100,7 +102,13 @@ def main() -> None:
     torch.save(inference_payload, inference_ckpt_path)
     inference_ckpt_sha256 = sha256_file(inference_ckpt_path)
     inference = OneCoreV3Inference.from_checkpoint(inference_ckpt_path, expected_checkpoint_sha256=inference_ckpt_sha256, device="cpu", quantize_cpu=True, allow_untrained=(global_step == 0))
-    test_prompts = [("ar", "\u0645\u0631\u062d\u0628\u0627\u060c \u0645\u0627 \u0647\u0648 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a\u061f"), ("en", "Explain briefly what a transformer language model does."), ("math_tool", "Calculate 27 * 14 + 58 step by step.")]
+    test_prompts = [
+        ("ar", "\u0645\u0631\u062d\u0628\u0627\u060c \u0645\u0627 \u0647\u0648 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064a\u061f"),
+        ("en", "Explain briefly what a transformer language model does."),
+        ("math_tool", "Calculate 27 * 14 + 58 step by step."),
+        ("code", "Write a Python function `fibonacci(n)` that returns the n-th Fibonacci number iteratively."),
+        ("reasoning", "If all bloops are razzies and all razzies are lazzies, are all bloops definitely lazzies? Explain your reasoning step by step."),
+    ]
     sample_generations = []
     for label, prompt in test_prompts:
         t0 = time.perf_counter()
@@ -114,15 +122,29 @@ def main() -> None:
         [{"tool": "math_eval", "args": {"expression": "2 + 2"}}, {"tool": "math_eval", "args": {"expression": "4 * 3"}}],
         thresholds_path=thresholds_path,
     )
+    multi_step_workflow_eval = execute_multi_step_workflow(
+        [
+            {"tool": "math_eval", "args": {"expression": "15 * 4"}},
+            {"tool": "math_eval", "args": {"expression": "100 + 25"}},
+            {"tool": "text_stats", "args": {"text": "OneCore v3 multi-step workflow check"}},
+        ],
+        initial_context={"source": "kaggle_v3_eval_quant"},
+    )
 
     report = {
         "checkpoint_path": str(ckpt_path),
         "checkpoint_sha256": ckpt_sha256,
-                "global_step": global_step, "tokenizer_path": str(tokenizer_path), "tokenizer_sha256": tokenizer_sha256, "inference_checkpoint_path": str(inference_ckpt_path), "inference_checkpoint_sha256": inference_ckpt_sha256, "sample_generations": sample_generations,
+        "global_step": global_step,
+        "tokenizer_path": str(tokenizer_path),
+        "tokenizer_sha256": tokenizer_sha256,
+        "inference_checkpoint_path": str(inference_ckpt_path),
+        "inference_checkpoint_sha256": inference_ckpt_sha256,
+        "sample_generations": sample_generations,
         "quantized_inference_ready": inference is not None,
         "quantization_benchmark": quant_benchmark,
         "promotion_thresholds": thresholds,
         "two_step_workflow_eval": workflow_eval,
+        "multi_step_workflow_eval": multi_step_workflow_eval,
     }
     report_bytes = json.dumps(report, indent=2, sort_keys=True, default=str).encode("utf-8")
     report["report_sha256"] = hashlib.sha256(report_bytes).hexdigest()
