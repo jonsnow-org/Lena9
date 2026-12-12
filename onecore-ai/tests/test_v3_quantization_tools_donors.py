@@ -17,6 +17,7 @@ from onecore.v3.quantization import (
 )
 from onecore.v3.tool_runtime import (
     evaluate_two_step_workflow,
+    execute_multi_step_workflow,
     execute_tool_call,
     json_extract,
     math_eval,
@@ -140,3 +141,35 @@ def test_v3_inference_quantize_cpu_and_modality_offsets() -> None:
     assert quantized_model is not dummy_model
     out = quantized_model(torch.randn(1, 16))
     assert out.shape == (1, 8)
+
+
+def test_execute_multi_step_workflow_three_linked_steps() -> None:
+    workflow = execute_multi_step_workflow(
+        steps=[
+            {
+                "tool": "json_extract",
+                "arguments": {"data": "$context", "path": "order.subtotal"},
+            },
+            {
+                "tool": "math_eval",
+                "arguments": {"expression": "$step1.result * 2 + 5"},
+            },
+            {
+                "tool": "text_stats",
+                "arguments": {"text": "Order total is $step2.result USD."},
+            },
+        ],
+        initial_context={"order": {"subtotal": 10}},
+    )
+    assert workflow["ok"] is True
+    assert workflow["total_steps"] == 3
+    assert workflow["completed_steps"] == 3
+    assert workflow["step_results"][0]["result"] == 10
+    assert workflow["step_results"][1]["result"] == 25
+    assert workflow["final_result"]["word_count"] == 5
+    assert len(workflow["trace"]) == 3
+    assert [entry["tool"] for entry in workflow["trace"]] == [
+        "json_extract",
+        "math_eval",
+        "text_stats",
+    ]
