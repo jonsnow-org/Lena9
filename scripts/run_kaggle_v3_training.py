@@ -182,22 +182,42 @@ def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
         txt = row.get("text") or ""
         return txt.strip() if isinstance(txt, str) else ""
     if source_key == "python_code":
-        parts = [
-            str(row.get("instruction") or "").strip(),
-            str(row.get("input") or "").strip(),
-            str(row.get("output") or "").strip(),
-        ]
-        if not any(parts) and row.get("prompt"):
-            parts = [str(row.get("prompt") or "").strip()]
-        return "\n".join(p for p in parts if p).strip()
+       instr = str(row.get("instruction") or "").strip()
+    inp = str(row.get("input") or "").strip()
+    out = str(row.get("output") or "").strip()
+    user_msg = f"{instr}\n{inp}".strip() if inp else instr
+    if not user_msg and row.get("prompt"):
+        user_msg = str(row.get("prompt") or "").strip()
+        if user_msg and out:
+            return f"User: {user_msg}\nAssistant: {out}"
+        return (user_msg or out).strip()
     if source_key == "gsm8k":
         q = str(row.get("question") or "").strip()
         a = str(row.get("answer") or "").strip()
         if q and a:
-            return f"Question: {q}\nAnswer: {a}"
+            return f"User: {q}\nAssistant: {a}"
         return (q or a).strip()
-    return str(row.get("text") or "").strip()
-
+    if source_key in ("arabic_chat", "english_chat"):
+          conv = row.get("conversations")
+        if isinstance(conv, list) and conv:
+            turns: list[str] = []
+            for turn in conv:
+               if isinstance(turn, dict):
+                   role = str(turn.get("from") or turn.get("role") or "").strip().lower()
+                   val = str(turn.get("value") or turn.get("content") or "").strip()
+                   if val:
+                       prefix = "Assistant" if role in ("gpt", "assistant", "model") else "User"
+                       turns.append(f"{prefix}: {val}")
+            if turns:
+               return "\n".join(turns)
+        instr = str(row.get("instruction") or row.get("prompt") or "").strip()
+    inp = str(row.get("input") or "").strip()
+    out = str(row.get("output") or row.get("response") or "").strip()
+    user_msg = f"{instr}\n{inp}".strip() if inp else instr
+    if user_msg and out:
+        return f"User: {user_msg}\nAssistant: {out}"
+    return (user_msg or out).strip()
+return str(row.get("text") or "").strip()
 
 def build_text_stream() -> tuple[Any, str]:
     primary_name = "HuggingFaceFW/fineweb-2"
@@ -209,6 +229,8 @@ def build_text_stream() -> tuple[Any, str]:
     for key, name, cfg_name, split in (
         ("python_code", "iamtarun/python_code_instructions_18k_alpaca", None, "train"),
         ("gsm8k", "gsm8k", "main", "train"),
+        ("arabic_chat", "FreedomIntelligence/alpaca-gpt4-arabic", None, "train"),
+        ("english_chat", "yahma/alpaca-cleaned", None, "train"),
     ):
         try:
             ds = load_dataset(name, cfg_name, split=split, streaming=True) if cfg_name else load_dataset(name, split=split, streaming=True)
