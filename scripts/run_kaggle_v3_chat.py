@@ -179,13 +179,15 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
             return "", history
         t0 = time.perf_counter()
         reply = inference.generate_text(
-            str(message),
+            f"User: {str(message).strip()}\nAssistant:",
             max_new_tokens=int(max_new_tokens),
             temperature=float(temperature),
             top_k=40,
             repetition_penalty=float(repetition_penalty),
             no_repeat_ngram_size=int(no_repeat_ngram_size),
         )
+        if "\nUser:" in reply:
+            reply = reply.split("\nUser:", 1)[0].rstrip()
         elapsed = time.perf_counter() - t0
         formatted_reply = f"{reply}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
         if use_messages_format:  
