@@ -546,7 +546,7 @@ def main() -> None:
                extra_batch = [next(strm) for _ in range(batch_size)]
                extra_ids = encode_bpe_batch(tokenizer, extra_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
                micro_batches.append(SimpleNamespace(family=fam, batch={fam: extra_ids if isinstance(extra_ids, dict) else {"input_ids": extra_ids}}))
-       metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
+        metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
         total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf")))
         if total_loss < best_loss:
