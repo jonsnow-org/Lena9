@@ -43,7 +43,7 @@ from onecore.v3.tool_runtime import evaluate_two_step_workflow
 
 WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
-MAX_TOTAL_STEPS = 30000
+MAX_TOTAL_STEPS = 60000
 STEPS_PER_RUN_GPU = 10000
 STEPS_PER_RUN_CPU = 200
 LOG_EVERY = 25
@@ -490,7 +490,7 @@ def main() -> None:
 
     steps_this_run = STEPS_PER_RUN_GPU if device.type == "cuda" else STEPS_PER_RUN_CPU
     end_step = min(MAX_TOTAL_STEPS, start_step + steps_this_run)
-    batch_size = 4 if device.type == "cuda" else 2
+    batch_size = 8 if device.type == "cuda" else 2
     audio_len = max(256, seq_len * 4)
 
     text_stream, text_ds_name = build_text_stream()
@@ -541,7 +541,12 @@ def main() -> None:
             SimpleNamespace(family="audio", batch={"audio": audio_tensor if isinstance(audio_tensor, dict) else {"waveform": audio_tensor, "sample_rate": audio_sr}}),
             SimpleNamespace(family="video", batch={"video": video_tensor if isinstance(video_tensor, dict) else {"frames": video_tensor}}),
             ]
-        metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
+        if device.type == "cuda":
+           for fam, strm in [("text", text_stream), ("tool", tool_stream)]:
+               extra_batch = [next(strm) for _ in range(batch_size)]
+               extra_ids = encode_bpe_batch(tokenizer, extra_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
+               micro_batches.append(SimpleNamespace(family=fam, batch={fam: extra_ids if isinstance(extra_ids, dict) else {"input_ids": extra_ids}}))
+       metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
         last_metrics = {k: float(v) for k, v in metrics.items()}
         total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf")))
         if total_loss < best_loss:
