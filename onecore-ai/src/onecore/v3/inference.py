@@ -302,21 +302,21 @@ class OneCoreV3Inference:
         return self.tokenizer.decode(decoded, skip_special_tokens=True)
     @torch.inference_mode()
     def generate_with_tools(self, prompt: str, *, max_new_tokens: int = 128, temperature: float = 0.0, top_k: int = 50, seed: int | None = None, max_context_tokens: int = 512, repetition_penalty: float = 1.0, no_repeat_ngram_size: int = 0, max_tool_turns: int = 3) -> dict[str, Any]:
-if not isinstance(prompt, str) or not prompt.strip(): raise ValueError("text generation prompt must not be empty")
-if isinstance(max_tool_turns, bool) or not isinstance(max_tool_turns, int) or max_tool_turns < 0: raise ValueError("max_tool_turns must be a non-negative integer")
-from onecore.v3.tool_runtime import execute_tool_call, parse_tool_call
-context = prompt.strip()
-tool_trace: list[dict[str, Any]] = []
-reply = ""
-for turn in range(max_tool_turns + 1):
-reply = self.generate_text(context, max_new_tokens=max_new_tokens, temperature=temperature, top_k=top_k, seed=seed, max_context_tokens=max_context_tokens, repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size)
-if turn >= max_tool_turns: break
-try: parsed_call = parse_tool_call(reply)
-except (ValueError, json.JSONDecodeError): break
-execution = execute_tool_call(parsed_call)
-tool_trace.append({"turn": turn + 1, "call": parsed_call, "execution": execution})
-observation = json.dumps(execution, ensure_ascii=False)
-context = chr(10).join([context, reply, f"Observation: {observation}", "Assistant:"])
+        if not isinstance(prompt, str) or not prompt.strip(): raise ValueError("text generation prompt must not be empty")
+        if isinstance(max_tool_turns, bool) or not isinstance(max_tool_turns, int) or max_tool_turns < 0: raise ValueError("max_tool_turns must be a non-negative integer")
+        from onecore.v3.tool_runtime import execute_tool_call, parse_tool_call
+        context = prompt.strip()
+        tool_trace: list[dict[str, Any]] = []
+        reply = ""
+        for turn in range(max_tool_turns + 1):
+            reply = self.generate_text(context, max_new_tokens=max_new_tokens, temperature=temperature, top_k=top_k, seed=seed, max_context_tokens=max_context_tokens, repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size)
+            if turn >= max_tool_turns: break
+            try: parsed_call = parse_tool_call(reply)
+            except (ValueError, json.JSONDecodeError): break
+            execution = execute_tool_call(parsed_call)
+            tool_trace.append({"turn": turn + 1, "call": parsed_call, "execution": execution})
+            observation = json.dumps(execution, ensure_ascii=False)
+            context = chr(10).join([context, reply, f"Observation: {observation}", "Assistant:"])
         return {"text": reply, "tool_trace": tool_trace}
 
     def _image_input_tensor(self, image: torch.Tensor | np.ndarray) -> torch.Tensor:
