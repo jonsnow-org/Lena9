@@ -198,7 +198,7 @@ def _format_text_row(source_key: str, row: dict[str, Any]) -> str:
             return f"User: {q}\nAssistant: {a}"
         return (q or a).strip()
     if source_key in ("arabic_chat", "english_chat"):
-     conv = row.get("conversations")
+        conv = row.get("conversations")
         if isinstance(conv, list) and conv:
             turns: list[str] = []
             for turn in conv:
