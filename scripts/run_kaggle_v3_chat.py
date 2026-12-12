@@ -173,24 +173,42 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         f"- **المحوّل اللغوي | Tokenizer:** `{info['tokenizer_path']}`"
     )
 
-    def chat_respond(message, history, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size):
+    def chat_respond(message, history, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size, auto_tools):
         history = list(history or [])
         if not message or not str(message).strip():
             return "", history
         t0 = time.perf_counter()
-        reply = inference.generate_text(
-            f"User: {str(message).strip()}\nAssistant:",
-            max_new_tokens=int(max_new_tokens),
-            temperature=float(temperature),
-            top_k=40,
-            repetition_penalty=float(repetition_penalty),
-            no_repeat_ngram_size=int(no_repeat_ngram_size),
-        )
+        prompt = f"User: {str(message).strip()}\nAssistant:"
+        tool_trace: list[dict[str, Any]] = []
+        if auto_tools:
+            result = inference.generate_with_tools(
+                prompt,
+                max_new_tokens=int(max_new_tokens),
+                temperature=float(temperature),
+                top_k=40,
+                repetition_penalty=float(repetition_penalty),
+                no_repeat_ngram_size=int(no_repeat_ngram_size),
+            )
+            reply = str(result.get("text", ""))
+            tool_trace = list(result.get("tool_trace") or [])
+        else:
+            reply = inference.generate_text(
+                prompt,
+                max_new_tokens=int(max_new_tokens),
+                temperature=float(temperature),
+                top_k=40,
+                repetition_penalty=float(repetition_penalty),
+                no_repeat_ngram_size=int(no_repeat_ngram_size),
+            )
         if "\nUser:" in reply:
             reply = reply.split("\nUser:", 1)[0].rstrip()
         elapsed = time.perf_counter() - t0
-        formatted_reply = f"{reply}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
-        if use_messages_format:  
+        trace_block = ""
+        if tool_trace:
+            trace_json = json.dumps(tool_trace, ensure_ascii=False, indent=2)
+            trace_block = f"\n\n**سجل الأدوات | Tool Trace:**\n```json\n{trace_json}\n```"
+        formatted_reply = f"{reply}{trace_block}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
+        if use_messages_format:
             history.append({"role": "user", "content": str(message)})
             history.append({"role": "assistant", "content": formatted_reply})
         else:
@@ -227,8 +245,9 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
                         temperature = gr.Slider(0.0, 1.5, value=0.7, step=0.05, label="temperature")
                         repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
                         no_repeat_ngram_size = gr.Slider(0, 6, value=3, step=1, label="no_repeat_ngram_size")
+                        auto_tools = gr.Checkbox(value=False, label="تفعيل الأدوات تلقائياً | Auto Tools")
 
-                inputs = [msg_box, chatbot, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size]
+                inputs = [msg_box, chatbot, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size, auto_tools]
                 outputs = [msg_box, chatbot]
                 send_btn.click(chat_respond, inputs=inputs, outputs=outputs)
                 msg_box.submit(chat_respond, inputs=inputs, outputs=outputs)
