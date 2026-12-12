@@ -190,7 +190,7 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         formatted_reply = f"{reply}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
         if use_messages_format:  
             history.append({"role": "user", "content": str(message)})
-         history.append({"role": "assistant", "content": formatted_reply})
+            history.append({"role": "assistant", "content": formatted_reply})
         else:
             history.append([str(message), formatted_reply])
         return "", history
