@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import inspect
 import json
 import subprocess
 import sys
@@ -157,6 +158,11 @@ def load_inference_engine() -> tuple[OneCoreV3Inference, dict[str, Any]]:
 
 
 def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
+    chatbot_params = inspect.signature(gr.Chatbot.__init__).parameters
+    supports_messages_type = "type" in chatbot_params
+    gradio_major = int(str(getattr(gr, "__version__", "0")).split(".")[0] or 0)
+    use_messages_format = supports_messages_type or gradio_major >= 6
+    
     model_info_md = (
         f"### معلومات النموذج | Model Information\n"
         f"- **الخطوة الحالية | Current Step:** `{info['global_step']}`\n"
@@ -182,8 +188,11 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         )
         elapsed = time.perf_counter() - t0
         formatted_reply = f"{reply}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
-        history.append({"role": "user", "content": str(message)})
-        history.append({"role": "assistant", "content": formatted_reply})
+      if use_messages_format:  
+            history.append({"role": "user", "content": str(message)})
+            history.append({"role": "assistant", "content": formatted_reply})
+      else:
+          history.append([str(message), formatted_reply])
         return "", history
 
     def run_math_eval(expression: str) -> str:
@@ -202,7 +211,7 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
             with gr.Tab("المحادثة | Chat"):
                 with gr.Row():
                     with gr.Column(scale=3):
-                        chatbot = gr.Chatbot(label="المحادثة | Conversation", height=420, type="messages")
+                        chatbot = gr.Chatbot(label="المحادثة | Conversation", height=420, **({"type": "messages"} if supports_messages_type else {}))
                         msg_box = gr.Textbox(
                             label="رسالتك | Your Message",
                             placeholder="اكتب رسالتك بالعربية أو الإنجليزية... | Type your message in Arabic or English...",
