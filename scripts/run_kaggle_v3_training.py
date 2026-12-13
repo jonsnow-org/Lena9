@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 import random
@@ -45,7 +46,9 @@ WORKING_CHECKPOINT = Path("/kaggle/working/onecore_v3_kaggle_checkpoint.pt")
 REPORT_PATH = Path("/kaggle/working/onecore_v3_kaggle_report.json")
 MAX_TOTAL_STEPS = 60000
 STEPS_PER_RUN_GPU = 5000
-STEPS_PER_RUN_CPU = 200
+STEPS_PER_RUN_CPU = 2000
+MAX_RUN_SECONDS = 11 * 3600
+SCRIPT_START_TIME = time.monotonic()
 LOG_EVERY = 25
 SAVE_EVERY = 500
 TLDM_WEIGHT = 0.15
@@ -533,7 +536,7 @@ def build_video_stream() -> tuple[Any, str]:
 def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     global SAVE_EVERY
-    SAVE_EVERY = 50 if device.type == "cpu" else 500
+    SAVE_EVERY = 100 if device.type == "cpu" else 500
     print(f"Using device: {device}")
 
     tok_path = find_adopted_tokenizer()
@@ -642,7 +645,11 @@ def main() -> None:
         if step_idx % 8 == 0:
             pool[step_idx % CACHE_POOL_SIZE] = next(stream)
         return torch.stack([random.choice(pool) for _ in range(count)], dim=0).to(device)
+    completed_step = start_step
     for step in range(start_step + 1, end_step + 1):
+        if time.monotonic() - SCRIPT_START_TIME >= MAX_RUN_SECONDS:
+            print(f"[step {completed_step}] Reached 11-hour limit ({MAX_RUN_SECONDS}s). Stopping gracefully.", flush=True)
+            break
         text_batch = [next(text_stream) for _ in range(text_batch_size)]
         tool_batch = [next(tool_stream) for _ in range(text_batch_size)]
         text_ids = encode_bpe_batch(tokenizer, text_batch, seq_len, getattr(cfg, "vocab_size", cfg.text_vocab_size), device)
@@ -659,6 +666,7 @@ def main() -> None:
             SimpleNamespace(family="video", batch={"video": video_tensor if isinstance(video_tensor, dict) else {"frames": video_tensor}}),
             ]
         metrics = train_v3_joint_step(model, optimizer, micro_batches, objective=objective)
+        completed_step = step
         last_metrics = {k: float(v) for k, v in metrics.items()}
         total_loss = last_metrics.get("total", last_metrics.get("total_loss", float("inf")))
         if total_loss < best_loss:
@@ -667,18 +675,21 @@ def main() -> None:
             print(f"[step {step}/{end_step}] loss={total_loss:.4f} best={best_loss:.4f} metrics={last_metrics}", flush=True)
         if step % SAVE_EVERY == 0 or step == end_step:
             save_checkpoint(WORKING_CHECKPOINT, step, model, optimizer, best_loss, cfg)
+        if time.monotonic() - SCRIPT_START_TIME >= MAX_RUN_SECONDS:
+            print(f"[step {step}] Reached 11-hour limit ({MAX_RUN_SECONDS}s). Stopping gracefully.", flush=True)
+            break
 
-    save_checkpoint(WORKING_CHECKPOINT, end_step, model, optimizer, best_loss, cfg=cfg)
+    save_checkpoint(WORKING_CHECKPOINT, completed_step, model, optimizer, best_loss, cfg=cfg)
     workflow_steps = [
         {"tool": "math_eval", "arguments": {"expression": "10 + 5"}},
         {"tool": "math_eval", "arguments": {"expression": "$step1.result * 2"}},
     ]
     tool_eval = evaluate_two_step_workflow(workflow_steps)
     report = {
-        "status": "completed" if end_step >= MAX_TOTAL_STEPS else "partial",
+        "status": "completed" if completed_step >= MAX_TOTAL_STEPS else "partial",
         "data_mode": DATA_MODE,
         "data_sources": data_sources,
-        "step": end_step,
+        "step": completed_step,
         "max_total_steps": MAX_TOTAL_STEPS,
         "best_loss": best_loss,
             "architecture_version": "onecore-v3-corrected-spec-3",
