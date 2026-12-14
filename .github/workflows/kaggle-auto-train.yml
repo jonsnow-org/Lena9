@@ -2,7 +2,7 @@ name: Kaggle Auto Train
 
 on:
   schedule:
-    - cron: "0 2 * * *"
+    - cron: "0 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -81,5 +81,11 @@ jobs:
                         if [ "$gpu_ok" = "false" ]; then
                           echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
             python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); json.dump(d, open(f,'w'), indent=2)"
-            kaggle kernels push -p .
+            CPU_PUSH_RC=0
+            CPU_PUSH_OUT=$(kaggle kernels push -p . 2>&1) || CPU_PUSH_RC=$?
+            echo "CPU push (rc=$CPU_PUSH_RC): $CPU_PUSH_OUT"
+            if [ "$CPU_PUSH_RC" -ne 0 ] || echo "$CPU_PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+              echo "Error: Kaggle kernel push failed on both GPU and CPU." >&2
+              exit 1
+            fi
           fi
