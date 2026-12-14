@@ -250,58 +250,120 @@ def build_text_stream() -> tuple[Any, str]:
             idx = 0
             while idx < len(active):
                 entry = active[idx]
-                try:
-                    row = next(entry["it"])
-                    txt = _format_text_row(entry["key"], row)
-                    if txt:
-                        yield txt
-                    idx += 1
-                except StopIteration:
-                    entry["it"] = iter(entry["ds"])
-                    idx += 1
-                except Exception as exc:
-                    print(f"[text_stream] runtime error on {entry['key']}, falling back to FineWeb-2: {exc}")
-                    if entry["is_primary"]:
+                repeat_count = 1 if entry["is_primary"] else 2
+                removed = False
+                for _ in range(repeat_count):
+                    try:
+                        row = next(entry["it"])
+                        txt = _format_text_row(entry["key"], row)
+                        if txt:
+                            yield txt
+                    except StopIteration:
                         entry["it"] = iter(entry["ds"])
-                        idx += 1
-                    else:
-                        active.pop(idx)
+                    except Exception as exc:
+                        print(f"[text_stream] runtime error on {entry['key']}, falling back to FineWeb-2: {exc}")
+                        if entry["is_primary"]:
+                            entry["it"] = iter(entry["ds"])
+                        else:
+                            active.pop(idx)
+                            removed = True
+                            break
+                if not removed:
+                    idx += 1
 
     return _gen(), used_label
 
 
-_ONECORE_MULTI_STEP_EXAMPLES: tuple[str, ...] = (
-    json.dumps(
-        {
-            "workflow": [
-                {"tool": "json_extract", "arguments": {"data": "$context", "path": "order.subtotal"}},
-                {"tool": "math_eval", "arguments": {"expression": "$step1.result * 1.15"}},
-                {"tool": "text_stats", "arguments": {"text": "Final invoice total is $step2.result USD."}},
-            ]
-        },
-        ensure_ascii=False,
-    ),
-    json.dumps(
-        {
-            "workflow": [
-                {"tool": "json_extract", "arguments": {"data": "$context", "path": "metrics.latency_ms"}},
-                {"tool": "math_eval", "arguments": {"expression": "($step1.result + 12.5) / 2"}},
-                {"tool": "text_stats", "arguments": {"text": "Average latency reported as $step2.result ms."}},
-            ]
-        },
-        ensure_ascii=False,
-    ),
-    json.dumps(
-        {
-            "workflow": [
-                {"tool": "json_extract", "arguments": {"data": "$context", "path": "summary.body"}},
-                {"tool": "text_stats", "arguments": {"text": "$step1.result"}},
-                {"tool": "math_eval", "arguments": {"expression": "100 - 25"}},
-            ]
-        },
-        ensure_ascii=False,
-    ),
+_TOOL_JSON_PATHS: tuple[str, ...] = (
+    "order.subtotal",
+    "metrics.latency_ms",
+    "summary.body",
+    "invoice.discount_rate",
+    "user.profile.score",
+    "inventory.stock_count",
+    "report.title",
+    "billing.tax_amount",
+    "analytics.daily_active_users",
+    "shipment.weight_kg",
 )
+
+_TOOL_MATH_OPS: tuple[tuple[str, str], ...] = (
+    ("+", "12.5"),
+    ("-", "7.5"),
+    ("*", "1.15"),
+    ("/", "2"),
+    ("*", "0.85"),
+    ("+", "100"),
+    ("-", "25"),
+    ("/", "4"),
+)
+
+_TOOL_TEXT_SAMPLES: tuple[str, ...] = (
+    "Final invoice total is $step2.result USD.",
+    "Average latency reported as $step2.result ms.",
+    "Evaluating multilingual reasoning and structured tool execution.",
+    "Discounted unit price computed as $step2.result.",
+    "تم حساب الإجمالي النهائي بنجاح وبلغت القيمة $step2.result وحدة.",
+    "ملخص التقرير اليومي للأداء في النظام العربي الموحد.",
+    "تقييم جودة المحادثة والاستدلال باللغة العربية بدقة عالية.",
+    "تحليل النصوص العربية واستخراج الإحصائيات اللغوية.",
+)
+
+
+def _generate_dynamic_tool_example(ex_idx: int) -> str:
+    path = _TOOL_JSON_PATHS[ex_idx % len(_TOOL_JSON_PATHS)]
+    op, rhs = _TOOL_MATH_OPS[(ex_idx // len(_TOOL_JSON_PATHS)) % len(_TOOL_MATH_OPS)]
+    text_sample = _TOOL_TEXT_SAMPLES[(ex_idx // 3) % len(_TOOL_TEXT_SAMPLES)]
+    a = 10 + (ex_idx * 7) % 90
+    b = 2 + (ex_idx * 3) % 18
+    mode = ex_idx % 6
+
+    if mode == 0:
+        payload: dict[str, Any] = {
+            "workflow": [
+                {"tool": "json_extract", "arguments": {"data": "$context", "path": path}},
+                {"tool": "math_eval", "arguments": {"expression": f"$step1.result {op} {rhs}"}},
+                {"tool": "text_stats", "arguments": {"text": text_sample}},
+            ]
+        }
+    elif mode == 1:
+        payload = {
+            "workflow": [
+                {"tool": "math_eval", "arguments": {"expression": f"({a} + {b}) {op} {rhs}"}},
+                {"tool": "math_eval", "arguments": {"expression": "$step1.result * 2"}},
+                {"tool": "text_stats", "arguments": {"text": "Result: $step2.result | القيمة: $step1.result"}},
+            ]
+        }
+    elif mode == 2:
+        payload = {
+            "workflow": [
+                {"tool": "json_extract", "arguments": {"data": "$context", "path": path}},
+                {"tool": "text_stats", "arguments": {"text": "$step1.result"}},
+                {"tool": "math_eval", "arguments": {"expression": f"{a} {op} {b}"}},
+            ]
+        }
+    elif mode == 3:
+        payload = {
+            "tool": "math_eval",
+            "arguments": {"expression": f"({a} * {b}) {op} {rhs}"},
+        }
+    elif mode == 4:
+        payload = {
+            "tool": "json_extract",
+            "arguments": {"data": "$context", "path": path},
+        }
+    else:
+        standalone_texts = (
+            "تحليل جودة النصوص العربية والإنجليزية في نموذج OneCore.",
+            "Measuring token count and character statistics for bilingual input.",
+            "استخراج المؤشرات الإحصائية من فقرة عربية متكاملة.",
+            "Structured evaluation of English and Arabic text segments.",
+        )
+        payload = {
+            "tool": "text_stats",
+            "arguments": {"text": standalone_texts[ex_idx % len(standalone_texts)]},
+        }
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def build_tool_stream() -> tuple[Any, str]:
@@ -333,7 +395,7 @@ def build_tool_stream() -> tuple[Any, str]:
                     yield txt
                     row_count += 1
                     if row_count % 3 == 0:
-                        yield _ONECORE_MULTI_STEP_EXAMPLES[ex_idx % len(_ONECORE_MULTI_STEP_EXAMPLES)]
+                        yield _generate_dynamic_tool_example(ex_idx)
                         ex_idx += 1
 
     return _gen(), f"{ds_name} + onecore_multi_step_tools"
@@ -642,8 +704,8 @@ def main() -> None:
                     pool.append(item)
                 items.append(item)
             return torch.stack(items, dim=0).to(device)
-        if step_idx % 8 == 0:
-            pool[step_idx % CACHE_POOL_SIZE] = next(stream)
+        if step_idx % 2 == 0:
+            pool[(step_idx // 2) % CACHE_POOL_SIZE] = next(stream)
         return torch.stack([random.choice(pool) for _ in range(count)], dim=0).to(device)
     completed_step = start_step
     for step in range(start_step + 1, end_step + 1):
