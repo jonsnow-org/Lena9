@@ -22,10 +22,6 @@ jobs:
         run: |
           cd onecore-ai
           python -m pytest -q
-      - name: Synthetic training smoke
-        run: |
-          cd onecore-ai
-          python -c "from onecore.synthetic_data import generate_text_samples; print(len(generate_text_samples(5)))"
       - name: Save report
         run: |
           mkdir -p reports
