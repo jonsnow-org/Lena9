@@ -5,15 +5,18 @@ from __future__ import annotations
 import ast
 import json
 import operator
+import os
+import platform
+import tempfile
 import re
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search"})
+ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability"})
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float | int, float | int], float | int]] = {
     ast.Add: operator.add,
@@ -275,12 +278,147 @@ def web_search(query: str, max_results: int = 3) -> dict[str, Any]:
     }
 
 
+
+def _get_memory_dir() -> Path:
+    raw_dir = os.environ.get("ONECORE_V3_MEMORY_DIR", "").strip()
+    memory_dir = Path(raw_dir) if raw_dir else Path(tempfile.gettempdir()) / "onecore_v3_memory"
+    memory_dir.mkdir(parents=True, exist_ok=True)
+    return memory_dir
+
+
+def knowledge_save(topic: str, content: str, source: str = "self") -> dict[str, Any]:
+    """Save new knowledge or experience with a UTC timestamp to a JSONL file."""
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("knowledge_save requires a non-empty string 'topic'.")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("knowledge_save requires a non-empty string 'content'.")
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("knowledge_save requires a non-empty string 'source'.")
+
+    memory_dir = _get_memory_dir()
+    file_path = memory_dir / "knowledge.jsonl"
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "topic": topic.strip(),
+        "content": content.strip(),
+        "source": source.strip(),
+    }
+    with file_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    return {
+        "saved": True,
+        "path": str(file_path),
+        "entry": record,
+    }
+
+
+def knowledge_recall(query: str, limit: int = 5) -> dict[str, Any]:
+    """Search saved knowledge and return the latest matching entries."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("knowledge_recall requires a non-empty string 'query'.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("knowledge_recall requires 'limit' to be a positive integer.")
+
+    cleaned_query = query.strip()
+    needle = cleaned_query.lower()
+    file_path = _get_memory_dir() / "knowledge.jsonl"
+    if not file_path.is_file():
+        return {
+            "query": cleaned_query,
+            "count": 0,
+            "results": [],
+        }
+
+    matches: list[dict[str, Any]] = []
+    with file_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                entry = json.loads(stripped)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            haystack = " ".join(
+                str(entry.get(field, "")) for field in ("topic", "content", "source")
+            ).lower()
+            if needle in haystack:
+                matches.append(entry)
+
+    latest = list(reversed(matches))[:limit]
+    return {
+        "query": cleaned_query,
+        "count": len(latest),
+        "results": latest,
+    }
+
+
+def environment_status() -> dict[str, Any]:
+    """Return the current environment and compute resources available to the model."""
+    torch_available = False
+    cuda_available = False
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        torch_available = True
+        cuda_available = bool(torch.cuda.is_available())
+    except Exception:
+        torch_available = False
+        cuda_available = False
+
+    return {
+        "cpu_count": os.cpu_count(),
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "python_version": platform.python_version(),
+        "allowed_tools": sorted(ALLOWED_TOOLS),
+        "torch_available": torch_available,
+        "cuda_available": cuda_available,
+    }
+
+
+def request_capability(name: str, reason: str, kind: str = "tool") -> dict[str, Any]:
+    """Record a structured request for a missing tool, package, or compute capability."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("request_capability requires a non-empty string 'name'.")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("request_capability requires a non-empty string 'reason'.")
+    if not isinstance(kind, str) or kind.strip() not in {"tool", "package", "compute"}:
+        raise ValueError("request_capability requires 'kind' to be 'tool', 'package', or 'compute'.")
+
+    memory_dir = _get_memory_dir()
+    file_path = memory_dir / "capability_requests.jsonl"
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "name": name.strip(),
+        "reason": reason.strip(),
+        "kind": kind.strip(),
+        "status": "pending",
+    }
+    with file_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    return {
+        "requested": True,
+        "path": str(file_path),
+        "request": record,
+    }
+
+
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "math_eval": math_eval,
     "json_extract": json_extract,
     "text_stats": text_stats,
     "current_datetime": current_datetime,
     "web_search": web_search,
+"knowledge_save": knowledge_save,
+"knowledge_recall": knowledge_recall,
+"environment_status": environment_status,
+"request_capability": request_capability,
 }
 
 
