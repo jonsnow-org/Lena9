@@ -1,5 +1,6 @@
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 import torch
@@ -277,3 +278,107 @@ def test_tool_runtime_live_knowledge_tools(monkeypatch: pytest.MonkeyPatch) -> N
     assert bad_ws["ok"] is False
     assert bad_ws["result"] is None
     assert bad_ws["error"] is not None
+
+def test_tool_runtime_memory_environment_and_capability_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    monkeypatch.setenv("ONECORE_V3_MEMORY_DIR", str(tmp_path))
+
+    save_first = execute_tool_call(
+        {
+            "tool": "knowledge_save",
+            "arguments": {
+                "topic": "quantization",
+                "content": "INT4 calibration improved perplexity on validation set.",
+                "source": "self",
+            },
+        }
+    )
+    assert save_first["ok"] is True
+    assert save_first["tool"] == "knowledge_save"
+    assert save_first["error"] is None
+    assert save_first["result"]["saved"] is True
+    assert save_first["result"]["entry"]["topic"] == "quantization"
+    assert save_first["result"]["entry"]["timestamp"]
+
+    save_second = execute_tool_call(
+        {
+            "tool": "knowledge_save",
+            "arguments": {
+                "topic": "quantization_v2",
+                "content": "INT8 fallback kept latency low on CPU.",
+                "source": "trainer",
+            },
+        }
+    )
+    assert save_second["ok"] is True
+    memory_file = tmp_path / "knowledge.jsonl"
+    assert memory_file.is_file()
+    assert len(memory_file.read_text(encoding="utf-8").splitlines()) == 2
+
+    recall_res = execute_tool_call(
+        {
+            "tool": "knowledge_recall",
+            "arguments": {"query": "quantization", "limit": 5},
+        }
+    )
+    assert recall_res["ok"] is True
+    assert recall_res["tool"] == "knowledge_recall"
+    assert recall_res["error"] is None
+    assert recall_res["result"]["count"] == 2
+    assert recall_res["result"]["results"][0]["topic"] == "quantization_v2"
+    assert recall_res["result"]["results"][1]["topic"] == "quantization"
+
+    env_res = execute_tool_call({"tool": "environment_status", "arguments": {}})
+    assert env_res["ok"] is True
+    assert env_res["tool"] == "environment_status"
+    assert env_res["error"] is None
+    assert isinstance(env_res["result"]["cpu_count"], int)
+    assert env_res["result"]["cpu_count"] >= 1
+    assert isinstance(env_res["result"]["platform"], str)
+    assert env_res["result"]["platform"]
+    assert isinstance(env_res["result"]["cuda_available"], bool)
+    for expected_tool in (
+        "math_eval",
+        "json_extract",
+        "text_stats",
+        "current_datetime",
+        "web_search",
+        "knowledge_save",
+        "knowledge_recall",
+        "environment_status",
+        "request_capability",
+    ):
+        assert expected_tool in env_res["result"]["allowed_tools"]
+
+    req_res = execute_tool_call(
+        {
+            "tool": "request_capability",
+            "arguments": {
+                "name": "pdf_reader",
+                "reason": "Need structured PDF extraction for technical papers.",
+                "kind": "tool",
+            },
+        }
+    )
+    assert req_res["ok"] is True
+    assert req_res["tool"] == "request_capability"
+    assert req_res["error"] is None
+    assert req_res["result"]["requested"] is True
+    req_file = tmp_path / "capability_requests.jsonl"
+    assert req_file.is_file()
+    saved_req = json.loads(req_file.read_text(encoding="utf-8").splitlines()[0])
+    assert saved_req["name"] == "pdf_reader"
+    assert saved_req["kind"] == "tool"
+    assert saved_req["status"] == "pending"
+
+    bad_req = execute_tool_call(
+        {
+            "tool": "request_capability",
+            "arguments": {"name": "gpu", "reason": "More VRAM", "kind": "invalid_kind"},
+        }
+    )
+    assert bad_req["ok"] is False
+    assert bad_req["error"] is not None
