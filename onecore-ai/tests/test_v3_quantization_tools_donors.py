@@ -200,3 +200,80 @@ def test_v3_inference_generate_with_tools_math_eval() -> None:
     assert len(seen_prompts) == 2
     assert "Observation:" in seen_prompts[1]
     assert "42" in seen_prompts[1]
+
+
+def test_tool_runtime_live_knowledge_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    dt_res = execute_tool_call({"tool": "current_datetime", "arguments": {"timezone": "UTC"}})
+    assert dt_res["ok"] is True
+    assert dt_res["tool"] == "current_datetime"
+    assert dt_res["error"] is None
+    assert dt_res["result"]["timezone"] == "UTC"
+    for key in ("iso", "date", "time", "weekday", "timezone"):
+        assert isinstance(dt_res["result"][key], str)
+        assert dt_res["result"][key]
+
+    bad_tz = execute_tool_call(
+        {"tool": "current_datetime", "arguments": {"timezone": "Invalid/Timezone"}}
+    )
+    assert bad_tz["ok"] is False
+    assert bad_tz["tool"] == "current_datetime"
+    assert bad_tz["result"] is None
+    assert bad_tz["error"] is not None
+
+    class _FakeResponse:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self) -> "_FakeResponse":
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+    seen_requests: list[tuple[str, float | None]] = []
+
+    def _fake_urlopen(request, timeout=None):
+        url = request.full_url if hasattr(request, "full_url") else str(request)
+        seen_requests.append((url, timeout))
+        body = json.dumps(
+            [
+                "Python",
+                ["Python (programming language)", "Pythonidae"],
+                ["High-level programming language", "Family of snakes"],
+                [
+                    "https://en.wikipedia.org/wiki/Python_(programming_language)",
+                    "https://en.wikipedia.org/wiki/Pythonidae",
+                ],
+            ]
+        ).encode("utf-8")
+        return _FakeResponse(body)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    ws_res = execute_tool_call(
+        {"tool": "web_search", "arguments": {"query": "Python", "max_results": 2}}
+    )
+    assert ws_res["ok"] is True
+    assert ws_res["tool"] == "web_search"
+    assert ws_res["error"] is None
+    assert ws_res["result"]["query"] == "Python"
+    assert len(ws_res["result"]["results"]) == 2
+    assert ws_res["result"]["results"][0] == {
+        "title": "Python (programming language)",
+        "snippet": "High-level programming language",
+        "url": "https://en.wikipedia.org/wiki/Python_(programming_language)",
+    }
+    assert len(seen_requests) == 1
+    assert seen_requests[0][1] == 8.0
+
+    bad_ws = execute_tool_call(
+        {"tool": "web_search", "arguments": {"query": "", "max_results": 10}}
+    )
+    assert bad_ws["ok"] is False
+    assert bad_ws["result"] is None
+    assert bad_ws["error"] is not None
