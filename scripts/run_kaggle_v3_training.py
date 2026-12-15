@@ -316,7 +316,7 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
     text_sample = _TOOL_TEXT_SAMPLES[(ex_idx // 3) % len(_TOOL_TEXT_SAMPLES)]
     a = 10 + (ex_idx * 7) % 90
     b = 2 + (ex_idx * 3) % 18
-    mode = ex_idx % 6
+    mode = ex_idx % 10
 
     if mode == 0:
         payload: dict[str, Any] = {
@@ -352,7 +352,7 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
             "tool": "json_extract",
             "arguments": {"data": "$context", "path": path},
         }
-    else:
+    elif mode == 5:
         standalone_texts = (
             "تحليل جودة النصوص العربية والإنجليزية في نموذج OneCore.",
             "Measuring token count and character statistics for bilingual input.",
@@ -363,6 +363,20 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
             "tool": "text_stats",
             "arguments": {"text": standalone_texts[ex_idx % len(standalone_texts)]},
         }
+    elif mode == 6:
+        timezones = ("UTC", "Asia/Riyadh", "Africa/Cairo", "Asia/Dubai", "Europe/London", "America/New_York")
+        dt_prompts = ("كم تاريخ اليوم وما الوقت الحالي؟", "What is today's date and the current time?", "أخبرني بالتاريخ والوقت الآن.", "Check the current date, weekday, and time.")
+        payload = {"prompt": dt_prompts[ex_idx % len(dt_prompts)], "tool": "current_datetime", "arguments": {"timezone": timezones[ex_idx % len(timezones)]}}
+    elif mode == 7:
+        search_queries = ("أحدث تطورات الذكاء الاصطناعي", "latest artificial intelligence breakthroughs", "أحدث المعلومات والأخبار التقنية اليوم", "recent developments in space exploration", "البحث عن موضوعات حديثة في الحوسبة السحابية", "current trends in renewable energy research")
+        payload = {"tool": "web_search", "arguments": {"query": search_queries[ex_idx % len(search_queries)], "max_results": 2 + (ex_idx % 3)}}
+    elif mode == 8:
+        timezones = ("UTC", "Asia/Riyadh", "Africa/Cairo", "Europe/London")
+        topics = ("تاريخ اليوم وأحدث المعلومات التقنية", "today's date and latest technology news", "أحدث الاكتشافات العلمية بتاريخ", "latest scientific discoveries")
+        payload = {"workflow": [{"tool": "current_datetime", "arguments": {"timezone": timezones[ex_idx % len(timezones)]}}, {"tool": "web_search", "arguments": {"query": f"{topics[ex_idx % len(topics)]} $step1.date", "max_results": 3}}]}
+    else:
+        summaries = ("تاريخ اليوم $step1.date والوقت الحالي $step1.time وأحدث المعلومات: $step2.results.", "Today's date is $step1.date, current time is $step1.time, latest info: $step2.results.")
+        payload = {"workflow": [{"tool": "current_datetime", "arguments": {"timezone": "UTC"}}, {"tool": "web_search", "arguments": {"query": "أحدث الأخبار العالمية $step1.date" if ex_idx % 2 == 0 else "latest global news $step1.date", "max_results": 3}}, {"tool": "text_stats", "arguments": {"text": summaries[ex_idx % len(summaries)]}}]}        
     return json.dumps(payload, ensure_ascii=False)
 
 
