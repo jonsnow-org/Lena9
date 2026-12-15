@@ -6,10 +6,14 @@ import ast
 import json
 import operator
 import re
+import urllib.parse
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats"})
+ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search"})
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float | int, float | int], float | int]] = {
     ast.Add: operator.add,
@@ -184,10 +188,99 @@ def text_stats(text: str) -> dict[str, int]:
     }
 
 
+def current_datetime(timezone: str = "UTC") -> dict[str, str]:
+    """Return the current date and time in the requested IANA timezone."""
+    if not isinstance(timezone, str) or not timezone.strip():
+        raise ValueError("current_datetime requires a non-empty string 'timezone'.")
+    tz_name = timezone.strip()
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+        raise ValueError(f"Invalid timezone: {timezone!r}") from exc
+    now = datetime.now(tz)
+    return {
+        "iso": now.isoformat(),
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H:%M:%S"),
+        "weekday": now.strftime("%A"),
+        "timezone": tz_name,
+    }
+
+
+def web_search(query: str, max_results: int = 3) -> dict[str, Any]:
+    """Search live web knowledge via Wikipedia OpenSearch or DuckDuckGo JSON API."""
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("web_search requires a non-empty string 'query'.")
+    if isinstance(max_results, bool) or not isinstance(max_results, int) or not (1 <= max_results <= 5):
+        raise ValueError("web_search requires 'max_results' to be an integer between 1 and 5.")
+
+    cleaned_query = query.strip()
+    params = urllib.parse.urlencode(
+        {
+            "action": "opensearch",
+            "search": cleaned_query,
+            "limit": max_results,
+            "namespace": 0,
+            "format": "json",
+        }
+    )
+    url = f"https://en.wikipedia.org/w/api.php?{params}"
+    request = urllib.request.Request(
+        url,
+        headers={"User-Agent": "OneCoreAI/1.0 (https://github.com/jonsnow-org/Lena9)"},
+    )
+    with urllib.request.urlopen(request, timeout=8.0) as response:
+        raw_payload = response.read().decode("utf-8")
+
+    payload = json.loads(raw_payload)
+    results: list[dict[str, str]] = []
+    if isinstance(payload, list) and len(payload) >= 4:
+        titles = payload[1] if isinstance(payload[1], list) else []
+        snippets = payload[2] if isinstance(payload[2], list) else []
+        urls = payload[3] if isinstance(payload[3], list) else []
+        for title, snippet, item_url in zip(titles, snippets, urls):
+            results.append(
+                {
+                    "title": str(title),
+                    "snippet": str(snippet),
+                    "url": str(item_url),
+                }
+            )
+            if len(results) >= max_results:
+                break
+    elif isinstance(payload, dict):
+        if payload.get("AbstractText") and payload.get("AbstractURL"):
+            results.append(
+                {
+                    "title": str(payload.get("Heading") or cleaned_query),
+                    "snippet": str(payload.get("AbstractText")),
+                    "url": str(payload.get("AbstractURL")),
+                }
+            )
+        for topic in payload.get("RelatedTopics", []):
+            if len(results) >= max_results:
+                break
+            if isinstance(topic, dict) and topic.get("Text") and topic.get("FirstURL"):
+                results.append(
+                    {
+                        "title": str(topic.get("Text")).split(" - ", 1)[0],
+                        "snippet": str(topic.get("Text")),
+                        "url": str(topic.get("FirstURL")),
+                    }
+                )
+
+    return {
+        "query": cleaned_query,
+        "results": results[:max_results],
+    }
+
+
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "math_eval": math_eval,
     "json_extract": json_extract,
     "text_stats": text_stats,
+    "current_datetime": current_datetime,
+    "web_search": web_search,
 }
 
 
