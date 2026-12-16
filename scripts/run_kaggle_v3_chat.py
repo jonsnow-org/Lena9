@@ -180,7 +180,15 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         t0 = time.perf_counter()
         prompt = f"User: {str(message).strip()}\nAssistant:"
         tool_trace: list[dict[str, Any]] = []
-        if auto_tools:
+        use_default_auto = abs(float(temperature) - 0.25) < 1e-6 and abs(float(repetition_penalty) - 1.2) < 1e-6 and int(no_repeat_ngram_size) == 3
+        if use_default_auto:
+            result = inference.chat_reply(message, auto_tools=bool(auto_tools), max_new_tokens=int(max_new_tokens))
+            if isinstance(result, dict):
+                reply = str(result.get("reply") or result.get("text") or "")
+                tool_trace = list(result.get("tool_trace") or [])
+            else:
+                reply = str(result)
+        elif auto_tools:
             result = inference.generate_with_tools(
                 prompt,
                 max_new_tokens=int(max_new_tokens),
@@ -205,8 +213,17 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         elapsed = time.perf_counter() - t0
         trace_block = ""
         if tool_trace:
-            trace_json = json.dumps(tool_trace, ensure_ascii=False, indent=2)
-            trace_block = f"\n\n**سجل الأدوات | Tool Trace:**\n```json\n{trace_json}\n```"
+            trace_lines = []
+            for idx, step in enumerate(tool_trace, start=1):
+                if isinstance(step, dict):
+                    tool_name = step.get("tool") or step.get("name") or "tool"
+                    raw_res = step.get("result") if "result" in step else step.get("output", step)
+                    brief = json.dumps(raw_res, ensure_ascii=False) if isinstance(raw_res, (dict, list)) else str(raw_res)
+                    brief = brief[:157] + "..." if len(brief) > 160 else brief
+                    trace_lines.append(f"- **{idx}. `{tool_name}`**: {brief}")
+                else:
+                    trace_lines.append(f"- **{idx}.** {str(step)[:160]}")
+                trace_block = "\n\n**خطوات استخدام الأدوات | Tool Trace:**\n" + "\n".join(trace_lines)
         formatted_reply = f"{reply}{trace_block}\n\n_(step={info['global_step']} | {elapsed:.2f}s)_"
         if use_messages_format:
             history.append({"role": "user", "content": str(message)})
@@ -241,11 +258,12 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
                             send_btn = gr.Button("إرسال | Send", variant="primary")
                             clear_btn = gr.Button("مسح | Clear")
                     with gr.Column(scale=1):
-                        max_new_tokens = gr.Slider(16, 256, value=64, step=8, label="max_new_tokens")
-                        temperature = gr.Slider(0.0, 1.5, value=0.7, step=0.05, label="temperature")
-                        repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
-                        no_repeat_ngram_size = gr.Slider(0, 6, value=3, step=1, label="no_repeat_ngram_size")
-                        auto_tools = gr.Checkbox(value=False, label="تفعيل الأدوات تلقائياً | Auto Tools")
+                 with gr.Accordion("إعدادات متقدمة (اختياري) | Advanced Settings", open=False):       
+                            max_new_tokens = gr.Slider(16, 256, value=64, step=8, label="max_new_tokens")
+                            temperature = gr.Slider(0.0, 1.5, value=0.25, step=0.05, label="temperature")
+                            repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
+                            no_repeat_ngram_size = gr.Slider(0, 6, value=3, step=1, label="no_repeat_ngram_size")
+                        auto_tools = gr.Checkbox(value=True, label="تفعيل الأدوات تلقائياً | Auto Tools")
 
                 inputs = [msg_box, chatbot, max_new_tokens, temperature, repetition_penalty, no_repeat_ngram_size, auto_tools]
                 outputs = [msg_box, chatbot]
