@@ -382,3 +382,94 @@ def test_tool_runtime_memory_environment_and_capability_tools(
     )
     assert bad_req["ok"] is False
     assert bad_req["error"] is not None
+
+
+def test_chat_reply_and_app_scaffold_tool() -> None:
+    from types import SimpleNamespace
+    from onecore.v3.inference import OneCoreV3Inference
+
+    runtime = object.__new__(OneCoreV3Inference)
+    runtime.device = torch.device("cpu")
+    runtime.special_ids = {"[UNK]": 0, "[BOS]": 1, "[EOS]": 2, "[PAD]": 3}
+    runtime.config = SimpleNamespace(
+        max_sequence_length=64,
+        vocab_size=32,
+        text_vocab_size=28,
+        special_id=lambda _: 2,
+    )
+    captured_prompts: list[str] = []
+
+    def fake_prompt_ids(prompt: str, append_eos: bool = False) -> list[int]:
+        captured_prompts.append(prompt)
+        return [1, 4, 5]
+
+    runtime._prompt_ids = fake_prompt_ids
+    token_stream = [10, 11, 12, 13]
+    step = {"idx": 0}
+
+    class DummyModel:
+        def forward_text(self, input_ids: torch.Tensor) -> torch.Tensor:
+            logits = torch.full((1, input_ids.shape[1], 32), -100.0)
+            tok = token_stream[min(step["idx"], len(token_stream) - 1)]
+            logits[0, -1, tok] = 10.0
+            step["idx"] += 1
+            return logits
+
+    class DummyTokenizer:
+        def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+            mapping = {10: "Hello", 11: " world", 12: "\nUser:", 13: " extra"}
+            return "".join(mapping.get(i, "") for i in ids)
+
+    runtime.model = DummyModel()
+    runtime.tokenizer = DummyTokenizer()
+
+    captured_calls: list[dict[str, object]] = []
+    orig_generate_with_tools = OneCoreV3Inference.generate_with_tools
+
+    def spy_generate_with_tools(self: OneCoreV3Inference, prompt: str, **kwargs: object) -> dict[str, object]:
+        captured_calls.append({"prompt": prompt, **kwargs})
+        return orig_generate_with_tools(self, prompt, **kwargs)
+
+    runtime.generate_with_tools = spy_generate_with_tools.__get__(runtime, OneCoreV3Inference)
+    reply = runtime.chat_reply("Hello there", auto_tools=True, max_new_tokens=16)
+    assert reply == {"text": "Hello world", "tool_trace": []}
+    assert captured_calls[0]["prompt"] == "User: Hello there\nAssistant:"
+    assert captured_calls[0]["temperature"] == 0.25
+    assert captured_calls[0]["top_k"] == 40
+    assert captured_calls[0]["repetition_penalty"] == 1.2
+    assert captured_calls[0]["no_repeat_ngram_size"] == 3
+    assert captured_calls[0]["stop_sequences"] == ("\nUser:", "\nالمستخدم:")
+
+    step["idx"] = 0
+    plain = runtime.chat_reply("User: Already wrapped\nAssistant:", auto_tools=False, max_new_tokens=16)
+    assert plain == {"text": "Hello world", "tool_trace": []}
+    assert captured_prompts[-1] == "User: Already wrapped\nAssistant:"
+
+    scaffold_res = execute_tool_call(
+        {
+            "tool": "app_scaffold",
+            "arguments": {
+                "template": "store",
+                "title": "Lena Coffee",
+                "tagline": "Fresh roast",
+                "items": [{"title": "Espresso", "price": "$3"}],
+            },
+        }
+    )
+    assert scaffold_res["ok"] is True
+    assert scaffold_res["tool"] == "app_scaffold"
+    assert scaffold_res["result"] == {
+        "template": "store",
+        "title": "Lena Coffee",
+        "tagline": "Fresh roast",
+        "items": [{"title": "Espresso", "price": "$3"}],
+    }
+
+    bad_template = execute_tool_call(
+        {
+            "tool": "app_scaffold",
+            "arguments": {"template": "unknown", "title": "Bad", "tagline": "Nope"},
+        }
+    )
+    assert bad_template["ok"] is False
+    assert bad_template["error"] is not None
