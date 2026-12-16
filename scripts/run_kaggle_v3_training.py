@@ -316,7 +316,7 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
     text_sample = _TOOL_TEXT_SAMPLES[(ex_idx // 3) % len(_TOOL_TEXT_SAMPLES)]
     a = 10 + (ex_idx * 7) % 90
     b = 2 + (ex_idx * 3) % 18
-    mode = ex_idx % 10
+    mode = ex_idx % 14
 
     if mode == 0:
         payload: dict[str, Any] = {
@@ -374,9 +374,38 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
         timezones = ("UTC", "Asia/Riyadh", "Africa/Cairo", "Europe/London")
         topics = ("تاريخ اليوم وأحدث المعلومات التقنية", "today's date and latest technology news", "أحدث الاكتشافات العلمية بتاريخ", "latest scientific discoveries")
         payload = {"workflow": [{"tool": "current_datetime", "arguments": {"timezone": timezones[ex_idx % len(timezones)]}}, {"tool": "web_search", "arguments": {"query": f"{topics[ex_idx % len(topics)]} $step1.date", "max_results": 3}}]}
-    else:
+    elif mode == 9:
         summaries = ("تاريخ اليوم $step1.date والوقت الحالي $step1.time وأحدث المعلومات: $step2.results.", "Today's date is $step1.date, current time is $step1.time, latest info: $step2.results.")
         payload = {"workflow": [{"tool": "current_datetime", "arguments": {"timezone": "UTC"}}, {"tool": "web_search", "arguments": {"query": "أحدث الأخبار العالمية $step1.date" if ex_idx % 2 == 0 else "latest global news $step1.date", "max_results": 3}}, {"tool": "text_stats", "arguments": {"text": summaries[ex_idx % len(summaries)]}}]}        
+    elif mode == 10:
+        save_samples = (
+            ("تعلم الآلة", "تم التحقق من استقرار تدريب نموذج OneCore-v3 باستخدام أوزان متوازنة.", "training"),
+            ("machine_learning", "Verified OneCore-v3 training stability with balanced loss weights.", "training"),
+            ("تفضيلات المستخدم", "يفضل المستخدم الردود التقنية الدقيقة باللغة العربية مع أمثلة عملية.", "user"),
+            ("user_preference", "User prefers concise technical explanations with reproducible commands.", "user"),
+        )
+        topic, content, source = save_samples[ex_idx % len(save_samples)]
+        payload = {"tool": "knowledge_save", "arguments": {"topic": topic, "content": content, "source": source}}
+    elif mode == 11:
+        recall_queries = ("تفضيلات المستخدم", "user_preference", "استقرار تدريب نموذج OneCore", "OneCore-v3 training stability")
+        payload = {"tool": "knowledge_recall", "arguments": {"query": recall_queries[ex_idx % len(recall_queries)], "limit": 3 + (ex_idx % 3)}}
+    elif mode == 12:
+        env_prompts = (
+            "ما هي حالة البيئة والموارد الحاسوبية المتاحة حالياً؟",
+            "What is the current environment status and available compute resources?",
+            "تحقق من توفر CUDA والأدوات المسموح بها في بيئة التشغيل.",
+            "Check CUDA availability and allowed tools in the runtime environment.",
+        )
+        payload = {"prompt": env_prompts[ex_idx % len(env_prompts)], "tool": "environment_status", "arguments": {}}
+    else:
+        cap_samples = (
+            ("scipy", "نحتاج إلى مكتبة scipy لإجراء التحليلات الإحصائية المتقدمة.", "package"),
+            ("matplotlib", "Need matplotlib package to generate training loss plots.", "package"),
+            ("gpu_a100", "تسريع تدريب النماذج الكبيرة وتقليل زمن الاستدلال.", "compute"),
+            ("code_interpreter", "Execute Python snippets in a sandboxed environment for verification.", "tool"),
+        )
+        cap_name, cap_reason, cap_kind = cap_samples[ex_idx % len(cap_samples)]
+        payload = {"tool": "request_capability", "arguments": {"name": cap_name, "reason": cap_reason, "kind": cap_kind}}
     return json.dumps(payload, ensure_ascii=False)
 
 
