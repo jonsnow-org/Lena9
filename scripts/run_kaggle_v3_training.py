@@ -316,7 +316,7 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
     text_sample = _TOOL_TEXT_SAMPLES[(ex_idx // 3) % len(_TOOL_TEXT_SAMPLES)]
     a = 10 + (ex_idx * 7) % 90
     b = 2 + (ex_idx * 3) % 18
-    mode = ex_idx % 14
+    mode = ex_idx % 18
 
     if mode == 0:
         payload: dict[str, Any] = {
@@ -397,7 +397,7 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
             "Check CUDA availability and allowed tools in the runtime environment.",
         )
         payload = {"prompt": env_prompts[ex_idx % len(env_prompts)], "tool": "environment_status", "arguments": {}}
-    else:
+    elif mode == 13:
         cap_samples = (
             ("scipy", "نحتاج إلى مكتبة scipy لإجراء التحليلات الإحصائية المتقدمة.", "package"),
             ("matplotlib", "Need matplotlib package to generate training loss plots.", "package"),
@@ -406,6 +406,106 @@ def _generate_dynamic_tool_example(ex_idx: int) -> str:
         )
         cap_name, cap_reason, cap_kind = cap_samples[ex_idx % len(cap_samples)]
         payload = {"tool": "request_capability", "arguments": {"name": cap_name, "reason": cap_reason, "kind": cap_kind}}
+    elif mode == 14:
+        recovery_samples = (
+            (
+                "ابحث عن مواصفات بروتوكول OneCore-v4 في الوثائق المحلية.",
+                "knowledge_recall",
+                {"query": "OneCore-v4 protocol specs"},
+                'Observation: {"ok": false, "error": "not_found", "message": "No matching records for OneCore-v4"}',
+                "knowledge_recall",
+                {"query": "OneCore protocol"},
+                "لم يتم العثور على سجل خاص بـ OneCore-v4؛ بعد توسيع صياغة البحث تبين أن أحدث إصدار موثق حالياً هو OneCore-v3.",
+            ),
+            (
+                "Read live metrics from /kaggle/working/missing_metrics.json.",
+                "read_json",
+                {"path": "/kaggle/working/missing_metrics.json"},
+                'Observation: {"ok": false, "error": "FileNotFoundError", "message": "Path does not exist"}',
+                "environment_status",
+                {},
+                "Could not read /kaggle/working/missing_metrics.json because the file does not exist (FileNotFoundError). Please verify the path or run evaluation first.",
+            ),
+        )
+        r_prompt, t1, a1, obs, t2, a2, r_final = recovery_samples[ex_idx % len(recovery_samples)]
+        payload = {
+            "prompt": r_prompt,
+            "initial_call": {"tool": t1, "arguments": a1},
+            "observation": obs,
+            "recovery_call": {"tool": t2, "arguments": a2},
+            "final_answer": r_final,
+        }
+    elif mode == 15:
+        reasoning_samples = (
+            (
+                f"خادم تدريب يحتوي على 4 بطاقات معالجة، تستهلك كل بطاقة {a} جيجابايت من الذاكرة، ونحتاج إلى هامش أمان إضافي بنسبة 10%. ما إجمالي الذاكرة المطلوبة؟",
+                [
+                    f"الخطوة 1: حساب استهلاك البطاقات الأربع: 4 * {a} = {4 * a} جيجابايت.",
+                    f"الخطوة 2: حساب هامش الأمان (10%): {4 * a} * 0.10 = {round(4 * a * 0.1, 2)} جيجابايت.",
+                    f"الخطوة 3: جمع القيمتين للحصول على الإجمالي: {round(4 * a * 1.1, 2)} جيجابايت.",
+                ],
+                f"إجمالي الذاكرة المطلوبة هو {round(4 * a * 1.1, 2)} جيجابايت.",
+            ),
+            (
+                f"A training pipeline processes {a} samples per second. How many seconds are needed for {a * b} samples?",
+                [
+                    f"Step 1: Identify throughput = {a} samples/sec and total workload = {a * b} samples.",
+                    f"Step 2: Divide total samples by throughput: {a * b} / {a} = {b} seconds.",
+                ],
+                f"The pipeline requires {b} seconds.",
+            ),
+        )
+        q_text, steps_list, ans_text = reasoning_samples[ex_idx % len(reasoning_samples)]
+        payload = {
+            "mode": "step_by_step",
+            "prompt": q_text,
+            "reasoning_steps": steps_list,
+            "final_answer": ans_text,
+        }
+    elif mode == 16:
+        debug_samples = (
+            (
+                "Traceback (most recent call last): File 'eval.py', line 42, in <module> latency = report['quantized_latency_ms'] -> KeyError: 'quantized_latency_ms'",
+                "السبب الجذري: المفتاح 'quantized_latency_ms' غير موجود في قاموس report لأن مرحلة القياس الكمي لم تُكتب في القاموس أو فشل استخراجها.",
+                "latency = report.get('quantized_latency_ms', 0.0)",
+            ),
+            (
+                "Traceback (most recent call last): File 'train.py', line 18, in <module> total = steps + '10' -> TypeError: unsupported operand type(s) for +: 'int' and 'str'",
+                "Root cause: attempting to add an integer variable (steps) to a string literal ('10') without explicit integer conversion.",
+                "total = int(steps) + 10",
+            ),
+        )
+        tb_text, root_cause, fix_code = debug_samples[ex_idx % len(debug_samples)]
+        payload = {
+            "mode": "python_traceback_debugging",
+            "traceback": tb_text,
+            "root_cause": root_cause,
+            "fix": fix_code,
+        }
+    else:
+        ambig_samples = (
+            (
+                "أنشئ لي تطبيق ويب بسيط لإدارة المهام.",
+                "يمكنني إنشاء هيكل تطبيق ويب لإدارة المهام بواجهة حديثة وخدمة خلفية سريعة.",
+                "هل تفضل استخدام قاعدة بيانات SQLite محلية أم تخزيناً مؤقتاً في الذاكرة للبدء؟",
+                {"name": "task-manager", "stack": "fastapi-react", "features": ["tasks", "auth"]},
+            ),
+            (
+                "Build me a dashboard app for model metrics.",
+                "I can scaffold a lightweight metrics dashboard with chart views and JSON history loading.",
+                "Should the dashboard read from a local JSON file or a live REST endpoint?",
+                {"name": "metrics-dashboard", "stack": "nextjs-tailwind", "features": ["charts", "history"]},
+            ),
+        )
+        u_prompt, init_ans, clar_q, scaffold_args = ambig_samples[ex_idx % len(ambig_samples)]
+        payload = {
+            "mode": "ambiguous_clarify_and_scaffold",
+            "prompt": u_prompt,
+            "initial_answer": init_ans,
+            "clarifying_question": clar_q,
+            "tool": "app_scaffold",
+            "arguments": scaffold_args,
+        }
     return json.dumps(payload, ensure_ascii=False)
 
 
