@@ -234,6 +234,7 @@ class OneCoreV3Inference:
         max_context_tokens: int = 512,
         repetition_penalty: float = 1.0,
         no_repeat_ngram_size: int = 0,
+        stop_sequences: tuple[str, ...] | list[str] | None = None,
     ) -> str:
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError("text generation prompt must not be empty")
@@ -250,6 +251,13 @@ class OneCoreV3Inference:
             raise ValueError("repetition_penalty must be finite and >= 1.0")
         if isinstance(no_repeat_ngram_size, bool) or not isinstance(no_repeat_ngram_size, int) or no_repeat_ngram_size < 0:
             raise ValueError("no_repeat_ngram_size must be a non-negative integer")
+        normalized_stops: tuple[str, ...] = ()
+        if stop_sequences is not None:
+            if isinstance(stop_sequences, (str, bytes)) or not isinstance(stop_sequences, (tuple, list)):
+                raise ValueError("stop_sequences must be a tuple or list of strings")
+            if any(not isinstance(item, str) for item in stop_sequences):
+                raise ValueError("stop_sequences entries must be strings")
+            normalized_stops = tuple(item for item in stop_sequences if item)
 
         sequence = self._prompt_ids(prompt, append_eos=False)
         if len(sequence) > max_context_tokens:
@@ -295,13 +303,27 @@ class OneCoreV3Inference:
             generated.append(next_id)
             if next_id == eos_id:
                 break
+            if normalized_stops:
+                partial_decoded = [token for token in generated if token < self.config.text_vocab_size and token not in tokenizer_blocked]
+                partial_text = self.tokenizer.decode(partial_decoded, skip_special_tokens=True)
+                if any(stop in partial_text for stop in normalized_stops):
+                    break
             sequence.append(next_id)
             if len(sequence) > max_context_tokens:
                 sequence = [sequence[0], *sequence[-(max_context_tokens - 1):]]
         decoded = [token for token in generated if token < self.config.text_vocab_size and token not in tokenizer_blocked]
-        return self.tokenizer.decode(decoded, skip_special_tokens=True)
+        text = self.tokenizer.decode(decoded, skip_special_tokens=True)
+        if normalized_stops:
+            earliest_idx: int | None = None
+            for stop in normalized_stops:
+                idx = text.find(stop)
+                if idx != -1 and (earliest_idx is None or idx < earliest_idx):
+                    earliest_idx = idx
+            if earliest_idx is not None:
+                text = text[:earliest_idx]
+        return text
     @torch.inference_mode()
-    def generate_with_tools(self, prompt: str, *, max_new_tokens: int = 128, temperature: float = 0.0, top_k: int = 50, seed: int | None = None, max_context_tokens: int = 512, repetition_penalty: float = 1.0, no_repeat_ngram_size: int = 0, max_tool_turns: int = 3) -> dict[str, Any]:
+    def generate_with_tools(self, prompt: str, *, max_new_tokens: int = 128, temperature: float = 0.0, top_k: int = 50, seed: int | None = None, max_context_tokens: int = 512, repetition_penalty: float = 1.0, no_repeat_ngram_size: int = 0, max_tool_turns: int = 3, stop_sequences: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
         if not isinstance(prompt, str) or not prompt.strip(): raise ValueError("text generation prompt must not be empty")
         if isinstance(max_tool_turns, bool) or not isinstance(max_tool_turns, int) or max_tool_turns < 0: raise ValueError("max_tool_turns must be a non-negative integer")
         from onecore.v3.tool_runtime import execute_tool_call, parse_tool_call
@@ -309,7 +331,7 @@ class OneCoreV3Inference:
         tool_trace: list[dict[str, Any]] = []
         reply = ""
         for turn in range(max_tool_turns + 1):
-            reply = self.generate_text(context, max_new_tokens=max_new_tokens, temperature=temperature, top_k=top_k, seed=seed, max_context_tokens=max_context_tokens, repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size)
+            reply = self.generate_text(context, max_new_tokens=max_new_tokens, temperature=temperature, top_k=top_k, seed=seed, max_context_tokens=max_context_tokens, repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size, stop_sequences=stop_sequences)
             if turn >= max_tool_turns: break
             try: parsed_call = parse_tool_call(reply)
             except (ValueError, json.JSONDecodeError): break
@@ -318,6 +340,28 @@ class OneCoreV3Inference:
             observation = json.dumps(execution, ensure_ascii=False)
             context = chr(10).join([context, reply, f"Observation: {observation}", "Assistant:"])
         return {"text": reply, "tool_trace": tool_trace}
+
+    @torch.inference_mode()
+    def chat_reply(self, prompt: str, *, auto_tools: bool = True, max_new_tokens: int = 128) -> dict[str, Any]:
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("chat prompt must not be empty")
+        stripped = prompt.strip()
+        if (stripped.startswith("User:") and "\nAssistant:" in stripped) or stripped.endswith("Assistant:"):
+            formatted_prompt = stripped
+        else:
+            formatted_prompt = f"User: {stripped}\nAssistant:"
+        balanced_kwargs: dict[str, Any] = {
+            "max_new_tokens": max_new_tokens,
+            "temperature": 0.25,
+            "top_k": 40,
+            "repetition_penalty": 1.2,
+            "no_repeat_ngram_size": 3,
+            "stop_sequences": ("\nUser:", "\nالمستخدم:"),
+        }
+        if auto_tools:
+            return self.generate_with_tools(formatted_prompt, **balanced_kwargs)
+        text = self.generate_text(formatted_prompt, **balanced_kwargs)
+        return {"text": text, "tool_trace": []}
 
     def _image_input_tensor(self, image: torch.Tensor | np.ndarray) -> torch.Tensor:
         pixels = torch.as_tensor(image)
