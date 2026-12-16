@@ -350,7 +350,9 @@ class OneCoreV3Inference:
             formatted_prompt = stripped
         else:
             formatted_prompt = f"User: {stripped}\nAssistant:"
+        context_limit = min(512, int(self.config.max_sequence_length))
         balanced_kwargs: dict[str, Any] = {
+            "max_context_tokens": context_limit,
             "max_new_tokens": max_new_tokens,
             "temperature": 0.25,
             "top_k": 40,
