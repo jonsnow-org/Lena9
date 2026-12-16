@@ -131,7 +131,18 @@ def main() -> None:
         initial_context={"source": "kaggle_v3_eval_quant"},
     )
 
+    tool_trace_calls = sum(len(item.get("tool_trace") or []) for item in sample_generations)
+    tool_schema_valid = all(
+        isinstance(item.get("tool_trace"), list)
+        and all(
+            isinstance(call, dict) and bool(call.get("tool") or call.get("name"))
+            for call in (item.get("tool_trace") or [])
+        )
+        for item in sample_generations
+    )
     report = {
+        "tool_trace_calls": tool_trace_calls,
+        "tool_schema_valid": tool_schema_valid,
         "checkpoint_path": str(ckpt_path),
         "checkpoint_sha256": ckpt_sha256,
         "global_step": global_step,
@@ -152,6 +163,35 @@ def main() -> None:
     REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     REPORT_PATH.write_text(json.dumps(report, indent=2, sort_keys=True, default=str), encoding="utf-8")
     print(f"Saved report to {REPORT_PATH} (sha256={report['report_sha256']})")
+
+    history_path = Path("/kaggle/working/onecore_v3_checkpoint_history.json")
+    history_records = []
+    candidate_history_paths = []
+    input_root = Path("/kaggle/input")
+    if input_root.exists():
+        candidate_history_paths.extend(sorted(input_root.rglob("onecore_v3_checkpoint_history.json")))
+    if history_path.exists():
+        candidate_history_paths.append(history_path)
+    for hist_candidate in candidate_history_paths:
+        try:
+            loaded = json.loads(hist_candidate.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                history_records = loaded
+                break
+        except Exception:
+            continue
+
+    history_entry = {
+        "global_step": global_step,
+        "quantized_latency_ms": (quant_benchmark.get("quantized_latency_ms") or quant_benchmark.get("latency_ms")) if isinstance(quant_benchmark, dict) else None,
+        "multi_step_ok": bool(multi_step_workflow_eval.get("ok")) if isinstance(multi_step_workflow_eval, dict) else bool(multi_step_workflow_eval),
+        "sample_count": len(sample_generations),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    history_records.append(history_entry)
+    history_path.parent.mkdir(parents=True, exist_ok=True)
+    history_path.write_text(json.dumps(history_records, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Saved checkpoint history to {history_path} (entries={len(history_records)})")
 
 
 if __name__ == "__main__":
