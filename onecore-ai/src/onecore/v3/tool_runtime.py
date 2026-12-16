@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability"})
+ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability", "app_scaffold"})
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float | int, float | int], float | int]] = {
     ast.Add: operator.add,
@@ -409,6 +409,41 @@ def request_capability(name: str, reason: str, kind: str = "tool") -> dict[str, 
     }
 
 
+def app_scaffold(
+    template: str,
+    title: str,
+    tagline: str,
+    items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Validate and return a structured Mini App scaffold without nested inference."""
+    from onecore.v3.app_builder import APP_TEMPLATES, validate_app_builder_output
+
+    if not isinstance(template, str) or template.strip().lower() not in APP_TEMPLATES:
+        allowed = ", ".join(sorted(APP_TEMPLATES))
+        raise ValueError(f"app_scaffold template must be one of: {allowed}")
+    normalized_template = template.strip().lower()
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("app_scaffold requires a non-empty string 'title'")
+    if not isinstance(tagline, str):
+        raise ValueError("app_scaffold requires a string 'tagline'")
+    candidate_items: list[dict[str, Any]]
+    if items is None:
+        default_item: dict[str, Any] = {"title": title.strip()}
+        if tagline.strip():
+            default_item["desc"] = tagline.strip()
+        candidate_items = [default_item]
+    else:
+        candidate_items = items
+    validated = validate_app_builder_output(
+        {"title": title, "tagline": tagline, "items": candidate_items},
+        template=normalized_template,
+    )
+    return {
+        "template": normalized_template,
+        **validated,
+    }
+
+
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "math_eval": math_eval,
     "json_extract": json_extract,
@@ -419,6 +454,7 @@ TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
 "knowledge_recall": knowledge_recall,
 "environment_status": environment_status,
 "request_capability": request_capability,
+    "app_scaffold": app_scaffold,
 }
 
 
