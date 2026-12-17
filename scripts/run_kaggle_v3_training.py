@@ -250,7 +250,7 @@ def build_text_stream() -> tuple[Any, str]:
             idx = 0
             while idx < len(active):
                 entry = active[idx]
-                repeat_count = 1 if entry["is_primary"] else 2
+                repeat_count = 1 if entry["is_primary"] else 3
                 removed = False
                 for _ in range(repeat_count):
                     try:
@@ -537,7 +537,7 @@ def build_tool_stream() -> tuple[Any, str]:
                 if txt:
                     yield txt
                     row_count += 1
-                    if row_count % 3 == 0:
+                    if row_count % 2 == 0:
                         yield _generate_dynamic_tool_example(ex_idx)
                         ex_idx += 1
 
@@ -788,7 +788,7 @@ def main() -> None:
         gc.collect()
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=0.01)
-    weights = V3ObjectiveWeights(text=2.0, tool=2.0, tldm_diffusion=0.15, codec_reconstruction=0.05, codec_commitment=0.05)
+    weights = V3ObjectiveWeights(text=3.5, tool=3.5, tldm_diffusion=0.10, codec_reconstruction=0.015, codec_commitment=0.015)
     objective = OneCoreV3Objective(model, weights=weights).to(device)
     
     start_step = 0
