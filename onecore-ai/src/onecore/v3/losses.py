@@ -76,8 +76,9 @@ def audio_multiresolution_stft_loss(predicted: torch.Tensor, target: torch.Tenso
                                 return_complex=True).abs()
         log_loss = F.l1_loss(torch.log(pred_mag.clamp_min(1e-4)),
                              torch.log(target_mag.clamp_min(1e-4)))
-        convergence = (torch.linalg.vector_norm(pred_mag - target_mag) / (
-            torch.linalg.vector_norm(target_mag) + 1e-4
+        convergence = (
+            torch.linalg.vector_norm(pred_mag - target_mag)
+            / (torch.linalg.vector_norm(target_mag) + 1e-4)
         ).clamp(max=5.0)
         loss = loss + log_magnitude_weight * log_loss + convergence_weight * convergence
     return loss / (len(fft_sizes) + 1)
