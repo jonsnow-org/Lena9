@@ -278,11 +278,11 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> tuple[str, int]:
 def curate_dataset(
     output_dir: Path,
     *,
-    per_text_source: int = 100,
-    per_tool_source: int = 100,
-    image_count: int = 120,
-    audio_count: int = 120,
-    video_count: int = 120,
+    per_text_source: int = 5000,
+    per_tool_source: int = 9000,
+    image_count: int = 250,
+    audio_count: int = 200,
+    video_count: int = 200,
     image_size: int = 64,
     audio_frames: int = 64,
     val_ratio: float = 0.1,
@@ -370,11 +370,11 @@ def parse_args() -> argparse.Namespace:
         description="Curate balanced open-source 5-family data matching AdamManifest."
     )
     parser.add_argument("--output-dir", type=Path, default=Path("data/open_adam"))
-    parser.add_argument("--per-text-source", type=int, default=100)
-    parser.add_argument("--per-tool-source", type=int, default=100)
-    parser.add_argument("--image-count", type=int, default=120)
-    parser.add_argument("--audio-count", type=int, default=120)
-    parser.add_argument("--video-count", type=int, default=120)
+    parser.add_argument("--per-text-source", type=int, default=5000)
+    parser.add_argument("--per-tool-source", type=int, default=9000)
+    parser.add_argument("--image-count", type=int, default=250)
+    parser.add_argument("--audio-count", type=int, default=200)
+    parser.add_argument("--video-count", type=int, default=200)
     parser.add_argument("--image-size", type=int, default=64)
     parser.add_argument("--audio-frames", type=int, default=64)
     parser.add_argument("--val-ratio", type=float, default=0.1)
