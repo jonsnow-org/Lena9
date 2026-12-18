@@ -1,0 +1,17 @@
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.pt
+*.pth
+*.safetensors
+.adam_cache/
+adam_workspace/
+adam_archive/
+data/
+tokenizer.json
+tokenizer.json.provenance.json
+*.checkpoint
