@@ -127,6 +127,28 @@ def safety_check(text: str) -> dict[str, Any]:
     return {"allowed": True, "veto": False}
 
 
+def sigreg_isotropy_loss(z: torch.Tensor, num_slices: int = 32, num_knots: int = 17) -> torch.Tensor:
+    """Pure PyTorch fp32 SIGReg-style isotropic Gaussian regularizer to prevent latent collapse."""
+    z_f = z.reshape(-1, z.size(-1)).float()
+    n, d = z_f.shape
+    if n < 2 or d < 1:
+        return z_f.new_tensor(0.0)
+    z_std = (z_f - z_f.mean(dim=0, keepdim=True)) / (z_f.std(dim=0, keepdim=True, unbiased=False) + 1e-6)
+    g = torch.randn(d, num_slices, device=z_f.device, dtype=torch.float32)
+    dirs = g / (g.norm(dim=0, keepdim=True) + 1e-6)
+    proj = z_std @ dirs
+    t = torch.linspace(-3.0, 3.0, num_knots, device=z_f.device, dtype=torch.float32)
+    angles = proj.unsqueeze(-1) * t.view(1, 1, -1)
+    ecf_real = angles.cos().mean(dim=0)
+    ecf_imag = angles.sin().mean(dim=0)
+    target_real = torch.exp(-0.5 * t * t).view(1, -1)
+    weights = torch.exp(-0.5 * t * t).view(1, -1)
+    diff_sq = (ecf_real - target_real) ** 2 + ecf_imag ** 2
+    sigreg = (diff_sq * weights).mean()
+    var_floor = F.relu(1.0 - z_f.std(dim=0, unbiased=False)).mean()
+    return sigreg + 0.1 * var_floor
+
+
 class VisionPatchEncoder(nn.Module):
     def __init__(self, cfg: AdamTorchConfig) -> None:
         super().__init__()
@@ -164,6 +186,7 @@ class Adam360JEPA(nn.Module):
         )
         self.predictor = nn.TransformerEncoder(pred_layer, num_layers=cfg.predictor_layers)
         self.pred_head = nn.Linear(cfg.dim, cfg.dim)
+        self.last_pred: torch.Tensor | None = None
 
     @torch.no_grad()
     def update_teacher_ema(self) -> None:
@@ -179,6 +202,7 @@ class Adam360JEPA(nn.Module):
         mask = torch.rand(b, n, device=pano.device) < mask_ratio
         s_masked = torch.where(mask.unsqueeze(-1), self.mask_token.expand(b, n, -1), s_lat)
         pred = self.pred_head(self.predictor(s_masked))
+        self.last_pred = pred
         with torch.no_grad():
             t_lat = self.teacher(pano)
             nh, nw = self.student.num_h, self.student.num_w
@@ -337,6 +361,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--scale", choices=["proto", "307m"], default="proto")
     parser.add_argument("--out-dir", default="/kaggle/working" if Path("/kaggle/working").exists() else "./adam_torch_out")
+    parser.add_argument("--resume", default=None, help="Path to checkpoint to resume from")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -347,12 +372,23 @@ def main() -> None:
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     ckpt_path = out / "adam_torch_checkpoint.pt"
+    resume_candidates: list[Path] = []
+    if args.resume:
+        resume_candidates.append(Path(args.resume))
+    resume_candidates.append(ckpt_path)
+    resume_candidates.append(Path("/kaggle/input/adam-model-training/adam_torch_checkpoint.pt"))
+
     start_step = 0
-    if ckpt_path.is_file():
-        ck = torch.load(ckpt_path, map_location=device, weights_only=False)
-        model.load_state_dict(ck["model"])
-        opt.load_state_dict(ck["optimizer"])
-        start_step = int(ck.get("step", 0))
+    resumed_from: str | None = None
+    for cand in resume_candidates:
+        if cand.is_file():
+            ck = torch.load(cand, map_location=device, weights_only=False)
+            model.load_state_dict(ck["model"])
+            opt.load_state_dict(ck["optimizer"])
+            start_step = int(ck.get("step", 0))
+            resumed_from = str(cand)
+            print(f"[ADAM] Resumed from {resumed_from} at step {start_step}", flush=True)
+            break
 
     wm = WorkingMemory(32768)
     wm.add("a", 100)
@@ -384,26 +420,56 @@ def main() -> None:
         ).to(device)
         shift = int(torch.randint(1, max(2, model.jepa360.student.num_w - 1), (1,)).item())
         jepa_loss, jepa_diag = model.jepa360.cross_frame_loss(panos, shift_cols=shift)
+        sigreg_loss = sigreg_isotropy_loss(model.jepa360.last_pred)
         with torch.no_grad():
             pooled = model.language.tok_emb(padded).mean(dim=1)[: args.batch_size]
         clean = F.normalize(torch.randn(args.batch_size, cfg.traj_len, cfg.dim, device=device), dim=-1)
         heart = torch.tensor([[0.1, 0.8, 0.9, 0.8, 0.0, 0.0]], device=device).expand(args.batch_size, 6)
         tldm_loss = model.tldm.diffusion_loss(clean, pooled, pooled, heart)
-        total = lang_loss + 0.5 * jepa_loss + 0.25 * tldm_loss
+        total = lang_loss + 0.5 * jepa_loss + 0.01 * sigreg_loss + 0.25 * tldm_loss
         total.backward()
         gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0).item())
         opt.step()
         model.jepa360.update_teacher_ema()
-        m = {"total": float(total.item()), "lang_loss": float(lang_loss.item()), "tldm_loss": float(tldm_loss.item()), "grad_norm": gn, **jepa_diag}
+        m = {
+            "total": float(total.item()),
+            "lang_loss": float(lang_loss.item()),
+            "sigreg_loss": float(sigreg_loss.item()),
+            "tldm_loss": float(tldm_loss.item()),
+            "grad_norm": gn,
+            **jepa_diag,
+        }
         if i == 0:
             metrics_first = m
         metrics_last = m
         if (i + 1) % max(1, args.steps // 10) == 0 or i == 0:
-            print(f"[adam step {start_step + i + 1}] total={m['total']:.4f} lang={m['lang_loss']:.4f} jepa_cos={m['jepa_cos']:.4f} tldm={m['tldm_loss']:.4f}", flush=True)
+            print(f"[adam step {start_step + i + 1}] total={m['total']:.4f} lang={m['lang_loss']:.4f} jepa_cos={m['jepa_cos']:.4f} sigreg={m['sigreg_loss']:.4f} tldm={m['tldm_loss']:.4f}", flush=True)
 
     torch.save({"step": start_step + args.steps, "cfg": asdict(cfg), "model": model.state_dict(), "optimizer": opt.state_dict()}, ckpt_path)
     checkpoint_sha256 = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
     sample_ar = model.language.generate("User: مرحبا", max_new_tokens=60, temperature=0.6)
+    validation_samples = [
+        "User: مرحبا",
+        "User: Hello ADAM, what is 12 * 8?",
+        sample_ar,
+    ]
+    safety_check_sample = {
+        "sample_ar": safety_check(sample_ar),
+        "validation_checks": [
+            {"text_preview": s[:80], **safety_check(s)}
+            for s in validation_samples
+        ],
+        "all_allowed": all(safety_check(s)["allowed"] for s in validation_samples),
+    }
+
+    cognitive_selftest: dict[str, Any]
+    try:
+        from adam_cognitive import AdamCognitiveSystem  # type: ignore[import-not-found]
+        cog = AdamCognitiveSystem()
+        cognitive_selftest = {"available": True, "result": cog.self_test()}
+    except Exception as exc:
+        cognitive_selftest = {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+
     report = {
         "model": "ADAM-PyTorch-CleanRoom",
         "scale": args.scale,
@@ -414,11 +480,15 @@ def main() -> None:
         "vision_samples_loaded": len(vision_pool),
         "device": str(device),
         "params": model.param_count(),
+        "resumed_from": resumed_from,
+        "start_step": start_step,
         "step": start_step + args.steps,
         "checkpoint_sha256": checkpoint_sha256,
         "metrics_first": metrics_first,
         "metrics_last": metrics_last,
         "sample_ar": sample_ar,
+        "safety_check_sample": safety_check_sample,
+        "cognitive_selftest": cognitive_selftest,
         "elapsed_sec": round(time.time() - t0, 3),
     }
     (out / "adam_torch_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
