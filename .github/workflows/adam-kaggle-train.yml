@@ -1,7 +1,13 @@
 name: ADAM Kaggle Train
 
 on:
+  schedule:
+    - cron: "0 */2 * * *"
   workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
   push-adam-kernel:
@@ -15,7 +21,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Build and push isolated ADAM Kaggle kernel
+      - name: Check Python syntax
+        run: python3 -m py_compile adam/adam_torch.py adam/adam_core.py adam/test_adam_torch.py
+
+      - name: Build and push isolated ADAM Kaggle kernel with GPU-first and CPU fallback
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
@@ -25,6 +34,7 @@ jobs:
             exit 0
           fi
           pip install --quiet "kaggle>=1.8.0" six
+          kaggle --version
           case "$KAGGLE_KEY" in
             KGAT_*)
               export KAGGLE_API_TOKEN="$KAGGLE_KEY"
@@ -35,6 +45,15 @@ jobs:
               chmod 600 ~/.kaggle/kaggle.json
               ;;
           esac
+
+          KERNEL_ID="${KAGGLE_USERNAME}/adam-model-training"
+          STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+          echo "Current Kaggle kernel status: $STATUS"
+          if echo "$STATUS" | grep -qiE "RUNNING|QUEUED"; then
+            echo "ADAM training is already running or queued ($STATUS). Skipping duplicate push."
+            exit 0
+          fi
+
           mkdir -p adam_kernel
           python - <<'PY'
           import json, os
@@ -50,11 +69,12 @@ jobs:
               "language": "python",
               "kernel_type": "notebook",
               "is_private": True,
-              "enable_gpu": False,
+              "enable_gpu": True,
+              "machine_shape": "NvidiaTeslaT4",
               "enable_internet": True,
               "dataset_sources": [],
               "competition_sources": [],
-              "kernel_sources": [],
+              "kernel_sources": [f"{username}/adam-model-training"],
               "model_sources": [],
           }
           (out / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -72,7 +92,8 @@ jobs:
                       f"    subprocess.run(['git', 'clone', '--depth', '1', '-b', 'main', '{repo_url}', str(repo_dir)], check=True)\n",
                       "else:\n",
                       "    subprocess.run(['git', '-C', str(repo_dir), 'pull', '--ff-only'], check=True)\n",
-                      "subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'datasets'], check=True)\n",
+                      "subprocess.run([sys.executable, '-m', 'pip', 'install', '--quiet', 'datasets', 'pytest'], check=True)\n",
+                      "subprocess.run([sys.executable, '-m', 'pytest', '-q', str(repo_dir / 'adam' / 'test_adam_torch.py')], check=True)\n",
                       "subprocess.run([sys.executable, str(repo_dir / 'adam' / 'adam_torch.py'), '--steps', '400', '--batch-size', '4'], check=True)\n",
                   ],
               }],
@@ -85,5 +106,33 @@ jobs:
           }
           (out / "adam_train.ipynb").write_text(json.dumps(notebook, indent=2), encoding="utf-8")
           PY
-          python3 -m py_compile adam/adam_torch.py
-          kaggle kernels push -p adam_kernel
+
+          gpu_ok=false
+          PUSH_RC=0
+          PUSH_OUT=$(kaggle kernels push -p adam_kernel 2>&1) || PUSH_RC=$?
+          echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
+          if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+            for i in $(seq 1 6); do
+              sleep 30
+              STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+              echo "Kaggle GPU status ($((i*30))s): $STATUS"
+              if echo "$STATUS" | grep -qiE "running|complete"; then
+                gpu_ok=true
+                break
+              elif echo "$STATUS" | grep -qiE "error|failed|cancel"; then
+                break
+              fi
+            done
+          fi
+
+          if [ "$gpu_ok" = "false" ]; then
+            echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
+            python3 -c "import json; f='adam_kernel/kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); json.dump(d, open(f,'w'), indent=2)"
+            CPU_PUSH_RC=0
+            CPU_PUSH_OUT=$(kaggle kernels push -p adam_kernel 2>&1) || CPU_PUSH_RC=$?
+            echo "CPU push (rc=$CPU_PUSH_RC): $CPU_PUSH_OUT"
+            if [ "$CPU_PUSH_RC" -ne 0 ] || echo "$CPU_PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+              echo "Error: Kaggle kernel push failed on both GPU and CPU." >&2
+              exit 1
+            fi
+          fi
