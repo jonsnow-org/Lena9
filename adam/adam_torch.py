@@ -265,15 +265,21 @@ def build_real_text_iterator() -> list[str]:
             ("FreedomIntelligence/alpaca-gpt4-arabic", "train", 256),
             ("yahma/alpaca-cleaned", "train", 256),
             ("iamtarun/python_code_instructions_18k_alpaca", "train", 128),
+            ("openai/gsm8k", "train", 128),
+            ("TFLai/Turkish-Alpaca", "train", 128),
         ]:
             try:
-                ds = load_dataset(ds_name, split=split, streaming=True)
+                ds = (
+                    load_dataset(ds_name, "main", split=split, streaming=True)
+                    if ds_name == "openai/gsm8k"
+                    else load_dataset(ds_name, split=split, streaming=True)
+                )
                 for idx, row in enumerate(ds):
                     if idx >= limit:
                         break
-                    instr = str(row.get("instruction", "")).strip()
+                    instr = str(row.get("instruction") or row.get("question") or "").strip()
                     inp = str(row.get("input", "")).strip()
-                    out = str(row.get("output", "")).strip()
+                    out = str(row.get("output") or row.get("answer") or "").strip()
                     if instr and out:
                         q = f"{instr}\n{inp}".strip() if inp else instr
                         samples.append(f"User: {q}\nAssistant: {out}")
@@ -289,6 +295,28 @@ def build_real_text_iterator() -> list[str]:
             "User: Write Python add(a, b).\nAssistant: def add(a, b):\n    return a + b",
         ]
     return samples
+
+
+def build_real_vision_pool(cfg: AdamTorchConfig, limit: int = 64) -> list[torch.Tensor]:
+    pool: list[torch.Tensor] = []
+    try:
+        import numpy as np
+        from datasets import load_dataset
+        ds = load_dataset("zh-plus/tiny-imagenet", split="train", streaming=True)
+        for idx, row in enumerate(ds):
+            if idx >= limit:
+                break
+            img = row.get("image")
+            if img is None:
+                continue
+            img = img.convert("RGB").resize((cfg.img_w, cfg.img_h))
+            arr = np.asarray(img, dtype=np.float32) / 255.0
+            pool.append(torch.from_numpy(arr).permute(2, 0, 1).contiguous())
+    except Exception as exc:
+        print(f"[ADAM vision] skipped zh-plus/tiny-imagenet: {exc}", flush=True)
+    if not pool:
+        pool = [torch.randn(3, cfg.img_h, cfg.img_w) for _ in range(max(1, limit))]
+    return pool
 
 
 def main() -> None:
@@ -321,7 +349,8 @@ def main() -> None:
     assert math.isclose(safe_math_eval("(12 * 8) + 4"), 100.0)
 
     texts = build_real_text_iterator()
-    print(f"[ADAM] Loaded {len(texts)} text samples | device={device} | params={model.param_count()}", flush=True)
+    vision_pool = build_real_vision_pool(cfg, limit=64)
+    print(f"[ADAM] Loaded {len(texts)} text samples | {len(vision_pool)} vision samples | device={device} | params={model.param_count()}", flush=True)
 
     t0 = time.time()
     metrics_first: dict[str, float] = {}
@@ -337,7 +366,10 @@ def main() -> None:
             padded[j, : len(s)] = torch.tensor(s, dtype=torch.long, device=device)
         logits = model.language(padded[:, :-1])
         lang_loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size), padded[:, 1:].reshape(-1), ignore_index=PAD_ID)
-        panos = torch.randn(args.batch_size, 3, cfg.img_h, cfg.img_w, device=device)
+        panos = torch.stack(
+            [vision_pool[(start_step + i * args.batch_size + k) % len(vision_pool)] for k in range(args.batch_size)],
+            dim=0,
+        ).to(device)
         shift = int(torch.randint(1, max(2, model.jepa360.student.num_w - 1), (1,)).item())
         jepa_loss, jepa_diag = model.jepa360.cross_frame_loss(panos, shift_cols=shift)
         with torch.no_grad():
@@ -365,6 +397,7 @@ def main() -> None:
         "third_party_weights": False,
         "inspired_by_360_jepa_arxiv": "2612.22573",
         "text_samples_loaded": len(texts),
+        "vision_samples_loaded": len(vision_pool),
         "device": str(device),
         "params": model.param_count(),
         "step": start_step + args.steps,
