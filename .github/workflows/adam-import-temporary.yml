@@ -1,0 +1,81 @@
+name: Adam Temporary Source Importer
+
+on:
+  push:
+    branches:
+      - adam-unified-pretraining-ready
+    paths:
+      - "adam/.adam_upload_payload.b64"
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout staging branch
+        uses: actions/checkout@v4
+        with:
+          ref: adam-unified-pretraining-ready
+          fetch-depth: 0
+
+      - name: Extract and validate exactly four Adam files
+        shell: bash
+        run: |
+          python - <<'PY'
+          import base64
+          import hashlib
+          import io
+          import tarfile
+          from pathlib import Path
+
+          payload_path = Path("adam/.adam_upload_payload.b64")
+          if not payload_path.is_file():
+              raise SystemExit("Adam transfer payload is missing")
+          payload = base64.b64decode(payload_path.read_text(encoding="ascii").strip(), validate=True)
+          required = {
+              "adam/adam.py",
+              "adam/training.py",
+              "adam/runtime.py",
+              "adam/test_adam.py",
+          }
+          with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
+              names = set(archive.getnames())
+              missing = required - names
+              if missing:
+                  raise SystemExit(f"Archive is missing required paths: {sorted(missing)}")
+              for name in sorted(required):
+                  member = archive.getmember(name)
+                  if not member.isfile():
+                      raise SystemExit(f"Refusing non-regular archive member: {name}")
+                  source = archive.extractfile(member)
+                  if source is None:
+                      raise SystemExit(f"Could not read archive member: {name}")
+                  data = source.read()
+                  target = Path(name)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(data)
+                  print(f"staged {name}: {len(data)} bytes sha256={hashlib.sha256(data).hexdigest()}")
+
+          adam = Path("adam/adam.py").read_text(encoding="utf-8")
+          training = Path("adam/training.py").read_text(encoding="utf-8")
+          tokenizer = Path("adam/tokenizer.py").read_text(encoding="utf-8")
+          assert "def _sha256_file(" in adam and ".read_bytes()" not in adam
+          assert "len(cuda_states) != expected_devices" in adam
+          assert 'row.get("text") or row.get("content")' in training
+          assert "from adam import _unpatchify" not in training
+          assert "--min-frequency" in tokenizer
+          print("Adam upload preflight passed; no training was invoked.")
+          PY
+
+      - name: Commit the four implementation files and remove transfer helpers
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add adam/adam.py adam/training.py adam/runtime.py adam/test_adam.py
+          git rm -f adam/.adam_upload_payload.b64 .github/workflows/adam-import-temporary.yml
+          git diff --cached --check
+          git commit -m "Upload unified Adam implementation with integrity fixes"
+          git push origin HEAD:adam-unified-pretraining-ready
