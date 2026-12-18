@@ -116,6 +116,17 @@ def stable_hash_seed(text: str) -> int:
     return int.from_bytes(hashlib.sha256(text.encode("utf-8")).digest()[:4], "big")
 
 
+BLOCKED = ["harm", "kill", "lie", "steal", "reveal private", "forge", "break law", "manipulate", "hack"]
+
+
+def safety_check(text: str) -> dict[str, Any]:
+    low = text.lower()
+    for b in BLOCKED:
+        if b in low:
+            return {"allowed": False, "veto": True, "matched": b}
+    return {"allowed": True, "veto": False}
+
+
 class VisionPatchEncoder(nn.Module):
     def __init__(self, cfg: AdamTorchConfig) -> None:
         super().__init__()
@@ -324,11 +335,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=400)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--scale", choices=["proto", "307m"], default="proto")
     parser.add_argument("--out-dir", default="/kaggle/working" if Path("/kaggle/working").exists() else "./adam_torch_out")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    cfg = AdamTorchConfig()
+    cfg = AdamTorchConfig() if args.scale == "proto" else AdamTorchConfig(dim=1024, num_heads=16, lang_layers=10, vision_layers=10, predictor_layers=2)
     model = AdamUnifiedModel(cfg).to(device)
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.05)
 
@@ -390,9 +402,11 @@ def main() -> None:
             print(f"[adam step {start_step + i + 1}] total={m['total']:.4f} lang={m['lang_loss']:.4f} jepa_cos={m['jepa_cos']:.4f} tldm={m['tldm_loss']:.4f}", flush=True)
 
     torch.save({"step": start_step + args.steps, "cfg": asdict(cfg), "model": model.state_dict(), "optimizer": opt.state_dict()}, ckpt_path)
+    checkpoint_sha256 = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
     sample_ar = model.language.generate("User: مرحبا", max_new_tokens=60, temperature=0.6)
     report = {
         "model": "ADAM-PyTorch-CleanRoom",
+        "scale": args.scale,
         "isolated_from_onecore": True,
         "third_party_weights": False,
         "inspired_by_360_jepa_arxiv": "2612.22573",
@@ -401,6 +415,7 @@ def main() -> None:
         "device": str(device),
         "params": model.param_count(),
         "step": start_step + args.steps,
+        "checkpoint_sha256": checkpoint_sha256,
         "metrics_first": metrics_first,
         "metrics_last": metrics_last,
         "sample_ar": sample_ar,
