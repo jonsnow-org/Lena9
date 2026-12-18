@@ -1,0 +1,211 @@
+name: Adam Kaggle Train
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Number of training steps"
+        required: false
+        default: "50"
+      batch_size:
+        description: "Batch size"
+        required: false
+        default: "1"
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check Adam Python syntax
+        run: python3 -m py_compile adam/*.py
+
+      - name: Push and run isolated Adam Kaggle notebook (GPU-first, CPU fallback)
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          ADAM_STEPS: ${{ inputs.steps || '50' }}
+          ADAM_BATCH_SIZE: ${{ inputs.batch_size || '1' }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "KAGGLE_USERNAME or KAGGLE_KEY secret is not set. Skipping Adam Kaggle training safely."
+            exit 0
+          fi
+
+          python3 -m pip install --quiet "kaggle>=1.8.0" "six"
+          kaggle --version
+
+          case "$KAGGLE_KEY" in
+            KGAT_*)
+              export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              ;;
+            *)
+              mkdir -p ~/.kaggle
+              printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+              chmod 600 ~/.kaggle/kaggle.json
+              ;;
+          esac
+
+          KERNEL_ID="${KAGGLE_USERNAME}/adam-model-training"
+          STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+          echo "Current Kaggle kernel status for ${KERNEL_ID}: $STATUS"
+          if echo "$STATUS" | grep -qiE "RUNNING|QUEUED"; then
+            echo "Adam training kernel is already running or queued ($STATUS). Skipping duplicate push."
+            exit 0
+          fi
+
+          mkdir -p adam_kernel
+          cd adam_kernel
+
+          python3 - <<'PY'
+          import json
+          import os
+
+          username = os.environ["KAGGLE_USERNAME"]
+          steps = os.environ.get("ADAM_STEPS", "50").strip() or "50"
+          batch_size = os.environ.get("ADAM_BATCH_SIZE", "1").strip() or "1"
+          repo_slug = os.environ.get("REPO_SLUG", "jonsnow-org/Lena9").strip() or "jonsnow-org/Lena9"
+          kernel_id = f"{username}/adam-model-training"
+          repo_url = f"https://github.com/{repo_slug}.git"
+
+          cell_source = [
+              "import os\n",
+              "import subprocess\n",
+              "import sys\n",
+              "\n",
+              f"STEPS = {steps!r}\n",
+              f"BATCH_SIZE = {batch_size!r}\n",
+              f"REPO_URL = {repo_url!r}\n",
+              "REPO_DIR = '/tmp/Lena9'\n",
+              "ADAM_DIR = os.path.join(REPO_DIR, 'adam')\n",
+              "CKPT_DIR = '/kaggle/working'\n",
+              "\n",
+              "def run(cmd, cwd=None, env=None):\n",
+              "    print('>>>', ' '.join(cmd), flush=True)\n",
+              "    merged_env = os.environ.copy()\n",
+              "    if env:\n",
+              "        merged_env.update(env)\n",
+              "    subprocess.run(cmd, cwd=cwd, env=merged_env, check=True)\n",
+              "\n",
+              "if os.path.isdir(os.path.join(REPO_DIR, '.git')):\n",
+              "    run(['git', '-C', REPO_DIR, 'fetch', 'origin', 'main'])\n",
+              "    run(['git', '-C', REPO_DIR, 'reset', '--hard', 'origin/main'])\n",
+              "else:\n",
+              "    run(['git', 'clone', '--depth', '1', '--branch', 'main', REPO_URL, REPO_DIR])\n",
+              "\n",
+              "run([sys.executable, '-m', 'pip', 'install', '-q', '-r', os.path.join(ADAM_DIR, 'requirements.txt'), 'datasets', 'pytest'])\n",
+              "run([sys.executable, '-m', 'pytest', '-q'], cwd=ADAM_DIR)\n",
+              "run([sys.executable, 'prepare_open_data.py'], cwd=ADAM_DIR)\n",
+              "run([sys.executable, 'tokenizer.py', '--min-frequency', '1'], cwd=ADAM_DIR)\n",
+              "run([sys.executable, 'preflight.py'], cwd=ADAM_DIR)\n",
+              "run(\n",
+              "    [\n",
+              "        sys.executable, 'train_adam.py',\n",
+              "        '--approve-training',\n",
+              "        '--steps', str(STEPS),\n",
+              "        '--batch-size', str(BATCH_SIZE),\n",
+              "        '--checkpoint-dir', CKPT_DIR,\n",
+              "    ],\n",
+              "    cwd=ADAM_DIR,\n",
+              "    env={'ADAM_TRAINING_AUTHORIZED': 'yes'},\n",
+              ")\n",
+          ]
+
+          notebook = {
+              "cells": [
+                  {
+                      "cell_type": "code",
+                      "execution_count": None,
+                      "metadata": {},
+                      "outputs": [],
+                      "source": cell_source,
+                  }
+              ],
+              "metadata": {
+                  "kernelspec": {
+                      "display_name": "Python 3",
+                      "language": "python",
+                      "name": "python3",
+                  },
+                  "language_info": {
+                      "name": "python",
+                      "version": "3.11",
+                  },
+              },
+              "nbformat": 4,
+              "nbformat_minor": 5,
+          }
+
+          metadata = {
+              "id": kernel_id,
+              "title": "ADAM-Model-Training",
+              "code_file": "adam-model-training.ipynb",
+              "language": "python",
+              "kernel_type": "notebook",
+              "is_private": True,
+              "enable_gpu": True,
+              "machine_shape": "NvidiaTeslaT4",
+              "enable_internet": True,
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": [kernel_id],
+          }
+
+          with open("adam-model-training.ipynb", "w", encoding="utf-8") as f:
+              json.dump(notebook, f, indent=2)
+
+          with open("kernel-metadata.json", "w", encoding="utf-8") as f:
+              json.dump(metadata, f, indent=2)
+          PY
+
+          gpu_ok=false
+          PUSH_RC=0
+          PUSH_OUT=$(kaggle kernels push -p . 2>&1) || PUSH_RC=$?
+          echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
+
+          if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+            for i in $(seq 1 6); do
+              sleep 30
+              STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+              echo "Kaggle GPU status ($((i*30))s): $STATUS"
+              if echo "$STATUS" | grep -qiE "running|complete"; then
+                gpu_ok=true
+                break
+              elif echo "$STATUS" | grep -qiE "error|failed|cancel"; then
+                break
+              fi
+            done
+          fi
+
+          if [ "$gpu_ok" = "false" ]; then
+            echo "GPU quota exhausted, unavailable, or stuck in QUEUED. Falling back to CPU..."
+            python3 - <<'PY'
+          import json
+          with open("kernel-metadata.json", "r", encoding="utf-8") as f:
+              d = json.load(f)
+          d["enable_gpu"] = False
+          d.pop("accelerator", None)
+          d.pop("machine_shape", None)
+          with open("kernel-metadata.json", "w", encoding="utf-8") as f:
+              json.dump(d, f, indent=2)
+          PY
+            CPU_PUSH_RC=0
+            CPU_PUSH_OUT=$(kaggle kernels push -p . 2>&1) || CPU_PUSH_RC=$?
+            echo "CPU push (rc=$CPU_PUSH_RC): $CPU_PUSH_OUT"
+            if [ "$CPU_PUSH_RC" -ne 0 ] || echo "$CPU_PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+              echo "Error: Kaggle kernel push failed on both GPU and CPU." >&2
+              exit 1
+            fi
+          fi
