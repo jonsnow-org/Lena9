@@ -1,0 +1,36 @@
+name: Adam verification
+
+on:
+  pull_request:
+    paths:
+      - "adam/**"
+      - ".github/workflows/adam-verify.yml"
+  push:
+    paths:
+      - "adam/**"
+      - ".github/workflows/adam-verify.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: adam/requirements.txt
+      - name: Install verification dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r adam/requirements.txt pytest
+      - name: Compile
+        working-directory: adam
+        run: python -m py_compile adam.py training.py tokenizer.py runtime.py preflight.py test_adam.py
+      - name: Unit tests (no training)
+        working-directory: adam
+        run: python -m pytest -q
