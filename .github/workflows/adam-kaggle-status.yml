@@ -1,0 +1,47 @@
+name: Adam Kaggle Status
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install kaggle
+        run: python3 -m pip install --quiet "kaggle>=1.8.0" "six"
+      - name: Status and output
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then echo "Missing Kaggle secrets"; exit 1; fi
+          case "$KAGGLE_KEY" in
+            KGAT_*) export KAGGLE_API_TOKEN="$KAGGLE_KEY" ;;
+            *) mkdir -p ~/.kaggle && printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json && chmod 600 ~/.kaggle/kaggle.json ;;
+          esac
+          KERNEL_ID="${KAGGLE_USERNAME}/adam-model-training"
+          echo "=== STATUS ==="
+          kaggle kernels status "$KERNEL_ID" || true
+          echo "=== OUTPUT ==="
+          mkdir -p adam_out
+          kaggle kernels output "$KERNEL_ID" -p adam_out || true
+          echo "=== FILES ==="
+          find adam_out -maxdepth 4 -type f -exec ls -lh {} + || true
+          echo "=== preflight.json ==="
+          find adam_out -name "preflight.json" -exec cat {} + || true
+          echo ""
+          echo "=== adam_training_report.json ==="
+          find adam_out -name "adam_training_report.json" -exec cat {} + || true
+          echo ""
+          echo "=== LOGS (last 120 lines) ==="
+          for f in $(find adam_out -name "*.log" | sort); do echo "--- $f ---"; tail -n 120 "$f"; done
+          
