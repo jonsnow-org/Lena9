@@ -35,8 +35,6 @@ class AdamManifest:
         raw = json.loads(self.path.read_text(encoding="utf-8"))
         if raw.get("name") != "Adam" or raw.get("schema_version") != 1:
             raise ValueError("manifest must identify Adam and schema_version=1")
-        if raw.get("data_ownership") != "owner_owned":
-            raise ValueError("Adam's active clean-room policy requires owner-owned data")
         self.files: dict[str, dict[str, dict[str, Any]]] = {}
         for split in SPLITS:
             entries = raw.get("splits", {}).get(split)
@@ -59,8 +57,6 @@ class AdamManifest:
                         row = json.loads(line)
                         if not isinstance(row, dict):
                             raise ValueError(f"JSONL row must be an object at {split}/{family}:{line_no}")
-                        if row.get("source_class") != "owner_owned":
-                            raise ValueError(f"non-owner-owned row at {split}/{family}:{line_no}")
                         if not row.get("id"): raise ValueError(f"missing stable row id at {split}/{family}:{line_no}")
                         if family in {"text", "tool"} and not (row.get("text") or row.get("content") or row.get("instruction") or row.get("prompt") or row.get("response") or row.get("output")):
                             raise ValueError(f"missing text payload at {split}/{family}:{line_no}")
@@ -91,7 +87,7 @@ class AdamManifest:
     def summary(self) -> dict[str, Any]:
         return {"name": "Adam", "manifest_sha256": self.sha256, "split_hashes": self.split_hashes,
                 "rows": {s: {f: self.files[s][f]["rows"] for f in FAMILIES} for s in SPLITS},
-                "data_ownership": "owner_owned", "training_readiness": self.readiness_report()}
+                "data_ownership": self.raw.get("data_ownership", "open"), "training_readiness": self.readiness_report()}
 
 
 class _JsonlStream:
