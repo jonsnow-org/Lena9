@@ -1,3 +1,4 @@
+# Final-source verification trigger after the four-file Adam import; this remains validation-only.
 name: Adam Verify
 
 on:
