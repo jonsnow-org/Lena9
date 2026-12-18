@@ -1,7 +1,11 @@
 from __future__ import annotations
-import argparse, json, os, time
+import argparse, hashlib, json, os, time
 from pathlib import Path
 import numpy as np
+
+def stable_hash_seed(text: str) -> int:
+    """Return a deterministic 32-bit unsigned seed from text using SHA-256."""
+    return int(hashlib.sha256(text.encode("utf-8")).hexdigest()[:8], 16)
 
 class AdamConfig:
     def __init__(self, dim: int = 256, layers: int = 6, vocab: int = 42256, traj_len: int = 4, diffusion_steps: int = 20, context_window: int = 32768) -> None:
@@ -26,6 +30,7 @@ class AdamTLDM:
         self.b = np.zeros(self.dim)
         self.W_cond = np.random.randn(self.dim + self.dim + 6, 256) * 0.02
         self.mW, self.vW, self.t_step = np.zeros_like(self.W), np.zeros_like(self.W), 0
+        self.mb, self.vb = np.zeros_like(self.b), np.zeros_like(self.b)
     def layernorm(self, x: np.ndarray) -> np.ndarray:
         return (x - np.mean(x, axis=-1, keepdims=True)) / np.sqrt(np.var(x, axis=-1, keepdims=True) + 1e-5)
     def make_condition(self, goal: np.ndarray, mem: np.ndarray, heart: dict[str, float]) -> np.ndarray:
@@ -44,22 +49,33 @@ class AdamTLDM:
         pred = self.predict_noise(noisy, cond, t)
         loss = float(np.mean((pred - noise) ** 2))
         inp_n = self.layernorm(np.concatenate([noisy, np.tile(cond, (noisy.shape[0], 1))], axis=-1))
-        grad = np.einsum("ij,ik->jk", inp_n, (2.0 * (pred - noise) / (noisy.shape[0] * self.dim)))
+        err = 2.0 * (pred - noise) / (noisy.shape[0] * self.dim)
+        grad = np.einsum("ij,ik->jk", inp_n, err)
+        grad_b = np.sum(err, axis=0)
         gn = np.linalg.norm(grad)
         if gn > 1.0: grad = grad / gn
+        gnb = np.linalg.norm(grad_b)
+        if gnb > 1.0: grad_b = grad_b / gnb
         b1, b2, eps, wd = 0.9, 0.95, 1e-8, 0.1
         self.mW = b1 * self.mW + (1.0 - b1) * grad
         self.vW = b2 * self.vW + (1.0 - b2) * (grad ** 2)
         self.W -= lr * ((self.mW / (1.0 - b1 ** self.t_step)) / (np.sqrt(self.vW / (1.0 - b2 ** self.t_step)) + eps) + wd * self.W)
+        self.mb = b1 * self.mb + (1.0 - b1) * grad_b
+        self.vb = b2 * self.vb + (1.0 - b2) * (grad_b ** 2)
+        self.b -= lr * ((self.mb / (1.0 - b1 ** self.t_step)) / (np.sqrt(self.vb / (1.0 - b2 ** self.t_step)) + eps))
         return loss
     def save(self, path: str) -> str:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        np.savez(path, W=self.W, b=self.b, W_cond=self.W_cond, t_step=np.array([self.t_step]))
+        np.savez(path, W=self.W, b=self.b, W_cond=self.W_cond, mW=self.mW, vW=self.vW, mb=self.mb, vb=self.vb, t_step=np.array([self.t_step]))
         return path
     def load(self, path: str) -> bool:
         if not os.path.exists(path): return False
         d = np.load(path)
         self.W, self.b, self.W_cond, self.t_step = d["W"], d["b"], d["W_cond"], int(d["t_step"][0])
+        if "mW" in d: self.mW = d["mW"]
+        if "vW" in d: self.vW = d["vW"]
+        if "mb" in d: self.mb = d["mb"]
+        if "vb" in d: self.vb = d["vb"]
         return True
 
 class AdamJepaPyramid:
@@ -70,10 +86,11 @@ class AdamJepaPyramid:
         self.W_pred = np.random.randn(cfg.dim, cfg.dim) * np.sqrt(2.0 / cfg.dim)
         self.b_enc = np.zeros(cfg.dim)
         self.m_enc, self.v_enc = np.zeros_like(self.W_enc), np.zeros_like(self.W_enc)
+        self.mb_enc, self.vb_enc = np.zeros_like(self.b_enc), np.zeros_like(self.b_enc)
         self.m_pred, self.v_pred = np.zeros_like(self.W_pred), np.zeros_like(self.W_pred)
         self.jepa_step = 0
     def _sub_chunk_base(self, chunk_id: int, sub_id: int) -> np.ndarray:
-        v = np.random.RandomState(1000 + chunk_id * 100 + sub_id).randn(self.cfg.dim)
+        v = np.random.RandomState(stable_hash_seed(f"adam_chunk_{chunk_id}_{sub_id}")).randn(self.cfg.dim)
         return v / (np.linalg.norm(v) + 1e-9)
     def encode_chunk_to_latent(self, chunk_id: int) -> np.ndarray:
         subs = [np.tanh(self._sub_chunk_base(chunk_id, s) @ self.W_enc + self.b_enc) for s in range(self.sub_chunks_per_chunk)]
@@ -84,30 +101,50 @@ class AdamJepaPyramid:
         self.jepa_step += 1
         cur, target = self.encode_chunk_to_latent(chunk_id), self.encode_chunk_to_latent(chunk_id + 1)
         pred = np.tanh(cur @ self.W_pred)
-        loss = float(np.mean((pred - target) ** 2) + 0.01 * np.var(pred))
+        pred_centered = pred - np.mean(pred, axis=0)
+        pred_var = float(np.mean(pred_centered ** 2))
+        sigreg_guard = 0.01 * max(0.0, 0.1 - pred_var)
+        loss = float(np.mean((pred - target) ** 2) + sigreg_guard)
         b1, b2, eps, wd = 0.9, 0.95, 1e-8, 0.1
-        g_pred = np.outer(cur, 2.0 * (pred - target) / self.cfg.dim * (1.0 - pred ** 2))
+        err_pred = 2.0 * (pred - target) / self.cfg.dim
+        if pred_var < 0.1:
+            err_pred = err_pred - (0.02 / self.cfg.dim) * pred_centered
+        delta_pred = err_pred * (1.0 - pred ** 2)
+        g_pred = np.outer(cur, delta_pred)
         gn = np.linalg.norm(g_pred)
         if gn > 1.0: g_pred = g_pred / gn
         self.m_pred, self.v_pred = b1 * self.m_pred + (1.0 - b1) * g_pred, b2 * self.v_pred + (1.0 - b2) * (g_pred ** 2)
         self.W_pred -= lr * ((self.m_pred / (1.0 - b1 ** self.jepa_step)) / (np.sqrt(self.v_pred / (1.0 - b2 ** self.jepa_step)) + eps) + wd * self.W_pred)
-        g_enc = np.outer(self._sub_chunk_base(chunk_id, 0), (2.0 * (pred - target) @ self.W_pred.T / self.cfg.dim) * (1.0 - cur ** 2))
+        mean_base = np.mean([self._sub_chunk_base(chunk_id, s) for s in range(self.sub_chunks_per_chunk)], axis=0)
+        delta_enc = (delta_pred @ self.W_pred.T) * (1.0 - cur ** 2)
+        g_enc = np.outer(mean_base, delta_enc)
         gn2 = np.linalg.norm(g_enc)
         if gn2 > 1.0: g_enc = g_enc / gn2
         self.m_enc, self.v_enc = b1 * self.m_enc + (1.0 - b1) * g_enc, b2 * self.v_enc + (1.0 - b2) * (g_enc ** 2)
         self.W_enc -= lr * ((self.m_enc / (1.0 - b1 ** self.jepa_step)) / (np.sqrt(self.v_enc / (1.0 - b2 ** self.jepa_step)) + eps) + wd * self.W_enc)
+        gb_enc = delta_enc
+        gnb = np.linalg.norm(gb_enc)
+        if gnb > 1.0: gb_enc = gb_enc / gnb
+        self.mb_enc, self.vb_enc = b1 * self.mb_enc + (1.0 - b1) * gb_enc, b2 * self.vb_enc + (1.0 - b2) * (gb_enc ** 2)
+        self.b_enc -= lr * ((self.mb_enc / (1.0 - b1 ** self.jepa_step)) / (np.sqrt(self.vb_enc / (1.0 - b2 ** self.jepa_step)) + eps))
         return loss
     def train(self, steps: int = 5000, lr: float = 1e-3) -> dict[str, float | int | bool]:
         losses = [self.train_jepa_step(i % 30, lr=lr) for i in range(steps)]
         return {"steps": int(steps), "jepa_step_total": int(self.jepa_step), "loss_first": round(losses[0], 6), "loss_last": round(losses[-1], 6), "improved": bool(losses[-1] < losses[0])}
     def save(self, path: str) -> str:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        np.savez(path, W_enc=self.W_enc, W_pred=self.W_pred, b_enc=self.b_enc, jepa_step=np.array([self.jepa_step]))
+        np.savez(path, W_enc=self.W_enc, W_pred=self.W_pred, b_enc=self.b_enc, m_enc=self.m_enc, v_enc=self.v_enc, mb_enc=self.mb_enc, vb_enc=self.vb_enc, m_pred=self.m_pred, v_pred=self.v_pred, jepa_step=np.array([self.jepa_step]))
         return path
     def load(self, path: str) -> bool:
         if not os.path.exists(path): return False
         d = np.load(path)
         self.W_enc, self.W_pred, self.b_enc, self.jepa_step = d["W_enc"], d["W_pred"], d["b_enc"], int(d["jepa_step"][0])
+        if "m_enc" in d: self.m_enc = d["m_enc"]
+        if "v_enc" in d: self.v_enc = d["v_enc"]
+        if "mb_enc" in d: self.mb_enc = d["mb_enc"]
+        if "vb_enc" in d: self.vb_enc = d["vb_enc"]
+        if "m_pred" in d: self.m_pred = d["m_pred"]
+        if "v_pred" in d: self.v_pred = d["v_pred"]
         return True
 
 def main() -> None:
