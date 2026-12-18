@@ -21,17 +21,17 @@ Adam is the single canonical model identity. Legacy labels and prototype size pr
 
 The registered implementation has **307,585,856 trainable parameters**. This is an exact module count, checked against the model's registered trainable tensors. It differs from the older draft's hand-written 307,537,920 estimate by 47,936 parameters (about 0.016%). The actual registered count is authoritative.
 
-## Implementation modules
+## Integration package status
 
-The unified implementation is organized as:
+The locally assembled source bundle contains the unified implementation:
 - `adam.py`: model, shared multimodal backbone, memory, cognition, tool routing and checkpoint primitives.
 - `training.py`: owner-data manifest validation, five-family loader, gated joint trainer, optimizer/checkpoint lineage and resume state.
 - `tokenizer.py`: owner-owned TRAIN-only byte-level BPE preparation.
-- `preflight.py`: read-only readiness audit. It does not update weights.
-- `runtime.py`: isolated local Docker execution and optional remote desktop/browser runtime.
-- `test_adam.py`: unit and security-contract tests that do not train the model.
+- `preflight.py`: read-only readiness audit.
+- `runtime.py`: optional isolated computer/browser runtime adapter.
+- `test_adam.py`: tests that do not train the model.
 
-The older NumPy prototype and separate PyTorch prototype are design history, not competing production entry points. Their useful cognitive features have been integrated into the unified architecture; fabricated demo results were replaced with real persistence or explicit “provider not configured” errors.
+The complete validated bundle is distributed separately from this Git branch. The GitHub branch currently contains the architecture and data-contract documentation; its older prototype entry files have not yet been replaced by the new source modules. Therefore this branch is not yet a completed source-code merge and must not be treated as the final repository implementation. The stale partial archive fragments and the workflow that referred to missing files were removed instead of being left as broken artifacts.
 
 ## Training is locked
 
@@ -39,7 +39,7 @@ The older NumPy prototype and separate PyTorch prototype are design history, not
 1. Explicit owner approval when constructing the trainer.
 2. `ADAM_TRAINING_AUTHORIZED=yes` in the environment.
 
-Authorization is re-checked at the lowest public optimizer-update boundary, so calling the update method directly cannot bypass a revoked authorization. The verification workflow only compiles code and runs unit tests; it has no training command, Kaggle push, schedule or model-launch action.
+Authorization is re-checked at the lowest public optimizer-update boundary, so calling the update method directly cannot bypass a revoked authorization. The local verification command only compiles code and runs unit tests; it has no training command, Kaggle push or model-launch action. The former scheduled Kaggle training workflow was removed from both the default branch and this staging branch.
 
 No real training corpus or trained checkpoint is included. The model is randomly initialized and is not quality-certified. Owner-owned and provenance-verified data, a tokenizer fitted only on TRAIN text/tool rows, preflight, resource measurement and independent held-out evaluation remain required before a later training decision.
 
