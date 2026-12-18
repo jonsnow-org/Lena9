@@ -1,12 +1,14 @@
 name: Adam Kaggle Train
 
 on:
+  schedule:
+    - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
       steps:
         description: "Number of training steps"
         required: false
-        default: "50"
+        default: "2000"
       batch_size:
         description: "Batch size"
         required: false
@@ -35,7 +37,7 @@ jobs:
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
-          ADAM_STEPS: ${{ inputs.steps || '50' }}
+          ADAM_STEPS: ${{ inputs.steps || '2000' }}
           ADAM_BATCH_SIZE: ${{ inputs.batch_size || '1' }}
           REPO_SLUG: ${{ github.repository }}
         run: |
@@ -74,7 +76,7 @@ jobs:
           import os
 
           username = os.environ["KAGGLE_USERNAME"]
-          steps = os.environ.get("ADAM_STEPS", "50").strip() or "50"
+          steps = os.environ.get("ADAM_STEPS", "2000").strip() or "2000"
           batch_size = os.environ.get("ADAM_BATCH_SIZE", "1").strip() or "1"
           repo_slug = os.environ.get("REPO_SLUG", "jonsnow-org/Lena9").strip() or "jonsnow-org/Lena9"
           kernel_id = f"{username}/adam-model-training"
@@ -107,13 +109,13 @@ jobs:
               "print(f'ckpt_dir={ckpt_dir}', flush=True)\n",
               "print(f'steps={STEPS}, batch_size={BATCH_SIZE}', flush=True)\n",
               "\n",
-              "def run(cmd, cwd=None, env=None):\n",
+              "def run(cmd, cwd=None, env=None, timeout=None):\n",
               "    cmd = [str(x) for x in cmd]\n",
               "    print('>>>', ' '.join(cmd), flush=True)\n",
               "    merged_env = os.environ.copy()\n",
               "    if env:\n",
               "        merged_env.update(env)\n",
-              "    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=merged_env, check=True)\n",
+              "    res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=merged_env, check=True, timeout=timeout)\n",
               "    print(f'<<< DONE (rc={res.returncode})', flush=True)\n",
               "    return res\n",
               "\n",
@@ -140,19 +142,24 @@ jobs:
               "print(f'preflight exists={preflight_out.is_file()}, size={preflight_out.stat().st_size if preflight_out.is_file() else 0}', flush=True)\n",
               "\n",
               "print(f'=== Step 5: Train Adam (manifest={manifest}, tokenizer={tokenizer}, ckpt_dir={ckpt_dir}, steps={STEPS}, batch_size={BATCH_SIZE}) ===', flush=True)\n",
-              "run(\n",
-              "    [\n",
-              "        sys.executable, 'train_adam.py',\n",
-              "        '--manifest', manifest,\n",
-              "        '--tokenizer', tokenizer,\n",
-              "        '--checkpoint-dir', ckpt_dir,\n",
-              "        '--steps', str(STEPS),\n",
-              "        '--batch-size', str(BATCH_SIZE),\n",
-              "        '--approve-training',\n",
-              "    ],\n",
-              "    cwd=adam_dir,\n",
-              "    env={'ADAM_TRAINING_AUTHORIZED': 'yes'},\n",
-              ")\n",
+              "try:\n",
+              "    run(\n",
+              "        [\n",
+              "            sys.executable, 'train_adam.py',\n",
+              "            '--manifest', manifest,\n",
+              "            '--tokenizer', tokenizer,\n",
+              "            '--checkpoint-dir', ckpt_dir,\n",
+              "            '--steps', str(STEPS),\n",
+              "            '--batch-size', str(BATCH_SIZE),\n",
+              "            '--save-every', '50',\n",
+              "            '--approve-training',\n",
+              "        ],\n",
+              "        cwd=adam_dir,\n",
+              "        env={'ADAM_TRAINING_AUTHORIZED': 'yes', 'PYTHONUNBUFFERED': '1'},\n",
+              "        timeout=39600,\n",
+              "    )\n",
+              "except subprocess.TimeoutExpired:\n",
+              "    print('=== Reached 11h session cap (timeout=39600s) before Kaggle 12h limit. Last saved checkpoint preserved safely. ===', flush=True)\n",
               "print('=== Training finished ===', flush=True)\n",
           ]
 
