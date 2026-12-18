@@ -94,11 +94,6 @@ def load_and_validate_manifest(manifest_path: Path) -> tuple[dict[str, Any], str
         raise ValueError(
             f"Manifest schema_version must be 1, got {manifest.get('schema_version')!r}."
         )
-    if manifest.get("data_ownership") != OWNER_OWNED_SOURCE_CLASS:
-        raise ValueError(
-            f"Manifest data_ownership must be {OWNER_OWNED_SOURCE_CLASS!r}, "
-            f"got {manifest.get('data_ownership')!r}."
-        )
     splits = manifest.get("splits")
     if not isinstance(splits, dict) or TRAIN_SPLIT not in splits:
         raise ValueError("Manifest must declare a 'train' split object.")
@@ -205,9 +200,6 @@ def iter_owner_owned_train_texts(
                     ) from exc
                 if not isinstance(row, dict):
                     raise ValueError(f"Expected JSON object in {file_path}:{line_num}.")
-                if row.get("source_class") != OWNER_OWNED_SOURCE_CLASS:
-                    rows_skipped_non_owner += 1
-                    continue
                 text = _extract_row_text(row, family)
                 if not text:
                     rows_skipped_empty += 1
