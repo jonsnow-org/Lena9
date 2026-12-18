@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Adam Owner-Owned Dataset Manifest",
+  "type": "object",
+  "required": ["name", "schema_version", "data_ownership", "splits"],
+  "properties": {
+    "name": {"const": "Adam"},
+    "schema_version": {"const": 1},
+    "data_ownership": {"const": "owner_owned"},
+    "splits": {
+      "type": "object",
+      "required": ["train", "validation", "test"],
+      "additionalProperties": false,
+      "properties": {
+        "train": {"$ref": "#/$defs/families"},
+        "validation": {"$ref": "#/$defs/families"},
+        "test": {"$ref": "#/$defs/families"}
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "fileEntry": {
+      "type": "object",
+      "required": ["path", "sha256", "rows"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "rows": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "families": {
+      "type": "object",
+      "required": ["text", "tool", "image", "audio", "video"],
+      "properties": {
+        "text": {"$ref": "#/$defs/fileEntry"},
+        "tool": {"$ref": "#/$defs/fileEntry"},
+        "image": {"$ref": "#/$defs/fileEntry"},
+        "audio": {"$ref": "#/$defs/fileEntry"},
+        "video": {"$ref": "#/$defs/fileEntry"}
+      },
+      "additionalProperties": false
+    }
+  }
+}
