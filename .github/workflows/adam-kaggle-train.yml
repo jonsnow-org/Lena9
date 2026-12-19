@@ -18,6 +18,10 @@ permissions:
   actions: read
   contents: read
 
+concurrency:
+  group: adam-kaggle-train
+  cancel-in-progress: false
+
 jobs:
   train:
     runs-on: ubuntu-latest
@@ -216,17 +220,23 @@ jobs:
           echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
 
           if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+            LAST_STATUS=""
             for i in $(seq 1 6); do
               sleep 30
-              STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
-              echo "Kaggle GPU status ($((i*30))s): $STATUS"
-              if echo "$STATUS" | grep -qiE "running|complete"; then
+              LAST_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+              echo "Kaggle GPU status ($((i*30))s): $LAST_STATUS"
+              if echo "$LAST_STATUS" | grep -qiE "running|complete"; then
                 gpu_ok=true
                 break
-              elif echo "$STATUS" | grep -qiE "error|failed|cancel"; then
+              elif echo "$LAST_STATUS" | grep -qiE "error|failed|cancel"; then
+                gpu_ok=false
                 break
               fi
             done
+            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
+              echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
+              exit 0
+            fi
           fi
 
           if [ "$gpu_ok" = "false" ]; then
