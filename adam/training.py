@@ -14,7 +14,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from adam import AdamModel, AdamTokenizer, SPECIAL_TOKENS, save_checkpoint, training_authorized, _unpatchify
+from adam import AdamModel, AdamTokenizer, SPECIAL_TOKENS, save_checkpoint, load_checkpoint, training_authorized, _unpatchify
 
 FAMILIES = ("text", "tool", "image", "audio", "video")
 SPLITS = ("train", "validation", "test")
