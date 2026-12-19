@@ -73,7 +73,7 @@ def _inspect_manifest(path: Path) -> dict[str, Any]:
         return result
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        manifest = AdamManifest.from_file(path) if hasattr(AdamManifest, "from_file") else AdamManifest(raw)
+        manifest = AdamManifest.from_file(path) if hasattr(AdamManifest, "from_file") else AdamManifest(path)
         result["valid"] = True
         result["schema_version"] = raw.get("schema_version")
         result["data_ownership"] = raw.get("data_ownership")
