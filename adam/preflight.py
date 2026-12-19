@@ -91,7 +91,7 @@ def _inspect_tokenizer(path: Path) -> dict[str, Any]:
         return result
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        tokenizer = AdamTokenizer.from_file(path) if hasattr(AdamTokenizer, "from_file") else AdamTokenizer(raw)
+        tokenizer = AdamTokenizer.from_file(path) if hasattr(AdamTokenizer, "from_file") else AdamTokenizer(path)
         result["valid"] = True
         vocab = raw.get("model", {}).get("vocab", {}) if isinstance(raw, dict) else {}
         result["vocab_size"] = len(vocab) if isinstance(vocab, dict) else None
