@@ -309,6 +309,11 @@ def build_tokenizer(
         "used_files": used_files,
         "total_rows_used": sum(item["rows_used"] for item in used_files),
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
+        "name": "Adam",
+        "source_class": OWNER_OWNED_SOURCE_CLASS,
+        "vocab_size": int(tokenizer.get_vocab_size()),
+        "validation_rows_used": 0,
+        "test_rows_used": 0,
     }
     atomic_write_text(
         prov_path,
