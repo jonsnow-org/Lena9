@@ -279,7 +279,7 @@ def curate_dataset(
     output_dir: Path,
     *,
     per_text_source: int = 5000,
-    per_tool_source: int = 9000,
+    per_tool_source: int = 12000,
     image_count: int = 250,
     audio_count: int = 200,
     video_count: int = 200,
@@ -371,7 +371,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--output-dir", type=Path, default=Path("data/open_adam"))
     parser.add_argument("--per-text-source", type=int, default=5000)
-    parser.add_argument("--per-tool-source", type=int, default=9000)
+    parser.add_argument("--per-tool-source", type=int, default=12000)
     parser.add_argument("--image-count", type=int, default=250)
     parser.add_argument("--audio-count", type=int, default=200)
     parser.add_argument("--video-count", type=int, default=200)
