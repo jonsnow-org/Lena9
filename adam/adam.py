@@ -994,6 +994,7 @@ class EpisodicMemory:
         now = time.time(); q = F.normalize(query.detach().float().cpu(), dim=0); scored = []
         for event in self.events:
             if event["importance"] < min_importance: continue
+            if event.get("embedding_semantically_compatible", True) is False: continue
             emb = torch.tensor(event["embedding"], dtype=torch.float32)
             sim = float(torch.dot(q, emb)); age_days = max(0.0, (now - event["time"]) / 86400)
             importance = float(min(1.0, max(0.0, event["importance"])))
