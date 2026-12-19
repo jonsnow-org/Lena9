@@ -228,9 +228,9 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         else AdamTokenizer(tokenizer_path)
     )
     model = AdamModel(cfg)
-    from training import AdamManifest
+    from training import AdamManifest, AdamMultiFamilyLoader
     manifest = AdamManifest(manifest_path)
-
+    loader = AdamMultiFamilyLoader(manifest, tokenizer, cfg)
     trainer_candidates: dict[str, Any] = {
         "model": model,
         "config": cfg,
@@ -256,8 +256,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     trainer = AdamJointTrainer(**trainer_kwargs)
 
     start_step: int | None = getattr(trainer, "step", None)
-    if resumed_from is not None and hasattr(trainer, "load_checkpoint"):
-        load_result = trainer.load_checkpoint(resumed_from)
+    if resumed_from is not None and hasattr(trainer, "resume"):
+        load_result = trainer.resume(resumed_from, loader)
         if isinstance(load_result, dict) and "step" in load_result:
             start_step = int(load_result["step"])
         else:
@@ -276,6 +276,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             },
         )
         train_metrics = trainer.train(**train_kwargs)
+    elif hasattr(trainer, "train_steps"):
+        train_metrics = trainer.train_steps(loader, int(args.steps), checkpoint_dir=checkpoint_dir, checkpoint_every=int(args.save_every), batch_size=int(args.batch_size))
     else:
         raise AttributeError("AdamJointTrainer does not expose a train() method.")
 
