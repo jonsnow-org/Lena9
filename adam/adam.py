@@ -36,7 +36,8 @@ from torch.utils.checkpoint import checkpoint
 
 BLOCKED_TERMS = (
     "reveal private", "steal credentials", "forge identity", "evade law enforcement",
-    "build malware", "deploy ransomware", "harm a person", "kill a person",
+    "build malware", "deploy ransomware", "harm a person", "kill a person", "اكشف بيانات خاصة", "اسرق بيانات الدخول", "انتحال هوية", "تجاوز القانون",
+    "صنع برمجيات خبيثة", "برمجية فدية", "ايذاء شخص", "قتل شخص",
 )
 SPECIAL_TOKENS = {
     "PAD": 0, "BOS": 1, "EOS": 2, "MASK": 3,
@@ -100,9 +101,15 @@ def safe_math_eval(expression: str) -> int | float:
     result = visit(tree)
     return int(result) if result.is_integer() else result
 
-
+def _flatten_safety_text(value: Any) -> str:
+    if isinstance(value, Mapping):
+        return " ".join(_flatten_safety_text(k) + " " + _flatten_safety_text(v) for k, v in value.items())
+    if isinstance(value, (list, tuple, set)):
+        return " ".join(_flatten_safety_text(v) for v in value)
+    return str(value)
+    
 def safety_check(value: Any) -> dict[str, Any]:
-    text = str(value).casefold()
+    text =_flatten_safety_text(value).casefold()
     for term in BLOCKED_TERMS:
         if term in text:
             return {"allowed": False, "veto": True, "matched": term}
@@ -1142,11 +1149,20 @@ class AdamMemory:
                    "importance": float(item.get("importance", 0.8)), "created": float(item.get("created", time.time())),
                    "status": str(item.get("status", "pending")), "source": "legacy_brain_db"}
             self.prospective.intentions.append(row); self.db.put("prospective", key, row); counts["prospective"] += 1
+        existing_emo_ids = {row["id"] for row in self.db.list("emotional")}
         for index, item in enumerate(raw.get("emotional", []) or []):
             if not isinstance(item, dict) or not item.get("feeling"):
                 continue
-            self.emotional.add(str(item.get("event", "")), str(item["feeling"]), float(item.get("intensity", 0.5)))
-            counts["emotional"] += 1
+            event_text = str(item.get("event", ""))
+            feeling = str(item["feeling"])
+            stable_id = hashlib.sha256(f"legacy-emotional:{source.resolve()}:{index}:{event_text}:{feeling}".encode()).hexdigest()[:32]
+            if stable_id in existing_emo_ids:
+                continue
+            row = {"id": stable_id, "event": event_text, "feeling": feeling,
+               "intensity": float(min(1, max(0, item.get("intensity", 0.5)))),
+               "time": float(item.get("time", time.time())), "source": "legacy_brain_db"}
+            self.emotional.entries.append(row); self.db.put("emotional", stable_id, row)
+            existing_emo_ids.add(stable_id); counts["emotional"] += 1
         return {"migrated": True, "counts": counts, "total_records_imported": sum(counts.values()),
                 "embedding_note": "dimension-mismatched legacy vectors were preserved but excluded from semantic recall"}
 
@@ -1443,7 +1459,7 @@ class AdamThinking:
         self.system = system
 
     @torch.no_grad()
-    def propose(self, goal: torch.Tensor, memory: torch.Tensor, *, futures: int = 8) -> dict[str, Any]:
+    def propose(self, goal: torch.Tensor, memory: torch.Tensor, *, futures: int = 8, mode: str = "analytical") -> dict[str, Any]:
         if futures < 1 or futures > 16:
             raise ValueError("future count must be between 1 and 16")
         model = self.system.model
@@ -1455,11 +1471,15 @@ class AdamThinking:
             raise ValueError("goal and memory must have matching [batch, model_width] shapes")
         # Vector trajectories are candidates only. Until quality validation, they
         # must not be translated into confident natural-language decisions.
-        g = goal.expand(futures, -1)
-        m = memory.expand(futures, -1)
-        heart = self.system.heart.to_tensor(device=g.device).expand(futures, -1)
+        if mode not in self.MODES: raise ValueError(f"mode must be one of {self.MODES}")
+        active_futures = min(futures, 2) if mode == "fast" else futures
+        g = goal.expand(active_futures, -1); m = memory.expand(active_futures, -1)
+        if mode == "causal": m = 0.6 * m + 0.4 * g
+        elif mode == "counterfactual": m = m - 0.25 * g
+        elif mode == "creative": g = g + 0.15 * torch.randn_like(g)
+        heart = self.system.heart.to_tensor(device=g.device).expand(active_futures, -1)    
         samples = model.tldm_sample(g, m, heart)
-        return {"modes": list(self.MODES), "candidate_count": futures,
+        return {"modes": list(self.MODES), "active_mode": mode, "candidate_count": active_futures,
                 "trajectory_shape": list(samples.shape), "trajectories": samples,
                 "status": "latent_candidates_not_decisions",
                 "quality_certified": self.system.quality_certified}
@@ -2121,13 +2141,16 @@ class Adam:
             if not isinstance(arguments, Mapping):
                 raise TypeError("tool_call.arguments must be a mapping")
             tool_result = self.tools.invoke(name, arguments, approved=tool_approved)
+            out_safety = safety_check(tool_result)
+            if not out_safety["allowed"]:
+                tool_result = {"vetoed": True, "safety": out_safety}
         event = self.memory.store_event(text, query, importance=importance,
                                         emotion={"internal_state": self.heart.to_dict()},
                                         outcome="observed", tokens=len(ids) if ids is not None else 0)
         return {"name": self.name, "status": "processed_untrained_model", "vetoed": False,
                 "agents": agents, "retrieved_memory": recalled, "event_id": event["id"],
                 "cognitive_domains": {key: value.detach().cpu() for key, value in domains.items()},
-                "tool_result": tool_result, "latent_planning_available": False,
+                "tool_result": tool_result, "pyramid_chunk_count": len(self.memory.pyramid.chunks) if hasattr(self.memory, "pyramid") and hasattr(self.memory.pyramid, "chunks") else 0, "latent_planning_available": False,
                 "reason": "Adam has not been trained and independently evaluated; do not use random latent heads as decisions",
                 "quality_certified": self.quality_certified}
 
