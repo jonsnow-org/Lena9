@@ -9,6 +9,10 @@ permissions:
   actions: read
   contents: read
 
+concurrency:
+  group: onecore-v3-kaggle-train
+  cancel-in-progress: false
+
 jobs:
   train:
     runs-on: ubuntu-latest
@@ -66,18 +70,24 @@ jobs:
                 PUSH_OUT=$(kaggle kernels push -p . 2>&1) || PUSH_RC=$?
                 echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
                 if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
-                  for i in $(seq 1 6); do
+                  LAST_STATUS=""
+              for i in $(seq 1 6); do
                     sleep 30
-                    STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
-                    echo "Kaggle GPU status ($((i*30))s): $STATUS"
-                    if echo "$STATUS" | grep -qiE "running|complete"; then
+                    LAST_STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
+                    echo "Kaggle GPU status ($((i*30))s): $LAST_STATUS"
+                    if echo "$LAST_STATUS" | grep -qiE "running|complete"; then
                       gpu_ok=true
                       break
-                      elif echo "$STATUS" | grep -qiE "error|failed|cancel"; then
-                        break
+                      elif echo "$LAST_STATUS" | grep -qiE "error|failed|cancel"; then
+                      gpu_ok=false
+                      break
                         fi
                         done
-                        fi
+                    if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
+                echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
+                exit 0
+              fi
+                  fi
                         if [ "$gpu_ok" = "false" ]; then
                           echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
             python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); json.dump(d, open(f,'w'), indent=2)"
