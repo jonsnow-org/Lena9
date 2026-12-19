@@ -463,6 +463,12 @@ class AdamJointTrainer:
             if self.global_step % checkpoint_every == 0 or index == steps - 1:
                 path = out / f"adam-step-{self.global_step:08d}.pt"
                 metrics["checkpoint"] = self.save(path, loader.state_dict())
+                old_ckpts = sorted(Path(checkpoint_dir).glob("adam-step-*.pt"))
+                for old_ckpt in old_ckpts[:-2]:
+                    try:
+                        old_ckpt.unlink()
+                    except OSError:
+                        pass
         return history
 
 
