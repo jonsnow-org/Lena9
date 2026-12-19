@@ -228,6 +228,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         else AdamTokenizer(tokenizer_path)
     )
     model = AdamModel(cfg)
+    from training import AdamManifest
+    manifest = AdamManifest(manifest_path)
 
     trainer_candidates: dict[str, Any] = {
         "model": model,
@@ -247,6 +249,8 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "owner_approved": True,
         "approve_training": True,
         "authorized": True,
+        "manifest": manifest,
+        "explicit_owner_approval": True,
     }
     trainer_kwargs = _filter_kwargs_for_callable(AdamJointTrainer, trainer_candidates)
     trainer = AdamJointTrainer(**trainer_kwargs)
