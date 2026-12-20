@@ -596,8 +596,11 @@ def _extract_waveform(val: Any, target_len: int) -> torch.Tensor | None:
     if isinstance(val, dict) and "array" in val:
         arr = np.asarray(val["array"], dtype=np.float32)
     elif hasattr(val, "get_all_samples"):
-        samples = val.get_all_samples()
-        arr = samples.data.detach().cpu().float().numpy()
+        try:
+            samples = val.get_all_samples()
+            arr = samples.data.detach().cpu().float().numpy()
+        except Exception:
+            return None
     if arr is None or arr.size == 0:
         return None
     if arr.ndim > 1:
