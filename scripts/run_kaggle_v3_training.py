@@ -791,7 +791,7 @@ def main() -> None:
         gc.collect()
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=2e-4, weight_decay=0.01)
-    weights = V3ObjectiveWeights(text=3.5, tool=3.5, tldm_diffusion=0.10, codec_reconstruction=0.015, codec_commitment=0.015)
+    weights = V3ObjectiveWeights(text=3.5, tool=3.5, tldm_diffusion=0.10, codec_reconstruction=0.001, codec_commitment=0.001)
     objective = OneCoreV3Objective(model, weights=weights).to(device)
     
     start_step = 0
