@@ -20,8 +20,8 @@ class V3ObjectiveWeights:
     text: float = 1.0
     tool: float = 1.0
     tldm_diffusion: float = 0.15
-    codec_reconstruction: float = 1.0
-    codec_commitment: float = 1.0
+    codec_reconstruction: float = 0.1
+    codec_commitment: float = 0.25
 
 
 def _append_condition(
