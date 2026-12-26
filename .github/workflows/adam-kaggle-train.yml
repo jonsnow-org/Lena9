@@ -51,11 +51,11 @@ jobs:
           fi
 
           python3 -m pip install --quiet "kaggle>=1.8.0" "six"
-          kaggle --version
 
           case "$KAGGLE_KEY" in
             KGAT_*)
               export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              unset KAGGLE_KEY
               ;;
             *)
               mkdir -p ~/.kaggle
@@ -63,6 +63,8 @@ jobs:
               chmod 600 ~/.kaggle/kaggle.json
               ;;
           esac
+
+          kaggle --version
 
           KERNEL_ID="${KAGGLE_USERNAME}/adam-model-training"
           STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
@@ -206,6 +208,9 @@ jobs:
               "competition_sources": [],
               "kernel_sources": [kernel_id],
           }
+          metadata.pop("accelerator", None)
+          metadata.pop("isGpuEnabled", None)
+          metadata.pop("is_gpu_enabled", None)
 
           with open("adam-model-training.ipynb", "w", encoding="utf-8") as f:
               json.dump(notebook, f, indent=2)
@@ -233,9 +238,10 @@ jobs:
                 break
               fi
             done
-            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
-              echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
-              exit 0
+            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "running|complete"; then
+              gpu_ok=true
+            elif [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued"; then
+              echo "GPU kernel remained QUEUED after 180s ($LAST_STATUS). Proceeding with automatic CPU fallback."
             fi
           fi
 
@@ -248,6 +254,8 @@ jobs:
           d["enable_gpu"] = False
           d.pop("accelerator", None)
           d.pop("machine_shape", None)
+          d.pop("isGpuEnabled", None)
+          d.pop("is_gpu_enabled", None)
           with open("kernel-metadata.json", "w", encoding="utf-8") as f:
               json.dump(d, f, indent=2)
           PY
