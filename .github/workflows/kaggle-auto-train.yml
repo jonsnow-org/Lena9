@@ -36,11 +36,12 @@ jobs:
           case "$KAGGLE_KEY" in
             KGAT_*)
               export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              unset KAGGLE_KEY
               ;;
             *)
-          mkdir -p ~/.kaggle
-          printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
-          chmod 600 ~/.kaggle/kaggle.json
+              mkdir -p ~/.kaggle
+              printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+              chmod 600 ~/.kaggle/kaggle.json
               ;;
           esac
           mkdir -p tokenizer_ds
@@ -48,49 +49,53 @@ jobs:
           HAS_TOK=0
           if [ -n "$(find tokenizer_ds -name '*.json' ! -name 'dataset-metadata.json' | head -n 1)" ]; then
             HAS_TOK=1
-              find tokenizer_ds -mindepth 2 -type f -exec cp -n {} tokenizer_ds/ \; 2>/dev/null || true
-              printf '{"title":"onecore-v3-tokenizer","id":"%s/onecore-v3-tokenizer","licenses":[{"name":"CC0-1.0"}]}\n' "$KAGGLE_USERNAME" > tokenizer_ds/dataset-metadata.json
-              kaggle datasets version -p tokenizer_ds -m "sync tokenizer" || kaggle datasets create -p tokenizer_ds || true
-              fi
-                    STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
-             echo "Current Kaggle kernel status: $STATUS"
+            find tokenizer_ds -mindepth 2 -type f -exec cp -n {} tokenizer_ds/ \; 2>/dev/null || true
+            printf '{"title":"onecore-v3-tokenizer","id":"%s/onecore-v3-tokenizer","licenses":[{"name":"CC0-1.0"}]}\n' "$KAGGLE_USERNAME" > tokenizer_ds/dataset-metadata.json
+            kaggle datasets version -p tokenizer_ds -m "sync tokenizer" || kaggle datasets create -p tokenizer_ds || true
+          fi
+          STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
+          echo "Current Kaggle kernel status: $STATUS"
           if echo "$STATUS" | grep -qiE "RUNNING|QUEUED"; then
             echo "Training is already running or queued ($STATUS). Skipping duplicate push."
             exit 0
           fi
-          
+
           mkdir -p kernel_work
           cd kernel_work
           kaggle kernels pull mahasyaan/onecore-v3-training -m
 
-          python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=True; d['machine_shape']='NvidiaTeslaT4'; json.dump(d, open(f,'w'), indent=2)"
+          python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d.pop('accelerator', None); d.pop('isGpuEnabled', None); d.pop('is_gpu_enabled', None); d['enable_gpu']=True; d['machine_shape']='NvidiaTeslaT4'; json.dump(d, open(f,'w'), indent=2)"
           HAS_TOK=$HAS_TOK python3 -c "import json, os; f='kernel-metadata.json'; d=json.load(open(f)); u=os.environ['KAGGLE_USERNAME']; ks=d.get('kernel_sources', []); k_ref=f'{u}/onecore-v3-training'; ks.append(k_ref) if k_ref not in ks else None; d['kernel_sources']=ks; ds=d.get('dataset_sources', []); d_ref=f'{u}/onecore-v3-tokenizer'; (ds.append(d_ref) if os.environ.get('HAS_TOK')=='1' and d_ref not in ds else None); c_ref=f'{u}/onecore-v3-checkpoint-v43'; (ds.append(c_ref) if c_ref not in ds else None); d['dataset_sources']=ds; json.dump(d, open(f,'w'), indent=2)"
-                 gpu_ok=false
-                PUSH_RC=0
-                PUSH_OUT=$(kaggle kernels push -p . 2>&1) || PUSH_RC=$?
-                echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
-                if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
-                  LAST_STATUS=""
-              for i in $(seq 1 6); do
-                    sleep 30
-                    LAST_STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
-                    echo "Kaggle GPU status ($((i*30))s): $LAST_STATUS"
-                    if echo "$LAST_STATUS" | grep -qiE "running|complete"; then
-                      gpu_ok=true
-                      break
-                      elif echo "$LAST_STATUS" | grep -qiE "error|failed|cancel"; then
-                      gpu_ok=false
-                      break
-                        fi
-                        done
-                    if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
-                echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
-                exit 0
+          echo "Final GPU kernel-metadata.json:"
+          cat kernel-metadata.json
+          gpu_ok=false
+          PUSH_RC=0
+          PUSH_OUT=$(kaggle kernels push -p . 2>&1) || PUSH_RC=$?
+          echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
+          if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then
+            LAST_STATUS=""
+            for i in $(seq 1 6); do
+              sleep 30
+              LAST_STATUS=$(kaggle kernels status mahasyaan/onecore-v3-training 2>&1 || true)
+              echo "Kaggle GPU status ($((i*30))s): $LAST_STATUS"
+              if echo "$LAST_STATUS" | grep -qiE "running|complete"; then
+                gpu_ok=true
+                break
+              elif echo "$LAST_STATUS" | grep -qiE "error|failed|cancel"; then
+                gpu_ok=false
+                break
               fi
-                  fi
-                        if [ "$gpu_ok" = "false" ]; then
-                          echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
-            python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); json.dump(d, open(f,'w'), indent=2)"
+            done
+            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
+              echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
+              exit 0
+            fi
+          fi
+          if [ "$gpu_ok" = "false" ]; then
+            echo "GPU is stuck in QUEUED or unavailable. Falling back to CPU..."
+            python3 -c "import json; f='kernel-metadata.json'; d=json.load(open(f)); d['enable_gpu']=False; d.pop('accelerator', None); d.pop('machine_shape', None); d.pop('isGpuEnabled', None); d.pop('is_gpu_enabled', None); json.dump(d, open(f,'w'), indent=2)"
+            echo "Final CPU fallback kernel-metadata.json:"
+            cat kernel-metadata.json
             CPU_PUSH_RC=0
             CPU_PUSH_OUT=$(kaggle kernels push -p . 2>&1) || CPU_PUSH_RC=$?
             echo "CPU push (rc=$CPU_PUSH_RC): $CPU_PUSH_OUT"
