@@ -32,7 +32,6 @@ jobs:
           fi
 
           pip install --quiet "kaggle>=1.8.0"
-          kaggle --version
           case "$KAGGLE_KEY" in
             KGAT_*)
               export KAGGLE_API_TOKEN="$KAGGLE_KEY"
@@ -44,6 +43,7 @@ jobs:
               chmod 600 ~/.kaggle/kaggle.json
               ;;
           esac
+          kaggle --version
           mkdir -p tokenizer_ds
           gh run download 45336933362 --repo "${{ github.repository }}" -D tokenizer_ds || true
           HAS_TOK=0
@@ -86,9 +86,10 @@ jobs:
                 break
               fi
             done
-            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued|running"; then
-              echo "GPU kernel is still QUEUED or RUNNING on Kaggle ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
-              exit 0
+            if [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "running|complete"; then
+              gpu_ok=true
+            elif [ "$gpu_ok" = "false" ] && echo "$LAST_STATUS" | grep -qiE "queued"; then
+              echo "GPU kernel remained QUEUED after 180s ($LAST_STATUS). Proceeding with automatic CPU fallback."
             fi
           fi
           if [ "$gpu_ok" = "false" ]; then
