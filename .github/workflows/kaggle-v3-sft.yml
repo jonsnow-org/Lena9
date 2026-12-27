@@ -140,6 +140,10 @@ jobs:
               fi
             done
           fi
+          if [ "$gpu_ok" = false ] && echo "$LAST_STATUS" | grep -iqE "queued|running"; then
+            echo "SFT GPU kernel is still QUEUED/RUNNING ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
+            exit 0
+          fi
           if [ "$gpu_ok" = false ]; then
             echo "GPU did not start running (status=$LAST_STATUS). Falling back to CPU automatically..."
             python3 - << 'EOF'
