@@ -12,6 +12,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "onecore-ai" / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
+POST60K_ROOT = REPO_ROOT / "onecore-ai" / "post60k"
+if str(POST60K_ROOT) not in sys.path:
+    sys.path.insert(0, str(POST60K_ROOT))
 
 try:
     from onecore.v3 import OneCoreV3Config, OneCoreV3Model
@@ -92,6 +95,34 @@ def main() -> None:
     quantized_model = quantize_v3_for_cpu(model)
     sample_ids = torch.randint(0, int(getattr(config, "vocab_size", 32000)), (1, 16), dtype=torch.long)
     quant_benchmark = benchmark_cpu_quantization(quantized_model, sample_ids)
+
+    weight_compression_int8_int4: dict[str, object] | None = None
+    try:
+        from quantize_v3_int8_int4 import compress_state_dict
+
+        fp32_sd = model.state_dict()
+        _, rep_int8 = compress_state_dict(fp32_sd, mode="int8")
+        _, rep_int4 = compress_state_dict(fp32_sd, mode="int4", group_size=128)
+        weight_compression_int8_int4 = {
+            "int8": {
+                "fp32_size_mb": rep_int8.fp32_size_mb,
+                "quantized_size_mb": rep_int8.quantized_size_mb,
+                "compression_ratio": rep_int8.compression_ratio,
+                "mean_abs_error": rep_int8.mean_abs_error,
+                "max_abs_error": rep_int8.max_abs_error,
+            },
+            "int4": {
+                "fp32_size_mb": rep_int4.fp32_size_mb,
+                "quantized_size_mb": rep_int4.quantized_size_mb,
+                "compression_ratio": rep_int4.compression_ratio,
+                "mean_abs_error": rep_int4.mean_abs_error,
+                "max_abs_error": rep_int4.max_abs_error,
+            },
+        }
+    except Exception as exc:
+        print(f"[warn] weight_compression_int8_int4 skipped: {exc}")
+        weight_compression_int8_int4 = {"error": str(exc)}
+
     global_step = int(payload.get("global_step") or payload.get("step") or 0)
     tokenizer_path = find_tokenizer_file()
     tokenizer_json = tokenizer_path.read_bytes()
@@ -153,6 +184,7 @@ def main() -> None:
         "sample_generations": sample_generations,
         "quantized_inference_ready": infer is not None,
         "quantization_benchmark": quant_benchmark,
+        "weight_compression_int8_int4": weight_compression_int8_int4,
         "promotion_thresholds": thresholds,
         "two_step_workflow_eval": workflow_eval,
         "multi_step_workflow_eval": multi_step_workflow_eval,
