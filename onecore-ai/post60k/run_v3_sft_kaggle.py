@@ -122,6 +122,19 @@ def collect_hf_pairs(max_per_source: int, seed: int) -> Tuple[List[Tuple[str, st
                 instr = str(row.get("instruction") or row.get("question") or "").strip()
                 inp = str(row.get("input") or "").strip()
                 out = str(row.get("output") or row.get("answer") or "").strip()
+                if (not instr or not out) and isinstance(row.get("conversations"), list):
+                    for turn in row["conversations"]:
+                        if not isinstance(turn, dict):
+                            continue
+                        who = str(turn.get("from") or turn.get("role") or "").lower().strip()
+                        val = str(turn.get("value") or turn.get("content") or "").strip()
+                        if not val:
+                            continue
+                        if not instr and who in ("human", "user"):
+                            instr = val
+                        elif instr and not out and who in ("gpt", "assistant"):
+                            out = val
+                            break
                 if not instr or not out:
                     continue
                 user = f"{instr}\n{inp}".strip() if inp else instr
@@ -181,13 +194,20 @@ def build_multimodal_track_pairs() -> List[Tuple[str, str]]:
 
 
 @torch.no_grad()
-def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48) -> str:
+def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48, repetition_penalty: float = 1.18) -> str:
     model.eval()
     ids = tok.encode(prompt).ids[:256]
     x = torch.tensor([ids], dtype=torch.long, device=device)
     for _ in range(max_new_tokens):
         logits = extract_logits(model(x[:, -256:]))
-        next_id = int(torch.argmax(logits[0, -1]).item())
+        next_logits = logits[0, -1].clone()
+        if repetition_penalty and repetition_penalty != 1.0:
+            for tid in set(x[0].tolist()):
+                if next_logits[tid] > 0:
+                    next_logits[tid] /= repetition_penalty
+                else:
+                    next_logits[tid] *= repetition_penalty
+        next_id = int(torch.argmax(next_logits).item())
         x = torch.cat([x, torch.tensor([[next_id]], dtype=torch.long, device=device)], dim=1)
     model.train()
     gen_ids = x[0, len(ids):].tolist()
@@ -204,7 +224,7 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--max-seq-len", type=int, default=384)
-    parser.add_argument("--max-per-source", type=int, default=400)
+    parser.add_argument("--max-per-source", type=int, default=1000)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--local-repeat", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
