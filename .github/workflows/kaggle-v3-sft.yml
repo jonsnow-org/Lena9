@@ -1,12 +1,14 @@
 name: Kaggle OneCore V3 SFT
 
 on:
+  schedule:
+    - cron: '0 */3 * * *'
   workflow_dispatch:
     inputs:
       epochs:
         description: 'Number of SFT epochs'
         required: false
-        default: '3'
+        default: '1'
       lr:
         description: 'Learning rate'
         required: false
@@ -49,25 +51,32 @@ jobs:
           esac
           kaggle --version
 
-      - name: Build and push CPU SFT kernel
+      - name: Push SFT kernel (GPU first, auto CPU fallback)
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EPOCHS: ${{ inputs.epochs || '3' }}
+          EPOCHS: ${{ inputs.epochs || '1' }}
           LR: ${{ inputs.lr || '2e-5' }}
         run: |
+          set -euo pipefail
+          KERNEL_ID="${KAGGLE_USERNAME}/onecore-v3-sft"
+          STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+          echo "Current status: $STATUS"
+          if echo "$STATUS" | grep -iqE "RUNNING|QUEUED"; then
+            echo "SFT kernel already active; skipping duplicate push."
+            exit 0
+          fi
           mkdir -p sft_work
           python3 - << 'EOF'
           import json, os
           from pathlib import Path
           user = os.environ["KAGGLE_USERNAME"]
-          epochs = os.environ.get("EPOCHS", "3")
+          epochs = os.environ.get("EPOCHS", "1")
           lr = os.environ.get("LR", "2e-5")
-          code = f'''import subprocess, sys, os
+          code = f'''import subprocess, sys
           from pathlib import Path
           if not Path("Lena9").exists():
               subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/jonsnow-org/Lena9.git"])
-          subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "tokenizers"])
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "tokenizers", "datasets"])
           subprocess.check_call([
               sys.executable,
               "Lena9/onecore-ai/post60k/run_v3_sft_kaggle.py",
@@ -100,7 +109,8 @@ jobs:
               "language": "python",
               "kernel_type": "notebook",
               "is_private": True,
-              "enable_gpu": False,
+              "enable_gpu": True,
+              "machine_shape": "NvidiaTeslaT4",
               "enable_internet": True,
               "dataset_sources": [f"{user}/onecore-v3-tokenizer"],
               "kernel_sources": [f"{user}/onecore-v3-training"],
@@ -109,4 +119,38 @@ jobs:
           }
           Path("sft_work/kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
           EOF
-          kaggle kernels push -p sft_work
+
+          PUSH_RC=0
+          PUSH_OUT=$(kaggle kernels push -p sft_work 2>&1) || PUSH_RC=$?
+          echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
+          gpu_ok=false
+          LAST_STATUS=""
+          if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -iqE "error|quota|failed|refused"; then
+            for i in $(seq 1 6); do
+              sleep 30
+              LAST_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+              echo "SFT GPU status ($((i*30))s): $LAST_STATUS"
+              if echo "$LAST_STATUS" | grep -iqE "running|complete"; then
+                gpu_ok=true
+                break
+              fi
+              if echo "$LAST_STATUS" | grep -iqE "error|failed|cancel"; then
+                gpu_ok=false
+                break
+              fi
+            done
+          fi
+          if [ "$gpu_ok" = false ]; then
+            echo "GPU did not start running (status=$LAST_STATUS). Falling back to CPU automatically..."
+            python3 - << 'EOF'
+          import json
+          from pathlib import Path
+          p = Path("sft_work/kernel-metadata.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d["enable_gpu"] = False
+          for k in ("accelerator", "machine_shape", "isGpuEnabled", "is_gpu_enabled"):
+              d.pop(k, None)
+          p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+          EOF
+            kaggle kernels push -p sft_work
+          fi
