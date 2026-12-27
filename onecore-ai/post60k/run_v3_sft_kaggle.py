@@ -15,6 +15,7 @@ import math
 import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -239,6 +240,7 @@ def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, ma
 
 
 def main() -> None:
+    t0 = time.time()
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=Path, default=HERE / "sft_dataset_ar_en_tools.jsonl")
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -248,9 +250,11 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--max-seq-len", type=int, default=384)
-    parser.add_argument("--max-per-source", type=int, default=1000)
+    parser.add_argument("--max-per-source", type=int, default=10000)
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--local-repeat", type=int, default=6)
+    parser.add_argument("--local-repeat", type=int, default=20)
+    parser.add_argument("--max-runtime-hours", type=float, default=10.5)
+    parser.add_argument("--save-every", type=int, default=250)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -317,6 +321,7 @@ def main() -> None:
     running_n = 0
     optimizer.zero_grad(set_to_none=True)
 
+    stop_for_time = False
     for epoch in range(args.epochs):
         for idx, (ids, labels) in enumerate(samples):
             micro_idx = epoch * len(samples) + idx
@@ -326,14 +331,25 @@ def main() -> None:
                 pg["lr"] = lr_now
             x = ids.unsqueeze(0).to(device)
             y = labels.unsqueeze(0).to(device)
-            logits = extract_logits(model(x))
-            shift_logits = logits[:, :-1, :].contiguous()
-            shift_labels = y[:, 1:].contiguous()
-            loss = F.cross_entropy(
-                shift_logits.view(-1, shift_logits.size(-1)),
-                shift_labels.view(-1),
-                ignore_index=-100,
-            )
+            if device == "cuda":
+                with torch.amp.autocast("cuda", dtype=torch.float16):
+                    logits = extract_logits(model(x))
+                    shift_logits = logits[:, :-1, :].contiguous()
+                    shift_labels = y[:, 1:].contiguous()
+                    loss = F.cross_entropy(
+                        shift_logits.view(-1, shift_logits.size(-1)),
+                        shift_labels.view(-1),
+                        ignore_index=-100,
+                    )
+            else:
+                logits = extract_logits(model(x))
+                shift_logits = logits[:, :-1, :].contiguous()
+                shift_labels = y[:, 1:].contiguous()
+                loss = F.cross_entropy(
+                    shift_logits.view(-1, shift_logits.size(-1)),
+                    shift_labels.view(-1),
+                    ignore_index=-100,
+                )
             if torch.isfinite(loss):
                 (loss / args.grad_accum).backward()
                 running += float(loss.item())
@@ -346,10 +362,28 @@ def main() -> None:
                     avg_loss = running / running_n
                     losses.append(avg_loss)
                     step += 1
+                    elapsed_min = (time.time() - t0) / 60.0
                     if step % 25 == 0:
-                        print(f"[sft step {step}] avg_loss={avg_loss:.4f} lr={lr_now:.2e}")
+                        print(f"[sft step {step}] avg_loss={avg_loss:.4f} lr={lr_now:.2e} elapsed_min={elapsed_min:.1f}")
+                    if args.save_every > 0 and step % args.save_every == 0:
+                        save_v3_checkpoint_atomic(
+                            args.output_ckpt,
+                            model,
+                            optimizer,
+                            step=step,
+                            best_loss=min(losses) if losses else float("nan"),
+                            data_mode="sft_multitrack_v2",
+                            config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
+                        )
+                        print(f"[sft ckpt saved] step={step} elapsed_min={elapsed_min:.1f}")
                     running = 0.0
                     running_n = 0
+                    if (time.time() - t0) / 3600.0 >= args.max_runtime_hours:
+                        print(f"[sft stop] reached max_runtime_hours={args.max_runtime_hours} at step={step} elapsed_min={elapsed_min:.1f}")
+                        stop_for_time = True
+                        break
+        if stop_for_time:
+            break
 
     best_loss = min(losses) if losses else float("nan")
     save_v3_checkpoint_atomic(
@@ -387,6 +421,7 @@ def main() -> None:
         "start_loss": round(losses[0], 6) if losses else None,
         "final_loss": round(losses[-1], 6) if losses else None,
         "best_loss": round(best_loss, 6) if losses else None,
+        "runtime_minutes": round((time.time() - t0) / 60.0, 2),
         "sample_generations": generations,
         "dataset_summary": summary,
         "weight_compression_int8_int4": {
