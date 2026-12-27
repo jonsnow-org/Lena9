@@ -41,6 +41,7 @@ from run_v3_sft_tool_alignment import (
 )
 
 CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
+SFT_CHECKPOINT_NAME = "onecore_v3_sft_checkpoint.pt"
 
 
 def ensure_datasets_pkg() -> None:
@@ -51,19 +52,20 @@ def ensure_datasets_pkg() -> None:
 
 
 def find_latest_checkpoint() -> Path:
-    candidates: List[Path] = []
-    for pattern in (
-        f"/kaggle/input/**/{CHECKPOINT_NAME}",
-        f"/kaggle/working/**/{CHECKPOINT_NAME}",
-        str(Path("/kaggle/working") / CHECKPOINT_NAME),
-    ):
-        for match in glob.glob(pattern, recursive=True):
-            p = Path(match)
-            if p.is_file():
-                candidates.append(p)
-    if not candidates:
-        raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME}")
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    for ckpt_name in (SFT_CHECKPOINT_NAME, CHECKPOINT_NAME):
+        candidates: List[Path] = []
+        for pattern in (
+            f"/kaggle/input/**/{ckpt_name}",
+            f"/kaggle/working/**/{ckpt_name}",
+            str(Path("/kaggle/working") / ckpt_name),
+        ):
+            for match in glob.glob(pattern, recursive=True):
+                p = Path(match)
+                if p.is_file():
+                    candidates.append(p)
+        if candidates:
+            return max(candidates, key=lambda p: p.stat().st_mtime)
+    raise FileNotFoundError(f"Could not locate {SFT_CHECKPOINT_NAME} or {CHECKPOINT_NAME}")
 
 
 def find_tokenizer_file() -> Path:
@@ -104,7 +106,7 @@ def extract_logits(output: Any) -> torch.Tensor:
     raise TypeError(f"Unsupported model output type: {type(output)}")
 
 
-def collect_hf_pairs(max_per_source: int, seed: int) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
+def collect_hf_pairs(max_per_source: int, seed: int, skip_offset: int = 0) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
     ensure_datasets_pkg()
     from datasets import load_dataset
 
@@ -115,8 +117,19 @@ def collect_hf_pairs(max_per_source: int, seed: int) -> Tuple[List[Tuple[str, st
     def add_alpaca_style(ds_name: str, tag: str, split: str = "train", limit: int = max_per_source) -> None:
         try:
             ds = load_dataset(ds_name, split=split, streaming=True)
+            shuffled = False
+            try:
+                ds = ds.shuffle(seed=seed, buffer_size=2000)
+                shuffled = True
+            except Exception:
+                pass
             n = 0
+            n_seen = 0
             for row in ds:
+                if not shuffled and n_seen < skip_offset:
+                    n_seen += 1
+                    continue
+                n_seen += 1
                 if n >= limit:
                     break
                 instr = str(row.get("instruction") or row.get("question") or "").strip()
@@ -153,8 +166,19 @@ def collect_hf_pairs(max_per_source: int, seed: int) -> Tuple[List[Tuple[str, st
     # GSM8K math/reasoning
     try:
         ds = load_dataset("openai/gsm8k", "main", split="train", streaming=True)
+        shuffled = False
+        try:
+            ds = ds.shuffle(seed=seed, buffer_size=2000)
+            shuffled = True
+        except Exception:
+            pass
         n = 0
+        n_seen = 0
         for row in ds:
+            if not shuffled and n_seen < skip_offset:
+                n_seen += 1
+                continue
+            n_seen += 1
             if n >= max_per_source:
                 break
             q = str(row.get("question") or "").strip()
@@ -242,6 +266,9 @@ def main() -> None:
     tok = Tokenizer.from_file(str(tok_path))
 
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    start_step = int(payload.get("global_step") or payload.get("step") or 0)
+    round_seed = args.seed + start_step
+    skip_offset = max(0, start_step - 60000)
     raw_cfg = payload.get("config") or {}
     config = (
         OneCoreV3Config.from_dict(raw_cfg)
@@ -255,7 +282,11 @@ def main() -> None:
     model.train()
 
     # Assemble diverse multi-track pairs: HF sources + upsampled local 10/10 tools + multimodal tracks
-    hf_pairs, source_counts = collect_hf_pairs(max_per_source=args.max_per_source, seed=args.seed)
+    hf_pairs, source_counts = collect_hf_pairs(
+        max_per_source=args.max_per_source,
+        seed=round_seed,
+        skip_offset=skip_offset,
+    )
     local_pairs: List[Tuple[str, str]] = []
     for line in args.dataset.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -266,7 +297,7 @@ def main() -> None:
     source_counts["local_tools_multimodal_upsampled"] = len(local_pairs) * args.local_repeat
 
     all_text_pairs = hf_pairs + (local_pairs * args.local_repeat)
-    random.Random(args.seed).shuffle(all_text_pairs)
+    random.Random(round_seed).shuffle(all_text_pairs)
 
     samples: List[Tuple[torch.Tensor, torch.Tensor]] = []
     for prompt_text, reply_text in all_text_pairs:
@@ -280,7 +311,6 @@ def main() -> None:
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
     total_micro = max(1, len(samples) * args.epochs)
-    start_step = int(payload.get("global_step") or payload.get("step") or 0)
     step = start_step
     losses: List[float] = []
     running = 0.0
@@ -347,6 +377,7 @@ def main() -> None:
         "status": "completed",
         "architecture_version": ARCHITECTURE_VERSION,
         "device": device,
+        "resumed_from": str(ckpt_path),
         "start_step": start_step,
         "end_step": step,
         "epochs": args.epochs,
