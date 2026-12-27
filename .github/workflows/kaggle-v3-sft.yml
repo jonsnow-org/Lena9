@@ -113,7 +113,7 @@ jobs:
               "machine_shape": "NvidiaTeslaT4",
               "enable_internet": True,
               "dataset_sources": [f"{user}/onecore-v3-tokenizer"],
-              "kernel_sources": [f"{user}/onecore-v3-training"],
+              "kernel_sources": [f"{user}/onecore-v3-training", f"{user}/onecore-v3-sft"],
               "competition_sources": [],
               "model_sources": [],
           }
