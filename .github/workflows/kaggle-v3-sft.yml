@@ -1,0 +1,112 @@
+name: Kaggle OneCore V3 SFT
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: 'Number of SFT epochs'
+        required: false
+        default: '3'
+      lr:
+        description: 'Learning rate'
+        required: false
+        default: '2e-5'
+
+jobs:
+  push-sft-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Kaggle CLI
+        run: pip install -q kaggle
+
+      - name: Configure Kaggle credentials
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "Missing KAGGLE_USERNAME or KAGGLE_KEY secret." >&2
+            exit 1
+          fi
+          case "$KAGGLE_KEY" in
+            KGAT_*)
+              export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              unset KAGGLE_KEY
+              echo "KAGGLE_API_TOKEN=$KAGGLE_API_TOKEN" >> "$GITHUB_ENV"
+              ;;
+            *)
+              mkdir -p ~/.kaggle
+              printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+              chmod 600 ~/.kaggle/kaggle.json
+              ;;
+          esac
+          kaggle --version
+
+      - name: Build and push CPU SFT kernel
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EPOCHS: ${{ inputs.epochs || '3' }}
+          LR: ${{ inputs.lr || '2e-5' }}
+        run: |
+          mkdir -p sft_work
+          python3 - << 'EOF'
+          import json, os
+          from pathlib import Path
+          user = os.environ["KAGGLE_USERNAME"]
+          epochs = os.environ.get("EPOCHS", "3")
+          lr = os.environ.get("LR", "2e-5")
+          code = f'''import subprocess, sys, os
+          from pathlib import Path
+          if not Path("Lena9").exists():
+              subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/jonsnow-org/Lena9.git"])
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "tokenizers"])
+          subprocess.check_call([
+              sys.executable,
+              "Lena9/onecore-ai/post60k/run_v3_sft_kaggle.py",
+              "--epochs", "{epochs}",
+              "--lr", "{lr}",
+              "--output-ckpt", "/kaggle/working/onecore_v3_sft_checkpoint.pt",
+              "--output-report", "/kaggle/working/onecore_v3_sft_report.json",
+          ])
+          '''
+          nb = {
+              "cells": [{
+                  "cell_type": "code",
+                  "execution_count": None,
+                  "metadata": {},
+                  "outputs": [],
+                  "source": [line + "\n" for line in code.splitlines()],
+              }],
+              "metadata": {
+                  "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                  "language_info": {"name": "python", "version": "3.11"},
+              },
+              "nbformat": 4,
+              "nbformat_minor": 4,
+          }
+          Path("sft_work/onecore-v3-sft.ipynb").write_text(json.dumps(nb, indent=2), encoding="utf-8")
+          meta = {
+              "id": f"{user}/onecore-v3-sft",
+              "title": "OneCore-V3-SFT",
+              "code_file": "onecore-v3-sft.ipynb",
+              "language": "python",
+              "kernel_type": "notebook",
+              "is_private": True,
+              "enable_gpu": False,
+              "enable_internet": True,
+              "dataset_sources": [f"{user}/onecore-v3-tokenizer"],
+              "kernel_sources": [f"{user}/onecore-v3-training"],
+              "competition_sources": [],
+              "model_sources": [],
+          }
+          Path("sft_work/kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+          EOF
+          kaggle kernels push -p sft_work
