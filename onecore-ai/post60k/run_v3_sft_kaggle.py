@@ -1,9 +1,10 @@
-"""Self-contained response-only SFT + tool-trace alignment runner for OneCore V3 (step 60,000+).
+"""Large-scale multi-track SFT + tool-trace alignment runner for OneCore V3 (step 60,000+).
 
-Loads the exact checkpoint/tokenizer layout used by scripts/run_kaggle_v3_eval_quant.py,
-trains strictly on assistant responses & JSON tool calls (prompt tokens masked with -100),
-and saves a new atomic checkpoint (onecore_v3_sft_checkpoint.pt) without overwriting the
-original 60,000-step pretraining checkpoint.
+Pulls diverse real datasets directly from Hugging Face Hub (Arabic, English, Code, Math/GSM8K,
+Function Calling) + blends our verified 10/10 ALLOWED_TOOLS JSONL + multimodal capability prompts
+(image, audio, video, grounding, app_scaffold). Trains strictly on assistant responses & JSON tool
+calls (prompt tokens masked with -100), uses gradient accumulation, and saves a fresh checkpoint
+(onecore_v3_sft_checkpoint.pt) plus sample generations without overwriting the 60,000 checkpoint.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import argparse
 import glob
 import json
 import math
+import random
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -38,6 +41,13 @@ from run_v3_sft_tool_alignment import (
 )
 
 CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
+
+
+def ensure_datasets_pkg() -> None:
+    try:
+        import datasets  # noqa: F401
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "datasets"])
 
 
 def find_latest_checkpoint() -> Path:
@@ -68,12 +78,13 @@ def find_tokenizer_file() -> Path:
 
 
 def render_turn_pairs(record: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """Convert multi-turn messages into (prompt_prefix, assistant_reply) training pairs."""
     pairs: List[Tuple[str, str]] = []
     history: List[str] = []
     for msg in record.get("messages", []):
         role = msg.get("role", "")
-        content = msg.get("content", "")
+        content = str(msg.get("content", "")).strip()
+        if not content:
+            continue
         if role == "assistant":
             prompt = "\n".join(history) + "\nAssistant:"
             pairs.append((prompt, " " + content))
@@ -93,6 +104,96 @@ def extract_logits(output: Any) -> torch.Tensor:
     raise TypeError(f"Unsupported model output type: {type(output)}")
 
 
+def collect_hf_pairs(max_per_source: int, seed: int) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
+    ensure_datasets_pkg()
+    from datasets import load_dataset
+
+    rng = random.Random(seed)
+    collected: List[Tuple[str, str]] = []
+    counts: Dict[str, int] = {}
+
+    def add_alpaca_style(ds_name: str, tag: str, split: str = "train", limit: int = max_per_source) -> None:
+        try:
+            ds = load_dataset(ds_name, split=split, streaming=True)
+            n = 0
+            for row in ds:
+                if n >= limit:
+                    break
+                instr = str(row.get("instruction") or row.get("question") or "").strip()
+                inp = str(row.get("input") or "").strip()
+                out = str(row.get("output") or row.get("answer") or "").strip()
+                if not instr or not out:
+                    continue
+                user = f"{instr}\n{inp}".strip() if inp else instr
+                collected.append((f"User: {user}\nAssistant:", f" {out}"))
+                n += 1
+            counts[tag] = n
+        except Exception as exc:
+            counts[f"{tag}_error"] = 0
+            print(f"[warn] Could not load {ds_name}: {exc}")
+
+    add_alpaca_style("FreedomIntelligence/alpaca-gpt4-arabic", "arabic_alpaca")
+    add_alpaca_style("yahma/alpaca-cleaned", "english_alpaca")
+    add_alpaca_style("iamtarun/python_code_instructions_18k_alpaca", "python_code")
+    add_alpaca_style("Saxo/alpaca_function_calling_dataset", "function_calling")
+
+    # GSM8K math/reasoning
+    try:
+        ds = load_dataset("openai/gsm8k", "main", split="train", streaming=True)
+        n = 0
+        for row in ds:
+            if n >= max_per_source:
+                break
+            q = str(row.get("question") or "").strip()
+            a = str(row.get("answer") or "").strip()
+            if q and a:
+                collected.append((f"User: {q}\nAssistant:", f" {a}"))
+                n += 1
+        counts["gsm8k_math"] = n
+    except Exception as exc:
+        counts["gsm8k_math_error"] = 0
+        print(f"[warn] Could not load openai/gsm8k: {exc}")
+
+    rng.shuffle(collected)
+    return collected, counts
+
+
+def build_multimodal_track_pairs() -> List[Tuple[str, str]]:
+    """Explicit bilingual instruction pairs covering image, audio, video, grounding, and app tracks."""
+    return [
+        (
+            "User: ما هي مسارات الوسائط المدعومة داخل نموذج OneCore V3؟\nAssistant:",
+            " يدعم OneCore V3 خمسة مسارات متكاملة: النصوص (text)، واستدعاء الأدوات (tool)، والصور (image)، والصوت (audio)، والفيديو (video)، إضافةً إلى محرك الاستناد (grounding_engine) ومنشئ التطبيقات (app_scaffold).",
+        ),
+        (
+            "User: Which modalities are trained inside OneCore V3?\nAssistant:",
+            " OneCore V3 is trained jointly across five families: text, tool calling, image, audio, and video, alongside its clean-room grounding_engine and audio_studio modules.",
+        ),
+        (
+            "User: أريد البحث عن معلومات موثّقة قبل الإجابة، أي أداة تستخدم؟\nAssistant:",
+            " ```json\n{\"tool\": \"web_search\", \"arguments\": {\"query\": \"verified technical source\"}}\n```",
+        ),
+        (
+            "User: Save a short note about our audio codec loss reduction to memory.\nAssistant:",
+            " ```json\n{\"tool\": \"knowledge_save\", \"arguments\": {\"key\": \"audio_aux_loss\", \"value\": \"Reduced from 8.93-31.53 to ~0.24-1.09 after scaling codec weights to 0.001\"}}\n```",
+        ),
+    ]
+
+
+@torch.no_grad()
+def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48) -> str:
+    model.eval()
+    ids = tok.encode(prompt).ids[:256]
+    x = torch.tensor([ids], dtype=torch.long, device=device)
+    for _ in range(max_new_tokens):
+        logits = extract_logits(model(x[:, -256:]))
+        next_id = int(torch.argmax(logits[0, -1]).item())
+        x = torch.cat([x, torch.tensor([[next_id]], dtype=torch.long, device=device)], dim=1)
+    model.train()
+    gen_ids = x[0, len(ids):].tolist()
+    return tok.decode(gen_ids)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", type=Path, default=HERE / "sft_dataset_ar_en_tools.jsonl")
@@ -100,9 +201,13 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=None)
     parser.add_argument("--output-ckpt", type=Path, default=Path("/kaggle/working/onecore_v3_sft_checkpoint.pt"))
     parser.add_argument("--output-report", type=Path, default=Path("/kaggle/working/onecore_v3_sft_report.json"))
-    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--lr", type=float, default=2e-5)
-    parser.add_argument("--max-seq-len", type=int, default=512)
+    parser.add_argument("--max-seq-len", type=int, default=384)
+    parser.add_argument("--max-per-source", type=int, default=400)
+    parser.add_argument("--grad-accum", type=int, default=8)
+    parser.add_argument("--local-repeat", type=int, default=6)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     summary = validate_sft_jsonl(args.dataset)
@@ -118,42 +223,59 @@ def main() -> None:
 
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     raw_cfg = payload.get("config") or {}
-    config = OneCoreV3Config.from_dict(raw_cfg) if isinstance(raw_cfg, dict) and hasattr(OneCoreV3Config, "from_dict") else (OneCoreV3Config(**raw_cfg) if isinstance(raw_cfg, dict) else raw_cfg)
+    config = (
+        OneCoreV3Config.from_dict(raw_cfg)
+        if isinstance(raw_cfg, dict) and hasattr(OneCoreV3Config, "from_dict")
+        else (OneCoreV3Config(**raw_cfg) if isinstance(raw_cfg, dict) else raw_cfg)
+    )
 
     model = OneCoreV3Model(config).to(device)
     state_dict = payload.get("model_state_dict") or payload.get("model") or payload
     model.load_state_dict(state_dict, strict=False)
     model.train()
 
-    samples: List[Tuple[torch.Tensor, torch.Tensor]] = []
+    # Assemble diverse multi-track pairs: HF sources + upsampled local 10/10 tools + multimodal tracks
+    hf_pairs, source_counts = collect_hf_pairs(max_per_source=args.max_per_source, seed=args.seed)
+    local_pairs: List[Tuple[str, str]] = []
     for line in args.dataset.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        rec = json.loads(line)
-        for prompt_text, reply_text in render_turn_pairs(rec):
-            p_ids = tok.encode(prompt_text).ids
-            r_ids = tok.encode(reply_text).ids
-            if not r_ids:
-                continue
-            ids, labels = build_masked_example(p_ids, r_ids, max_seq_len=args.max_seq_len)
-            if (labels != -100).sum().item() >= 2 and ids.numel() >= 3:
-                samples.append((ids, labels))
+        local_pairs.extend(render_turn_pairs(json.loads(line)))
+    local_pairs.extend(build_multimodal_track_pairs())
+    source_counts["local_tools_multimodal_unique"] = len(local_pairs)
+    source_counts["local_tools_multimodal_upsampled"] = len(local_pairs) * args.local_repeat
+
+    all_text_pairs = hf_pairs + (local_pairs * args.local_repeat)
+    random.Random(args.seed).shuffle(all_text_pairs)
+
+    samples: List[Tuple[torch.Tensor, torch.Tensor]] = []
+    for prompt_text, reply_text in all_text_pairs:
+        p_ids = tok.encode(prompt_text).ids
+        r_ids = tok.encode(reply_text).ids
+        if not r_ids:
+            continue
+        ids, labels = build_masked_example(p_ids, r_ids, max_seq_len=args.max_seq_len)
+        if (labels != -100).sum().item() >= 2 and ids.numel() >= 3:
+            samples.append((ids, labels))
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    total_steps = max(1, len(samples) * args.epochs)
+    total_micro = max(1, len(samples) * args.epochs)
     start_step = int(payload.get("global_step") or payload.get("step") or 0)
     step = start_step
     losses: List[float] = []
+    running = 0.0
+    running_n = 0
+    optimizer.zero_grad(set_to_none=True)
 
     for epoch in range(args.epochs):
         for idx, (ids, labels) in enumerate(samples):
-            progress = (epoch * len(samples) + idx) / total_steps
+            micro_idx = epoch * len(samples) + idx
+            progress = micro_idx / total_micro
             lr_now = args.lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress)))
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_now
             x = ids.unsqueeze(0).to(device)
             y = labels.unsqueeze(0).to(device)
-            optimizer.zero_grad(set_to_none=True)
             logits = extract_logits(model(x))
             shift_logits = logits[:, :-1, :].contiguous()
             shift_labels = y[:, 1:].contiguous()
@@ -163,11 +285,21 @@ def main() -> None:
                 ignore_index=-100,
             )
             if torch.isfinite(loss):
-                loss.backward()
+                (loss / args.grad_accum).backward()
+                running += float(loss.item())
+                running_n += 1
+            if (micro_idx + 1) % args.grad_accum == 0 or (micro_idx + 1) == total_micro:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 optimizer.step()
-                losses.append(float(loss.item()))
-                step += 1
+                optimizer.zero_grad(set_to_none=True)
+                if running_n:
+                    avg_loss = running / running_n
+                    losses.append(avg_loss)
+                    step += 1
+                    if step % 25 == 0:
+                        print(f"[sft step {step}] avg_loss={avg_loss:.4f} lr={lr_now:.2e}")
+                    running = 0.0
+                    running_n = 0
 
     best_loss = min(losses) if losses else float("nan")
     save_v3_checkpoint_atomic(
@@ -176,9 +308,18 @@ def main() -> None:
         optimizer,
         step=step,
         best_loss=best_loss,
-        data_mode="sft_tool_alignment",
+        data_mode="sft_multitrack_v2",
         config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
     )
+
+    test_prompts = {
+        "ar": "User: مرحبا، ما هو الذكاء الاصطناعي؟\nAssistant:",
+        "en": "User: Explain briefly what a transformer language model does.\nAssistant:",
+        "math_tool": "User: احسب ناتج (18 * 7) + 45 باستخدام أداة الحساب.\nAssistant:",
+        "code": "User: Write a Python function fibonacci(n) iteratively.\nAssistant:",
+        "modalities": "User: ما هي مسارات الوسائط المدعومة داخل نموذج OneCore V3؟\nAssistant:",
+    }
+    generations = {k: greedy_sample(model, tok, v, device=device) for k, v in test_prompts.items()}
 
     _, q8 = compress_state_dict(model.state_dict(), mode="int8")
     _, q4 = compress_state_dict(model.state_dict(), mode="int4", group_size=128)
@@ -189,10 +330,13 @@ def main() -> None:
         "start_step": start_step,
         "end_step": step,
         "epochs": args.epochs,
+        "grad_accum": args.grad_accum,
+        "source_counts": source_counts,
         "num_pairs": len(samples),
         "start_loss": round(losses[0], 6) if losses else None,
         "final_loss": round(losses[-1], 6) if losses else None,
         "best_loss": round(best_loss, 6) if losses else None,
+        "sample_generations": generations,
         "dataset_summary": summary,
         "weight_compression_int8_int4": {
             "int8": q8.__dict__,
