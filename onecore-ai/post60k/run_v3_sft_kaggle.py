@@ -197,7 +197,7 @@ def collect_hf_pairs(max_per_source: int, seed: int, skip_offset: int = 0) -> Tu
 
 
 def build_multimodal_track_pairs() -> List[Tuple[str, str]]:
-    """Explicit bilingual instruction pairs covering image, audio, video, grounding, and app tracks."""
+    """Explicit bilingual instruction pairs covering modalities, 4 new tools, multi-lang code, and deep reasoning."""
     return [
         (
             "User: ما هي مسارات الوسائط المدعومة داخل نموذج OneCore V3؟\nAssistant:",
@@ -214,6 +214,80 @@ def build_multimodal_track_pairs() -> List[Tuple[str, str]]:
         (
             "User: Save a short note about our audio codec loss reduction to memory.\nAssistant:",
             " ```json\n{\"tool\": \"knowledge_save\", \"arguments\": {\"key\": \"audio_aux_loss\", \"value\": \"Reduced from 8.93-31.53 to ~0.24-1.09 after scaling codec weights to 0.001\"}}\n```",
+        ),
+        # --- New Tool 1: export_file (txt/md/csv/json/html) ---
+        (
+            "User: صدّر تقرير الأداء التالي إلى ملف Markdown باسم report.md.\nAssistant:",
+            " ```json\n{\"tool\": \"export_file\", \"arguments\": {\"filename\": \"report.md\", \"format\": \"md\", \"content\": \"# تقرير الأداء\\nتم إنهاء المرحلة بنجاح.\"}}\n```",
+        ),
+        (
+            "User: Export these evaluation metrics to a CSV file called metrics.csv.\nAssistant:",
+            " ```json\n{\"tool\": \"export_file\", \"arguments\": {\"filename\": \"metrics.csv\", \"format\": \"csv\", \"content\": \"metric,value\\nloss,0.42\\naccuracy,0.91\"}}\n```",
+        ),
+        (
+            "User: احفظ الإعدادات بصيغة json في ملف config.json ونسخة html في summary.html.\nAssistant:",
+            " سأصدّر الملفين بالصيغ المطلوبة (كما ندعم txt/md/csv/json/html):\n```json\n{\"tool\": \"export_file\", \"arguments\": {\"filename\": \"config.json\", \"format\": \"json\", \"content\": \"{\\\"epochs\\\": 3, \\\"max_runtime_hours\\\": 11.2}\"}}\n```\n```json\n{\"tool\": \"export_file\", \"arguments\": {\"filename\": \"summary.html\", \"format\": \"html\", \"content\": \"<h1>ملخص التدريب</h1><p>تم الحفظ بنجاح.</p>\"}}\n```",
+        ),
+        (
+            "User: Save a plain text log as run.txt.\nAssistant:",
+            " ```json\n{\"tool\": \"export_file\", \"arguments\": {\"filename\": \"run.txt\", \"format\": \"txt\", \"content\": \"OneCore V3 SFT run completed.\"}}\n```",
+        ),
+        # --- New Tool 2: delegate_thread (parallel sub-agent planning with max_depth=2) ---
+        (
+            "User: خطط لتفويض مهمتين متوازيتين لوكلاء فرعيين: تحليل الكود واختبار الأداء بحد عمق أقصى 2.\nAssistant:",
+            " ```json\n{\"tool\": \"delegate_thread\", \"arguments\": {\"max_depth\": 2, \"tasks\": [{\"id\": \"analyze_code\", \"goal\": \"مراجعة بنية الكود والتحقق من الأخطاء\"}, {\"id\": \"benchmark\", \"goal\": \"قياس زمن الاستجابة واستهلاك الذاكرة\"}], \"parallel\": true}}\n```",
+        ),
+        (
+            "User: Plan parallel sub-agents to research sources and draft a summary with max_depth=2.\nAssistant:",
+            " ```json\n{\"tool\": \"delegate_thread\", \"arguments\": {\"max_depth\": 2, \"tasks\": [{\"id\": \"research\", \"goal\": \"Collect verified primary sources\"}, {\"id\": \"draft\", \"goal\": \"Synthesize findings into a concise brief\"}], \"parallel\": true}}\n```",
+        ),
+        # --- New Tool 3: arabic_check (grammar, deduplication, punctuation) ---
+        (
+            "User: صحّح النص العربي التالي وأزل التكرار واضبط الفواصل: \"الذكاء الاصطناعي هي تقنية تقنية مهمة لكن يجب استخدامها بحذر\".\nAssistant:",
+            " ```json\n{\"tool\": \"arabic_check\", \"arguments\": {\"text\": \"الذكاء الاصطناعي هي تقنية تقنية مهمة لكن يجب استخدامها بحذر\", \"fix_grammar\": true, \"deduplicate\": true, \"fix_punctuation\": true}}\n```\nالنص المصحّح: \"الذكاء الاصطناعي هو تقنية مهمة، لكن يجب استخدامها بحذر.\"",
+        ),
+        (
+            "User: Run arabic_check on \"الذكاء الاصطناعي هي أداة قوية قوية في التعليم و البحث\" to fix agreement, duplicate words, and commas.\nAssistant:",
+            " ```json\n{\"tool\": \"arabic_check\", \"arguments\": {\"text\": \"الذكاء الاصطناعي هي أداة قوية قوية في التعليم و البحث\", \"fix_grammar\": true, \"deduplicate\": true, \"fix_punctuation\": true}}\n```\nCorrected: \"الذكاء الاصطناعي هو أداة قوية في التعليم، والبحث.\"",
+        ),
+        # --- New Tool 4: ground_cite (add [1][2] citations to verified search sources) ---
+        (
+            "User: وثّق الفقرة التالية بإضافة استشهادات [1][2] لمصادر بحث موثّقة.\nAssistant:",
+            " ```json\n{\"tool\": \"ground_cite\", \"arguments\": {\"text\": \"تعتمد نماذج المحوّلات على آلية الانتباه الذاتي لمعالجة السياق. كما يحسّن التدريب متعدد المسارات دقة استدعاء الأدوات.\", \"sources\": [{\"id\": 1, \"title\": \"Attention Is All You Need\", \"url\": \"https://arxiv.org/abs/1706.03762\"}, {\"id\": 2, \"title\": \"OneCore V3 Technical Note\", \"url\": \"https://github.com/jonsnow-org/Lena9\"}]}}\n```\nالفقرة الموثّقة: تعتمد نماذج المحوّلات على آلية الانتباه الذاتي لمعالجة السياق [1]. كما يحسّن التدريب متعدد المسارات دقة استدعاء الأدوات [2].",
+        ),
+        (
+            "User: Ground this claim with [1][2] citations from verified search results.\nAssistant:",
+            " ```json\n{\"tool\": \"ground_cite\", \"arguments\": {\"text\": \"Gradient accumulation simulates larger batches under tight VRAM. Cosine annealing smoothly decays the learning rate.\", \"sources\": [{\"id\": 1, \"title\": \"PyTorch Training Guide\", \"url\": \"https://pytorch.org/docs/stable/notes/amp_examples.html\"}, {\"id\": 2, \"title\": \"SGDR: Cosine Annealing\", \"url\": \"https://arxiv.org/abs/1608.03983\"}]}}\n```\nGrounded text: Gradient accumulation simulates larger batches under tight VRAM [1]. Cosine annealing smoothly decays the learning rate [2].",
+        ),
+        # --- Multi-language code (JavaScript / SQL / Bash alongside Python) ---
+        (
+            "User: اكتب دالة JavaScript لإزالة العناصر المكررة من مصفوفة مع الحفاظ على الترتيب.\nAssistant:",
+            " ```javascript\nfunction uniqueArray(items) {\n  return [...new Set(items)];\n}\n```",
+        ),
+        (
+            "User: Write a SQL query to count active users per country ordered from highest to lowest.\nAssistant:",
+            " ```sql\nSELECT country, COUNT(*) AS active_users\nFROM users\nWHERE is_active = TRUE\nGROUP BY country\nORDER BY active_users DESC;\n```",
+        ),
+        (
+            "User: أعطني أمر Bash لعرض أكبر 5 ملفات في المجلد الحالي.\nAssistant:",
+            " ```bash\ndu -ah . | sort -rh | head -n 5\n```",
+        ),
+        (
+            "User: Write a Python function fibonacci(n) iteratively.\nAssistant:",
+            " ```python\ndef fibonacci(n: int) -> int:\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```",
+        ),
+        # --- Deep step-by-step reasoning copying exact numbers into math_eval ---
+        (
+            "User: احسب ناتج (18 * 7) + 45 باستخدام أداة الحساب مع شرح الخطوات.\nAssistant:",
+            " الخطوة 1: ننسخ الأرقام والعملية من السؤال بدقة: `(18 * 7) + 45`.\nالخطوة 2: نستدعي أداة `math_eval` بالتعبير الدقيق:\n```json\n{\"tool\": \"math_eval\", \"arguments\": {\"expression\": \"(18 * 7) + 45\"}}\n```\nالخطوة 3: نتحقق ذهنياً: `18 * 7 = 126`، ثم `126 + 45 = 171`. إذن الناتج النهائي هو 171.",
+        ),
+        (
+            "User: Compute (18 * 7) + 45 step by step using math_eval with the exact numbers from the question.\nAssistant:",
+            " Step 1: Copy the exact expression from the prompt: `(18 * 7) + 45`.\nStep 2: Call `math_eval` with that exact expression:\n```json\n{\"tool\": \"math_eval\", \"arguments\": {\"expression\": \"(18 * 7) + 45\"}}\n```\nStep 3: Verify: `18 * 7 = 126`, and `126 + 45 = 171`. Final answer: 171.",
+        ),
+        (
+            "User: اشترى متجر 12 صندوقاً في كل صندوق 15 قلماً، ثم باع 38 قلماً. كم قلماً بقي؟\nAssistant:",
+            " الخطوة 1: إجمالي الأقلام هو `12 * 15`، ونطرح منه المباع `38` فتكون العبارة `(12 * 15) - 38`.\nالخطوة 2: نستدعي `math_eval` بنفس الأرقام:\n```json\n{\"tool\": \"math_eval\", \"arguments\": {\"expression\": \"(12 * 15) - 38\"}}\n```\nالخطوة 3: `12 * 15 = 180` و`180 - 38 = 142`. الباقي هو 142 قلماً.",
         ),
     ]
 
@@ -247,13 +321,13 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=None)
     parser.add_argument("--output-ckpt", type=Path, default=Path("/kaggle/working/onecore_v3_sft_checkpoint.pt"))
     parser.add_argument("--output-report", type=Path, default=Path("/kaggle/working/onecore_v3_sft_report.json"))
-    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--max-seq-len", type=int, default=384)
-    parser.add_argument("--max-per-source", type=int, default=10000)
+    parser.add_argument("--max-per-source", type=int, default=12000)
     parser.add_argument("--grad-accum", type=int, default=8)
-    parser.add_argument("--local-repeat", type=int, default=20)
-    parser.add_argument("--max-runtime-hours", type=float, default=10.5)
+    parser.add_argument("--local-repeat", type=int, default=25)
+    parser.add_argument("--max-runtime-hours", type=float, default=11.2)
     parser.add_argument("--save-every", type=int, default=250)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -402,6 +476,8 @@ def main() -> None:
         "math_tool": "User: احسب ناتج (18 * 7) + 45 باستخدام أداة الحساب.\nAssistant:",
         "code": "User: Write a Python function fibonacci(n) iteratively.\nAssistant:",
         "modalities": "User: ما هي مسارات الوسائط المدعومة داخل نموذج OneCore V3؟\nAssistant:",
+        "file_export": "User: صدّر تقرير الأداء التالي إلى ملف Markdown باسم report.md.\nAssistant:",
+        "subagent": "User: خطط لتفويض مهمتين متوازيتين لوكلاء فرعيين بحد عمق أقصى 2.\nAssistant:",
     }
     generations = {k: greedy_sample(model, tok, v, device=device) for k, v in test_prompts.items()}
 
