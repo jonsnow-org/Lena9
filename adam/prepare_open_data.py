@@ -28,11 +28,14 @@ TEXT_DATASETS: tuple[tuple[str, str | None, str], ...] = (
     ("yahma/alpaca-cleaned", None, "train"),
     ("openai/gsm8k", "main", "train"),
     ("TFLai/Turkish-Alpaca", None, "train"),
+    ("arbml/CIDAR", None, "train"),  # Arabic human-reviewed + grammar/syntax
+    ("CohereLabs/aya_dataset", None, "train"),  # Multilingual: 65 languages / 204k human-annotated rows (inputs/targets)
+    ("wikimedia/wikipedia", "20231101.ar", "train"),  # Streaming Arabic fact pairs
 )
 
 TOOL_DATASETS: tuple[tuple[str, str | None, str], ...] = (
     ("iamtarun/python_code_instructions_18k_alpaca", None, "train"),
-    ("TFLai/Turkish-Alpaca", None, "train"),
+    ("Saxo/alpaca_function_calling_dataset", None, "train"),
 )
 
 IMAGE_DATASET: tuple[str, str | None, str] = ("zh-plus/tiny-imagenet", None, "train")
@@ -47,6 +50,16 @@ def _format_text_row(row: dict[str, Any], source: str) -> dict[str, str] | None:
     if "question" in row and "answer" in row:
         prompt = str(row.get("question") or "").strip()
         response = str(row.get("answer") or "").strip()
+    elif "inputs" in row and "targets" in row:
+        # CohereLabs/aya_dataset (65 languages, human-annotated)
+        prompt = str(row.get("inputs") or "").strip()
+        response = str(row.get("targets") or "").strip()
+    elif "title" in row and "text" in row:
+        # wikimedia/wikipedia (20231101.ar) streaming Arabic fact pairs
+        title = str(row.get("title") or "").strip()
+        body = str(row.get("text") or "").strip()
+        prompt = f"ما هي أبرز المعلومات حول {title}؟" if title else ""
+        response = body[:1500].strip()
     else:
         instruction = str(row.get("instruction") or "").strip()
         inp = str(row.get("input") or "").strip()
@@ -56,7 +69,8 @@ def _format_text_row(row: dict[str, Any], source: str) -> dict[str, str] | None:
     if not prompt and not response:
         return None
     text = f"### Instruction:\n{prompt}\n\n### Response:\n{response}".strip()
-    row_id = _stable_id(f"text_{source.replace('/', '_')}", text)
+    safe_source = source.replace("/", "_")
+    row_id = _stable_id(f"text_{safe_source}", text)
     return {
         "id": row_id,
         "source": source,
@@ -73,8 +87,9 @@ def _format_tool_row(row: dict[str, Any], source: str) -> dict[str, str] | None:
     response = str(row.get("output") or row.get("response") or "").strip()
     if not prompt or not response:
         return None
-    text = f"<tool_task source=\"{source}\">\n{prompt}\n</tool_task>\n{response}"
-    row_id = _stable_id(f"tool_{source.replace('/', '_')}", text)
+    text = f'<tool_task source="{source}">\n{prompt}\n</tool_task>\n{response}'
+    safe_source = source.replace("/", "_")
+    row_id = _stable_id(f"tool_{safe_source}", text)
     return {
         "id": row_id,
         "source": source,
@@ -190,6 +205,7 @@ def _collect_audio_rows(
     frames: int,
     seed: int,
 ) -> list[dict[str, Any]]:
+    # Temporary synthetic fallback until a real audio dataset source is connected.
     rows: list[dict[str, Any]] = []
     rng = np.random.default_rng(seed + 101)
     asset_dir = root / "assets" / "audio"
@@ -219,6 +235,7 @@ def _collect_video_rows(
     width: int,
     seed: int,
 ) -> list[dict[str, Any]]:
+    # Temporary synthetic fallback until a real video dataset source is connected.
     rows: list[dict[str, Any]] = []
     rng = np.random.default_rng(seed + 202)
     asset_dir = root / "assets" / "video"
@@ -278,11 +295,11 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> tuple[str, int]:
 def curate_dataset(
     output_dir: Path,
     *,
-    per_text_source: int = 5000,
+    per_text_source: int = 15000,
     per_tool_source: int = 12000,
-    image_count: int = 250,
-    audio_count: int = 200,
-    video_count: int = 200,
+    image_count: int = 2000,
+    audio_count: int = 1000,  # temporary synthetic fallback until real audio source is connected
+    video_count: int = 1000,  # temporary synthetic fallback until real video source is connected
     image_size: int = 64,
     audio_frames: int = 64,
     val_ratio: float = 0.1,
@@ -370,11 +387,13 @@ def parse_args() -> argparse.Namespace:
         description="Curate balanced open-source 5-family data matching AdamManifest."
     )
     parser.add_argument("--output-dir", type=Path, default=Path("data/open_adam"))
-    parser.add_argument("--per-text-source", type=int, default=5000)
+    parser.add_argument("--per-text-source", type=int, default=15000)
     parser.add_argument("--per-tool-source", type=int, default=12000)
-    parser.add_argument("--image-count", type=int, default=250)
-    parser.add_argument("--audio-count", type=int, default=200)
-    parser.add_argument("--video-count", type=int, default=200)
+    parser.add_argument("--image-count", type=int, default=2000)
+    # Temporary synthetic fallback until a real audio dataset source is connected
+    parser.add_argument("--audio-count", type=int, default=1000)
+    # Temporary synthetic fallback until a real video dataset source is connected
+    parser.add_argument("--video-count", type=int, default=1000)
     parser.add_argument("--image-size", type=int, default=64)
     parser.add_argument("--audio-frames", type=int, default=64)
     parser.add_argument("--val-ratio", type=float, default=0.1)
