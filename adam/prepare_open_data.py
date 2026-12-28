@@ -1,10 +1,11 @@
 """Balanced open-source five-family data curator matching AdamManifest.
 
 Downloads open-source datasets via Hugging Face ``datasets`` including real
-multilingual speech (``google/fleurs`` across ``ar_eg``, ``en_us``, ``tr_tr``)
-and real video (``syCen/Videos4CameraBench``), falls back to synthetic tensors
-for audio (``[frames, 80]``) and video (``[4, 3, H, W]``) only on connection or
-decode error, writes isolated ``train`` / ``validation`` / ``test`` JSONL splits
+multilingual speech (``google/fleurs`` across ``ar_eg``, ``en_us``, ``tr_tr``, ``fr_fr``, ``es_419``, ``de_de``
+with ``tunis-ai/arabic_speech_corpus`` fallback), real images (``zh-plus/tiny-imagenet``
+with ``uoft-cs/cifar100`` fallback), and real video (``syCen/Videos4CameraBench``).
+Raises ``RuntimeError`` when real data is unavailable (no synthetic fallbacks).
+Writes isolated ``train`` / ``validation`` / ``test`` JSONL splits
 plus SHA-256-verified ``.pt`` assets, and emits a ``manifest.json`` compatible
 with ``AdamManifest``.
 """
@@ -40,15 +41,21 @@ TEXT_DATASETS: tuple[tuple[str, str | None, str], ...] = (
 TOOL_DATASETS: tuple[tuple[str, str | None, str], ...] = (
     ("iamtarun/python_code_instructions_18k_alpaca", None, "train"),
     ("Saxo/alpaca_function_calling_dataset", None, "train"),
+    ("NousResearch/hermes-function-calling-v1", None, "train"),
 )
 
 IMAGE_DATASET: tuple[str, str | None, str] = ("zh-plus/tiny-imagenet", None, "train")
+IMAGE_FALLBACK_DATASET: tuple[str, str | None, str] = ("uoft-cs/cifar100", None, "train")
 
-AUDIO_DATASETS: tuple[tuple[str, str, str], ...] = (
+AUDIO_DATASETS: tuple[tuple[str, str | None, str], ...] = (
     ("google/fleurs", "ar_eg", "train"),
     ("google/fleurs", "en_us", "train"),
     ("google/fleurs", "tr_tr", "train"),
+    ("google/fleurs", "fr_fr", "train"),
+    ("google/fleurs", "es_419", "train"),
+    ("google/fleurs", "de_de", "train"),
 )
+AUDIO_FALLBACK_DATASET: tuple[str, str | None, str] = ("tunis-ai/arabic_speech_corpus", None, "train")
 
 VIDEO_DATASET: tuple[str, str | None, str] = ("syCen/Videos4CameraBench", None, "train")
 
@@ -170,44 +177,44 @@ def _collect_image_rows(
     image_size: int,
     seed: int,
 ) -> list[dict[str, Any]]:
+    del seed
     rows: list[dict[str, Any]] = []
-    rng = np.random.default_rng(seed)
     asset_dir = root / "assets" / "image"
-    name, config, split = IMAGE_DATASET
+    sources = (IMAGE_DATASET, IMAGE_FALLBACK_DATASET)
+    errors: list[str] = []
 
-    try:
-        for idx, item in enumerate(_load_hf_split(name, config, split, total_count)):
-            img = item.get("image")
-            if img is None:
-                continue
-            rgb = img.convert("RGB").resize((image_size, image_size))
-            arr = np.asarray(rgb, dtype=np.float32) / 255.0
-            tensor = torch.from_numpy(arr).permute(2, 0, 1).contiguous()
-            tensor = torch.clamp(tensor, 0.0, 1.0)
-            row_id = _stable_id("image_tiny_imagenet", f"{idx}_{item.get('label', -1)}")
-            rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
-            rows.append({
-                "id": row_id,
-                "source": name,
-                "label": int(item.get("label", -1)),
-                "asset": rel,
-                "asset_sha256": digest,
-            })
-    except Exception as exc:
-        print(f"[warn] falling back to synthetic RGB tensors for image ({name}): {exc}")
+    for name, config, split in sources:
+        remaining = total_count - len(rows)
+        if remaining <= 0:
+            break
+        prefix = "image_cifar100" if "cifar100" in name else "image_tiny_imagenet"
+        try:
+            for idx, item in enumerate(_load_hf_split(name, config, split, remaining)):
+                img = item.get("image") or item.get("img")
+                if img is None:
+                    continue
+                rgb = img.convert("RGB").resize((image_size, image_size))
+                arr = np.asarray(rgb, dtype=np.float32) / 255.0
+                tensor = torch.from_numpy(arr).permute(2, 0, 1).contiguous()
+                tensor = torch.clamp(tensor, 0.0, 1.0)
+                label = int(item.get("label", item.get("fine_label", -1)))
+                row_id = _stable_id(prefix, f"{len(rows)}_{idx}_{label}")
+                rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
+                rows.append({
+                    "id": row_id,
+                    "source": name,
+                    "label": label,
+                    "asset": rel,
+                    "asset_sha256": digest,
+                })
+        except Exception as exc:
+            err_msg = f"{name}: {exc}"
+            errors.append(err_msg)
+            print(f"[warn] image dataset failed ({err_msg})")
 
-    while len(rows) < total_count:
-        idx = len(rows)
-        arr = rng.uniform(0.0, 1.0, size=(3, image_size, image_size)).astype(np.float32)
-        tensor = torch.from_numpy(arr)
-        row_id = _stable_id("image_synth", f"{seed}_{idx}")
-        rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
-        rows.append({
-            "id": row_id,
-            "source": "synthetic_image_fallback",
-            "asset": rel,
-            "asset_sha256": digest,
-        })
+    if not rows:
+        joined = "; ".join(errors) if errors else "no image rows returned"
+        raise RuntimeError(f"Failed to collect real images from zh-plus/tiny-imagenet or uoft-cs/cifar100 ({joined})")
     return rows
 
 
@@ -306,10 +313,11 @@ def _collect_audio_rows(
     frames: int,
     seed: int,
 ) -> tuple[list[dict[str, Any]], int, int]:
+    del seed
     rows: list[dict[str, Any]] = []
     real_count = 0
     fallback_count = 0
-    rng = np.random.default_rng(seed + 101)
+    errors: list[str] = []
     asset_dir = root / "assets" / "audio"
     per_lang = max(1, (total_count + len(AUDIO_DATASETS) - 1) // len(AUDIO_DATASETS))
 
@@ -343,26 +351,45 @@ def _collect_audio_rows(
                 except Exception as row_exc:
                     print(f"[warn] audio decode failed for {name}:{config}[{idx}]: {row_exc}")
         except Exception as exc:
-            print(f"[warn] falling back from real audio dataset {name}:{config}: {exc}")
+            err_msg = f"{name}:{config}: {exc}"
+            errors.append(err_msg)
+            print(f"[warn] real audio dataset failed ({err_msg})")
 
-    while len(rows) < total_count:
-        idx = len(rows)
-        # Fallback log-mel spectrogram-shaped tensor [frames, 80] only on connection/decode error
-        t = np.linspace(0.0, 1.0, num=frames, dtype=np.float32)[:, None]
-        f = np.linspace(1.0, 8.0, num=80, dtype=np.float32)[None, :]
-        phase = float(rng.uniform(0.0, 2.0 * np.pi))
-        spec = 0.5 + 0.3 * np.sin(2.0 * np.pi * t * f + phase)
-        noise = rng.normal(0.0, 0.05, size=(frames, 80)).astype(np.float32)
-        tensor = torch.from_numpy(np.clip(spec + noise, 0.0, 1.0).astype(np.float32))
-        row_id = _stable_id("audio_mel_fallback", f"{seed}_{idx}_{frames}")
-        rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
-        rows.append({
-            "id": row_id,
-            "source": "synthetic_audio_mel_80",
-            "asset": rel,
-            "asset_sha256": digest,
-        })
-        fallback_count += 1
+    if len(rows) < total_count:
+        fb_name, fb_config, fb_split = AUDIO_FALLBACK_DATASET
+        remaining = total_count - len(rows)
+        try:
+            for idx, item in enumerate(_load_hf_split(fb_name, fb_config, fb_split, remaining)):
+                try:
+                    audio_obj = item.get("audio")
+                    if not isinstance(audio_obj, dict) or audio_obj.get("array") is None:
+                        raise ValueError("Missing audio array in row")
+                    wav_arr = audio_obj["array"]
+                    sample_rate = int(audio_obj.get("sampling_rate") or 16000)
+                    tensor = _waveform_to_log_mel_80(wav_arr, sample_rate, frames)
+                    row_uid = str(item.get("id") or f"ar_fb_{idx}_{sample_rate}")
+                    row_id = _stable_id("audio_arabic_speech_corpus", row_uid)
+                    rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
+                    rows.append({
+                        "id": row_id,
+                        "source": fb_name,
+                        "language": "ar",
+                        "sample_rate": sample_rate,
+                        "transcription": str(item.get("transcription") or item.get("text") or "").strip(),
+                        "asset": rel,
+                        "asset_sha256": digest,
+                    })
+                    real_count += 1
+                except Exception as row_exc:
+                    print(f"[warn] audio decode failed for {fb_name}[{idx}]: {row_exc}")
+        except Exception as exc:
+            err_msg = f"{fb_name}: {exc}"
+            errors.append(err_msg)
+            print(f"[warn] fallback audio dataset failed ({err_msg})")
+
+    if not rows:
+        joined = "; ".join(errors) if errors else "no audio rows returned"
+        raise RuntimeError(f"Failed to collect real audio from google/fleurs or tunis-ai/arabic_speech_corpus ({joined})")
     return rows, real_count, fallback_count
 
 
@@ -529,10 +556,11 @@ def _collect_video_rows(
     width: int,
     seed: int,
 ) -> tuple[list[dict[str, Any]], int, int]:
+    del seed
     rows: list[dict[str, Any]] = []
     real_count = 0
     fallback_count = 0
-    rng = np.random.default_rng(seed + 202)
+    errors: list[str] = []
     asset_dir = root / "assets" / "video"
     name, config, split = VIDEO_DATASET
 
@@ -556,24 +584,13 @@ def _collect_video_rows(
             except Exception as row_exc:
                 print(f"[warn] video decode failed for {name}[{idx}]: {row_exc}")
     except Exception as exc:
-        print(f"[warn] falling back from real video dataset {name}: {exc}")
+        err_msg = f"{name}: {exc}"
+        errors.append(err_msg)
+        print(f"[warn] real video dataset failed ({err_msg})")
 
-    while len(rows) < total_count:
-        idx = len(rows)
-        # Fallback video clip tensor [4, 3, H, W] normalized to [0, 1] only on download/decode error
-        base = rng.uniform(0.0, 0.8, size=(1, 3, height, width)).astype(np.float32)
-        motion = np.linspace(0.0, 0.2, num=4, dtype=np.float32)[:, None, None, None]
-        frames = np.clip(base + motion, 0.0, 1.0).astype(np.float32)
-        tensor = torch.from_numpy(frames)
-        row_id = _stable_id("video_clip_fallback", f"{seed}_{idx}_{height}x{width}")
-        rel, digest = _save_tensor_asset(asset_dir / f"{row_id}.pt", tensor, root)
-        rows.append({
-            "id": row_id,
-            "source": "synthetic_video_4frame",
-            "asset": rel,
-            "asset_sha256": digest,
-        })
-        fallback_count += 1
+    if not rows:
+        joined = "; ".join(errors) if errors else "no video rows decoded"
+        raise RuntimeError(f"Failed to collect real video from {name} ({joined})")
     return rows, real_count, fallback_count
 
 
@@ -616,11 +633,11 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> tuple[str, int]:
 def curate_dataset(
     output_dir: Path,
     *,
-    per_text_source: int = 15000,
-    per_tool_source: int = 12000,
-    image_count: int = 2000,
-    audio_count: int = 1000,
-    video_count: int = 1000,
+    per_text_source: int = 30000,
+    per_tool_source: int = 20000,
+    image_count: int = 5000,
+    audio_count: int = 3000,
+    video_count: int = 2000,
     image_size: int = 64,
     audio_frames: int = 64,
     val_ratio: float = 0.1,
@@ -729,11 +746,11 @@ def parse_args() -> argparse.Namespace:
         description="Curate balanced open-source 5-family data matching AdamManifest."
     )
     parser.add_argument("--output-dir", type=Path, default=Path("data/open_adam"))
-    parser.add_argument("--per-text-source", type=int, default=15000)
-    parser.add_argument("--per-tool-source", type=int, default=12000)
-    parser.add_argument("--image-count", type=int, default=2000)
-    parser.add_argument("--audio-count", type=int, default=1000)
-    parser.add_argument("--video-count", type=int, default=1000)
+    parser.add_argument("--per-text-source", type=int, default=30000)
+    parser.add_argument("--per-tool-source", type=int, default=20000)
+    parser.add_argument("--image-count", type=int, default=5000)
+    parser.add_argument("--audio-count", type=int, default=3000)
+    parser.add_argument("--video-count", type=int, default=2000)
     parser.add_argument("--image-size", type=int, default=64)
     parser.add_argument("--audio-frames", type=int, default=64)
     parser.add_argument("--val-ratio", type=float, default=0.1)
