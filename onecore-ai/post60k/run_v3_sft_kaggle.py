@@ -175,13 +175,13 @@ def collect_hf_pairs(
     from datasets import load_dataset
 
     default_limits: Dict[str, Optional[int]] = {
-        "arabic_alpaca": 20000,
+        "arabic_alpaca": 50000,
         "CIDAR": None,
-        "wikipedia_ar": 8000,
-        "english_alpaca": 8000,
-        "python_code": 3000,
-        "gsm8k": 2500,
-        "function_calling": 2000,
+        "wikipedia_ar": 40000,
+        "english_alpaca": 25000,
+        "python_code": 10000,
+        "gsm8k": 7473,
+        "function_calling": 6000,
     }
     if limits:
         default_limits.update(limits)
