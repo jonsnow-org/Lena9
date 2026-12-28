@@ -90,4 +90,5 @@ def ground_cite(claim: str, sources: List[Dict[str, str]]) -> Dict[str, Any]:
     refs = [{"id": i, "title": str(s.get("title", "")).strip() or s["url"], "url": s["url"]} for i, s in enumerate([x for x in sources if str(x.get("url", "")).startswith(("https://", "http://"))][:5], start=1)]
     if not claim.strip() or not refs:
         return {"ok": False, "error": "claim_and_valid_sources_required"}
-    return {"ok": True, "cited_text": f"{claim.strip()} {''.join(f'[{r[\"id\"]}]' for r in refs)}", "sources": refs}
+    markers = "".join(f"[{r['id']}]" for r in refs)
+    return {"ok": True, "cited_text": f"{claim.strip()} {markers}", "sources": refs}
