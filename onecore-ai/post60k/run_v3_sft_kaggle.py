@@ -1,10 +1,11 @@
 """Large-scale multi-track SFT + tool-trace alignment runner for OneCore V3 (step 60,000+).
 
-Pulls diverse real datasets directly from Hugging Face Hub (Arabic, English, Code, Math/GSM8K,
-Function Calling) + blends our verified 10/10 ALLOWED_TOOLS JSONL + multimodal capability prompts
-(image, audio, video, grounding, app_scaffold). Trains strictly on assistant responses & JSON tool
-calls (prompt tokens masked with -100), uses gradient accumulation, and saves a fresh checkpoint
-(onecore_v3_sft_checkpoint.pt) plus sample generations without overwriting the 60,000 checkpoint.
+Pulls diverse real datasets directly from Hugging Face Hub (Arabic Alpaca, CIDAR, Arabic Wikipedia,
+English Alpaca, Code, Math/GSM8K, Function Calling) + blends our verified 10/10 ALLOWED_TOOLS JSONL
++ multimodal capability prompts (image, audio, video, grounding, app_scaffold). Applies strict
+filtering against refusals, hashtags, and promotional noise, holds out a fixed validation set
+(val_size=200) to track true val_loss every 250 steps, saves onecore_v3_sft_best.pt only on
+val_loss improvement, and copies it to onecore_v3_sft_checkpoint.pt at the end of training.
 """
 from __future__ import annotations
 
@@ -13,11 +14,13 @@ import glob
 import json
 import math
 import random
+import re
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn.functional as F
@@ -43,6 +46,37 @@ from run_v3_sft_tool_alignment import (
 
 CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
 SFT_CHECKPOINT_NAME = "onecore_v3_sft_checkpoint.pt"
+SFT_BEST_CHECKPOINT_NAME = "onecore_v3_sft_best.pt"
+
+REFUSAL_PHRASES = (
+    "ككيان ذكاء اصطناعي",
+    "كنموذج لغوي",
+    "لا يمكنني مساعدتك",
+    "as an ai",
+)
+
+PROMO_PHRASES = (
+    "بالتأكيد! إليك مثال",
+    "مساء الخير، اليوم، ونشارك",
+)
+
+HASHTAG_RE = re.compile(r"#[\w\u0600-\u06FF]+")
+
+
+def is_filtered_sample(text: str, filter_hashtags: bool = True) -> bool:
+    """Return True if the text contains refusal phrases, promotional noise, or hashtags."""
+    if not text:
+        return True
+    low = text.lower()
+    for phrase in REFUSAL_PHRASES:
+        if phrase in low:
+            return True
+    for phrase in PROMO_PHRASES:
+        if phrase in text:
+            return True
+    if filter_hashtags and HASHTAG_RE.search(text):
+        return True
+    return False
 
 
 def ensure_datasets_pkg() -> None:
@@ -107,15 +141,63 @@ def extract_logits(output: Any) -> torch.Tensor:
     raise TypeError(f"Unsupported model output type: {type(output)}")
 
 
-def collect_hf_pairs(max_per_source: int, seed: int, skip_offset: int = 0) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
+def extract_row_pair(row: Dict[str, Any]) -> Tuple[str, str]:
+    """Extract (user_text, assistant_text) from alpaca-style or conversations rows."""
+    instr = str(row.get("instruction") or row.get("question") or "").strip()
+    inp = str(row.get("input") or "").strip()
+    out = str(row.get("output") or row.get("answer") or "").strip()
+    if (not instr or not out) and isinstance(row.get("conversations"), list):
+        for turn in row["conversations"]:
+            if not isinstance(turn, dict):
+                continue
+            who = str(turn.get("from") or turn.get("role") or "").lower().strip()
+            val = str(turn.get("value") or turn.get("content") or "").strip()
+            if not val:
+                continue
+            if not instr and who in ("human", "user"):
+                instr = val
+            elif instr and not out and who in ("gpt", "assistant"):
+                out = val
+                break
+    if not instr or not out:
+        return "", ""
+    user = f"{instr}\n{inp}".strip() if inp else instr
+    return user, out
+
+
+def collect_hf_pairs(
+    max_per_source: int,
+    seed: int,
+    skip_offset: int = 0,
+    limits: Optional[Dict[str, Optional[int]]] = None,
+) -> Tuple[List[Tuple[str, str]], Dict[str, int]]:
     ensure_datasets_pkg()
     from datasets import load_dataset
+
+    default_limits: Dict[str, Optional[int]] = {
+        "arabic_alpaca": 20000,
+        "CIDAR": None,
+        "wikipedia_ar": 8000,
+        "english_alpaca": 8000,
+        "python_code": 3000,
+        "gsm8k": 2500,
+        "function_calling": 2000,
+    }
+    if limits:
+        default_limits.update(limits)
 
     rng = random.Random(seed)
     collected: List[Tuple[str, str]] = []
     counts: Dict[str, int] = {}
+    filtered_out: Dict[str, int] = {}
 
-    def add_alpaca_style(ds_name: str, tag: str, split: str = "train", limit: int = max_per_source) -> None:
+    def add_alpaca_style(
+        ds_name: str,
+        tag: str,
+        split: str = "train",
+        limit: Optional[int] = None,
+        filter_hashtags: bool = True,
+    ) -> None:
         try:
             ds = load_dataset(ds_name, split=split, streaming=True)
             shuffled = False
@@ -126,45 +208,112 @@ def collect_hf_pairs(max_per_source: int, seed: int, skip_offset: int = 0) -> Tu
                 pass
             n = 0
             n_seen = 0
+            n_filtered = 0
             for row in ds:
                 if not shuffled and n_seen < skip_offset:
                     n_seen += 1
                     continue
                 n_seen += 1
-                if n >= limit:
+                if limit is not None and n >= limit:
                     break
-                instr = str(row.get("instruction") or row.get("question") or "").strip()
-                inp = str(row.get("input") or "").strip()
-                out = str(row.get("output") or row.get("answer") or "").strip()
-                if (not instr or not out) and isinstance(row.get("conversations"), list):
-                    for turn in row["conversations"]:
-                        if not isinstance(turn, dict):
-                            continue
-                        who = str(turn.get("from") or turn.get("role") or "").lower().strip()
-                        val = str(turn.get("value") or turn.get("content") or "").strip()
-                        if not val:
-                            continue
-                        if not instr and who in ("human", "user"):
-                            instr = val
-                        elif instr and not out and who in ("gpt", "assistant"):
-                            out = val
-                            break
-                if not instr or not out:
+                user, out = extract_row_pair(row)
+                if not user or not out:
                     continue
-                user = f"{instr}\n{inp}".strip() if inp else instr
+                if is_filtered_sample(user, filter_hashtags=False) or is_filtered_sample(
+                    out, filter_hashtags=filter_hashtags
+                ):
+                    n_filtered += 1
+                    continue
                 collected.append((f"User: {user}\nAssistant:", f" {out}"))
                 n += 1
             counts[tag] = n
+            filtered_out[tag] = n_filtered
         except Exception as exc:
             counts[f"{tag}_error"] = 0
             print(f"[warn] Could not load {ds_name}: {exc}")
 
-    add_alpaca_style("FreedomIntelligence/alpaca-gpt4-arabic", "arabic_alpaca")
-    add_alpaca_style("yahma/alpaca-cleaned", "english_alpaca")
-    add_alpaca_style("iamtarun/python_code_instructions_18k_alpaca", "python_code")
-    add_alpaca_style("Saxo/alpaca_function_calling_dataset", "function_calling")
+    # Balanced mix prioritizing Arabic conversation & knowledge
+    add_alpaca_style(
+        "FreedomIntelligence/alpaca-gpt4-arabic",
+        "arabic_alpaca",
+        limit=default_limits["arabic_alpaca"],
+        filter_hashtags=True,
+    )
+    add_alpaca_style(
+        "arbml/CIDAR",
+        "CIDAR",
+        limit=default_limits["CIDAR"],
+        filter_hashtags=True,
+    )
+    add_alpaca_style(
+        "yahma/alpaca-cleaned",
+        "english_alpaca",
+        limit=default_limits["english_alpaca"],
+        filter_hashtags=True,
+    )
+    add_alpaca_style(
+        "iamtarun/python_code_instructions_18k_alpaca",
+        "python_code",
+        limit=default_limits["python_code"],
+        filter_hashtags=False,
+    )
+    add_alpaca_style(
+        "Saxo/alpaca_function_calling_dataset",
+        "function_calling",
+        limit=default_limits["function_calling"],
+        filter_hashtags=True,
+    )
+
+    # Arabic Wikipedia (20231101.ar, streaming short encyclopedic facts)
+    wiki_limit = default_limits["wikipedia_ar"]
+    try:
+        ds = load_dataset("wikimedia/wikipedia", "20231101.ar", split="train", streaming=True)
+        shuffled = False
+        try:
+            ds = ds.shuffle(seed=seed, buffer_size=2000)
+            shuffled = True
+        except Exception:
+            pass
+        n = 0
+        n_seen = 0
+        n_filtered = 0
+        for row in ds:
+            if not shuffled and n_seen < skip_offset:
+                n_seen += 1
+                continue
+            n_seen += 1
+            if wiki_limit is not None and n >= wiki_limit:
+                break
+            title = str(row.get("title") or "").strip()
+            text = str(row.get("text") or "").strip()
+            if not title or ":" in title or len(text) < 80:
+                continue
+            first_para = text.split("\n")[0].strip()
+            if len(first_para) < 60:
+                parts = [p.strip() for p in text.split("\n") if len(p.strip()) >= 60]
+                if not parts:
+                    continue
+                first_para = parts[0]
+            if len(first_para) > 700:
+                first_para = first_para[:700].rsplit(".", 1)[0].strip()
+                if first_para and not first_para.endswith("."):
+                    first_para += "."
+            if len(first_para) < 60:
+                continue
+            prompt_q = f"ما هي {title}؟"
+            if is_filtered_sample(first_para, filter_hashtags=True):
+                n_filtered += 1
+                continue
+            collected.append((f"User: {prompt_q}\nAssistant:", f" {first_para}"))
+            n += 1
+        counts["wikipedia_ar"] = n
+        filtered_out["wikipedia_ar"] = n_filtered
+    except Exception as exc:
+        counts["wikipedia_ar_error"] = 0
+        print(f"[warn] Could not load wikimedia/wikipedia (20231101.ar): {exc}")
 
     # GSM8K math/reasoning
+    gsm_limit = default_limits["gsm8k"]
     try:
         ds = load_dataset("openai/gsm8k", "main", split="train", streaming=True)
         shuffled = False
@@ -175,23 +324,30 @@ def collect_hf_pairs(max_per_source: int, seed: int, skip_offset: int = 0) -> Tu
             pass
         n = 0
         n_seen = 0
+        n_filtered = 0
         for row in ds:
             if not shuffled and n_seen < skip_offset:
                 n_seen += 1
                 continue
             n_seen += 1
-            if n >= max_per_source:
+            if gsm_limit is not None and n >= gsm_limit:
                 break
             q = str(row.get("question") or "").strip()
             a = str(row.get("answer") or "").strip()
-            if q and a:
-                collected.append((f"User: {q}\nAssistant:", f" {a}"))
-                n += 1
-        counts["gsm8k_math"] = n
+            if not q or not a:
+                continue
+            if is_filtered_sample(a, filter_hashtags=True):
+                n_filtered += 1
+                continue
+            collected.append((f"User: {q}\nAssistant:", f" {a}"))
+            n += 1
+        counts["gsm8k"] = n
+        filtered_out["gsm8k"] = n_filtered
     except Exception as exc:
-        counts["gsm8k_math_error"] = 0
+        counts["gsm8k_error"] = 0
         print(f"[warn] Could not load openai/gsm8k: {exc}")
 
+    counts["filtered_out_total"] = sum(filtered_out.values())
     rng.shuffle(collected)
     return collected, counts
 
@@ -293,6 +449,46 @@ def build_multimodal_track_pairs() -> List[Tuple[str, str]]:
 
 
 @torch.no_grad()
+def compute_val_loss(
+    model: torch.nn.Module,
+    val_samples: List[Tuple[torch.Tensor, torch.Tensor]],
+    device: str,
+) -> float:
+    if not val_samples:
+        return float("nan")
+    model.eval()
+    total = 0.0
+    n = 0
+    for ids, labels in val_samples:
+        x = ids.unsqueeze(0).to(device)
+        y = labels.unsqueeze(0).to(device)
+        if device == "cuda":
+            with torch.amp.autocast("cuda", dtype=torch.float16):
+                logits = extract_logits(model(x))
+                shift_logits = logits[:, :-1, :].contiguous()
+                shift_labels = y[:, 1:].contiguous()
+                loss = F.cross_entropy(
+                    shift_logits.view(-1, shift_logits.size(-1)),
+                    shift_labels.view(-1),
+                    ignore_index=-100,
+                )
+        else:
+            logits = extract_logits(model(x))
+            shift_logits = logits[:, :-1, :].contiguous()
+            shift_labels = y[:, 1:].contiguous()
+            loss = F.cross_entropy(
+                shift_logits.view(-1, shift_logits.size(-1)),
+                shift_labels.view(-1),
+                ignore_index=-100,
+            )
+        if torch.isfinite(loss):
+            total += float(loss.item())
+            n += 1
+    model.train()
+    return total / n if n > 0 else float("nan")
+
+
+@torch.no_grad()
 def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48, repetition_penalty: float = 1.18) -> str:
     model.eval()
     ids = tok.encode(prompt).ids[:256]
@@ -320,13 +516,15 @@ def main() -> None:
     parser.add_argument("--checkpoint", type=Path, default=None)
     parser.add_argument("--tokenizer", type=Path, default=None)
     parser.add_argument("--output-ckpt", type=Path, default=Path("/kaggle/working/onecore_v3_sft_checkpoint.pt"))
+    parser.add_argument("--best-ckpt", type=Path, default=Path("/kaggle/working/onecore_v3_sft_best.pt"))
     parser.add_argument("--output-report", type=Path, default=Path("/kaggle/working/onecore_v3_sft_report.json"))
     parser.add_argument("--epochs", type=int, default=3)
-    parser.add_argument("--lr", type=float, default=2e-5)
+    parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--max-seq-len", type=int, default=384)
     parser.add_argument("--max-per-source", type=int, default=12000)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--local-repeat", type=int, default=25)
+    parser.add_argument("--val-size", type=int, default=200)
     parser.add_argument("--max-runtime-hours", type=float, default=11.2)
     parser.add_argument("--save-every", type=int, default=250)
     parser.add_argument("--seed", type=int, default=42)
@@ -359,7 +557,7 @@ def main() -> None:
     model.load_state_dict(state_dict, strict=False)
     model.train()
 
-    # Assemble diverse multi-track pairs: HF sources + upsampled local 10/10 tools + multimodal tracks
+    # Assemble diverse multi-track pairs: balanced HF sources + upsampled local 10/10 tools + multimodal tracks
     hf_pairs, source_counts = collect_hf_pairs(
         max_per_source=args.max_per_source,
         seed=round_seed,
@@ -387,18 +585,26 @@ def main() -> None:
         if (labels != -100).sum().item() >= 2 and ids.numel() >= 3:
             samples.append((ids, labels))
 
+    # Fixed held-out validation split
+    val_size = min(max(0, args.val_size), max(0, len(samples) // 5))
+    val_samples = samples[:val_size]
+    train_samples = samples[val_size:] if val_size > 0 else samples
+    print(f"[sft split] train_samples={len(train_samples)} val_samples={len(val_samples)}")
+
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
-    total_micro = max(1, len(samples) * args.epochs)
+    total_micro = max(1, len(train_samples) * args.epochs)
     step = start_step
     losses: List[float] = []
+    val_losses: List[Dict[str, Any]] = []
+    best_val_loss = float("inf")
     running = 0.0
     running_n = 0
     optimizer.zero_grad(set_to_none=True)
 
     stop_for_time = False
     for epoch in range(args.epochs):
-        for idx, (ids, labels) in enumerate(samples):
-            micro_idx = epoch * len(samples) + idx
+        for idx, (ids, labels) in enumerate(train_samples):
+            micro_idx = epoch * len(train_samples) + idx
             progress = micro_idx / total_micro
             lr_now = args.lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress)))
             for pg in optimizer.param_groups:
@@ -440,16 +646,22 @@ def main() -> None:
                     if step % 25 == 0:
                         print(f"[sft step {step}] avg_loss={avg_loss:.4f} lr={lr_now:.2e} elapsed_min={elapsed_min:.1f}")
                     if args.save_every > 0 and step % args.save_every == 0:
-                        save_v3_checkpoint_atomic(
-                            args.output_ckpt,
-                            model,
-                            optimizer,
-                            step=step,
-                            best_loss=min(losses) if losses else float("nan"),
-                            data_mode="sft_multitrack_v2",
-                            config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
-                        )
-                        print(f"[sft ckpt saved] step={step} elapsed_min={elapsed_min:.1f}")
+                        v_loss = compute_val_loss(model, val_samples, device)
+                        if math.isfinite(v_loss):
+                            val_losses.append({"step": step, "val_loss": round(v_loss, 6)})
+                            print(f"[sft val step {step}] val_loss={v_loss:.4f} best_val={best_val_loss:.4f} elapsed_min={elapsed_min:.1f}")
+                            if v_loss < best_val_loss:
+                                best_val_loss = v_loss
+                                save_v3_checkpoint_atomic(
+                                    args.best_ckpt,
+                                    model,
+                                    optimizer,
+                                    step=step,
+                                    best_loss=best_val_loss,
+                                    data_mode="sft_multitrack_v2",
+                                    config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
+                                )
+                                print(f"[sft best saved] step={step} val_loss={best_val_loss:.4f} -> {args.best_ckpt}")
                     running = 0.0
                     running_n = 0
                     if (time.time() - t0) / 3600.0 >= args.max_runtime_hours:
@@ -459,16 +671,42 @@ def main() -> None:
         if stop_for_time:
             break
 
-    best_loss = min(losses) if losses else float("nan")
-    save_v3_checkpoint_atomic(
-        args.output_ckpt,
-        model,
-        optimizer,
-        step=step,
-        best_loss=best_loss,
-        data_mode="sft_multitrack_v2",
-        config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
-    )
+    # Final validation evaluation
+    final_val_loss = compute_val_loss(model, val_samples, device)
+    if math.isfinite(final_val_loss):
+        val_losses.append({"step": step, "val_loss": round(final_val_loss, 6)})
+        print(f"[sft final val] step={step} val_loss={final_val_loss:.4f} best_val={best_val_loss:.4f}")
+        if final_val_loss < best_val_loss:
+            best_val_loss = final_val_loss
+            save_v3_checkpoint_atomic(
+                args.best_ckpt,
+                model,
+                optimizer,
+                step=step,
+                best_loss=best_val_loss,
+                data_mode="sft_multitrack_v2",
+                config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
+            )
+            print(f"[sft best saved] final step={step} val_loss={best_val_loss:.4f} -> {args.best_ckpt}")
+
+    # Copy best checkpoint to output checkpoint at end of training
+    if args.best_ckpt.is_file():
+        args.output_ckpt.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(args.best_ckpt, args.output_ckpt)
+        print(f"[sft final copy] copied {args.best_ckpt} -> {args.output_ckpt}")
+    else:
+        best_val_loss = min(losses) if losses else float("nan")
+        save_v3_checkpoint_atomic(
+            args.output_ckpt,
+            model,
+            optimizer,
+            step=step,
+            best_loss=best_val_loss,
+            data_mode="sft_multitrack_v2",
+            config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
+        )
+
+    best_loss = best_val_loss if math.isfinite(best_val_loss) else (min(losses) if losses else float("nan"))
 
     test_prompts = {
         "ar": "User: مرحبا، ما هو الذكاء الاصطناعي؟\nAssistant:",
@@ -491,12 +729,17 @@ def main() -> None:
         "start_step": start_step,
         "end_step": step,
         "epochs": args.epochs,
+        "lr": args.lr,
         "grad_accum": args.grad_accum,
         "source_counts": source_counts,
         "num_pairs": len(samples),
+        "train_pairs": len(train_samples),
+        "val_size": len(val_samples),
         "start_loss": round(losses[0], 6) if losses else None,
         "final_loss": round(losses[-1], 6) if losses else None,
-        "best_loss": round(best_loss, 6) if losses else None,
+        "best_val_loss": round(best_val_loss, 6) if math.isfinite(best_val_loss) else None,
+        "best_loss": round(best_loss, 6) if math.isfinite(best_loss) else None,
+        "val_loss_history": val_losses,
         "runtime_minutes": round((time.time() - t0) / 60.0, 2),
         "sample_generations": generations,
         "dataset_summary": summary,
@@ -504,6 +747,7 @@ def main() -> None:
             "int8": q8.__dict__,
             "int4": q4.__dict__,
         },
+        "best_checkpoint": str(args.best_ckpt),
         "output_checkpoint": str(args.output_ckpt),
     }
     args.output_report.parent.mkdir(parents=True, exist_ok=True)
