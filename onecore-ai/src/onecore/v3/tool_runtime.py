@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ALLOWED_TOOLS = frozenset({"math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability", "app_scaffold"})
+ALLOWED_TOOLS = frozenset({"export_file", "delegate_thread", "arabic_check", "ground_cite", "math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability", "app_scaffold"})
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float | int, float | int], float | int]] = {
     ast.Add: operator.add,
@@ -444,6 +444,146 @@ def app_scaffold(
     }
 
 
+def export_file(filename: str, content: Any, fmt: str | None = None) -> dict[str, Any]:
+    """Safely export a file (md/txt/json/csv) inside the memory directory."""
+    if not isinstance(filename, str) or not filename.strip():
+        raise ValueError("export_file requires a non-empty string 'filename'.")
+    cleaned = filename.strip()
+    if "/" in cleaned or "\\" in cleaned or ".." in cleaned or Path(cleaned).is_absolute():
+        raise ValueError("Invalid filename: path traversal is not allowed.")
+    if Path(cleaned).name != cleaned:
+        raise ValueError("Invalid filename: subdirectories are not allowed.")
+    allowed = {"md", "txt", "json", "csv"}
+    ext = (fmt.strip().lower().lstrip(".") if isinstance(fmt, str) and fmt.strip() else Path(cleaned).suffix.lower().lstrip("."))
+    if ext not in allowed:
+        raise ValueError(f"Unsupported format {ext!r}. Allowed: {', '.join(sorted(allowed))}.")
+    if not cleaned.lower().endswith(f".{ext}"):
+        cleaned = f"{cleaned}.{ext}"
+    export_dir = (_get_memory_dir() / "exports").resolve()
+    export_dir.mkdir(parents=True, exist_ok=True)
+    target = (export_dir / cleaned).resolve()
+    if target.parent != export_dir:
+        raise ValueError("Invalid filename: resolved path escapes memory directory.")
+    if ext == "json":
+        text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, indent=2)
+    elif ext == "csv":
+        if isinstance(content, str):
+            text = content
+        else:
+            import csv
+            import io
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            if isinstance(content, list) and content and isinstance(content[0], dict):
+                keys = list(content[0].keys())
+                writer.writerow(keys)
+                for row in content:
+                    writer.writerow([row.get(k, "") for k in keys])
+            elif isinstance(content, list):
+                for row in content:
+                    writer.writerow(row if isinstance(row, (list, tuple)) else [row])
+            else:
+                writer.writerow([content])
+            text = buf.getvalue()
+    else:
+        text = str(content)
+    target.write_text(text, encoding="utf-8")
+    return {"exported": True, "path": str(target), "filename": target.name, "format": ext, "size_bytes": target.stat().st_size}
+
+
+def delegate_thread(role: str, task: str, context: str = "") -> dict[str, Any]:
+    """Queue a delegated sub-agent task in delegated_threads.jsonl with UTC timestamp."""
+    if not isinstance(role, str) or not role.strip():
+        raise ValueError("delegate_thread requires a non-empty string 'role'.")
+    if not isinstance(task, str) or not task.strip():
+        raise ValueError("delegate_thread requires a non-empty string 'task'.")
+    if not isinstance(context, str):
+        raise ValueError("delegate_thread requires 'context' to be a string.")
+    file_path = _get_memory_dir() / "delegated_threads.jsonl"
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "role": role.strip(),
+        "task": task.strip(),
+        "context": context.strip(),
+        "status": "queued",
+    }
+    with file_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"queued": True, "path": str(file_path), "thread": record}
+
+
+def ground_cite(text: str, sources: list[dict[str, Any] | str]) -> dict[str, Any]:
+    """Ground text with validated citation references (URL structure check)."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("ground_cite requires a non-empty string 'text'.")
+    if not isinstance(sources, list) or not sources:
+        raise ValueError("ground_cite requires a non-empty list 'sources'.")
+    validated: list[dict[str, Any]] = []
+    invalid: list[dict[str, Any]] = []
+    for idx, src in enumerate(sources, start=1):
+        if isinstance(src, str):
+            raw_url, title = src.strip(), ""
+        elif isinstance(src, dict):
+            raw_url = str(src.get("url", "")).strip()
+            title = str(src.get("title", "")).strip()
+        else:
+            invalid.append({"index": idx, "source": src, "reason": "Source must be a URL string or dict."})
+            continue
+        parsed = urllib.parse.urlparse(raw_url)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            entry = {"index": idx, "url": raw_url, "title": title, "domain": parsed.netloc, "valid": True}
+            validated.append(entry)
+        else:
+            invalid.append({"index": idx, "url": raw_url, "reason": "URL must use http/https with a valid host."})
+    citations = " ".join(f"[{s['index']}]" for s in validated)
+    cited_text = f"{text.strip()} {citations}".strip() if citations else text.strip()
+    return {
+        "grounded": len(invalid) == 0 and len(validated) > 0,
+        "text": text.strip(),
+        "cited_text": cited_text,
+        "source_count": len(sources),
+        "valid_count": len(validated),
+        "sources": validated,
+        "invalid_sources": invalid,
+    }
+
+
+def arabic_check(text: str) -> dict[str, Any]:
+    """Offline basic Arabic spell and grammar check (spaces, punctuation, hamza, ila confusion)."""
+    if not isinstance(text, str):
+        raise ValueError("arabic_check requires a string 'text'.")
+    issues: list[dict[str, Any]] = []
+    for m in re.finditer(r"[ \t]{2,}", text):
+        issues.append({"type": "duplicate_space", "span": [m.start(), m.end()], "found": m.group(0), "suggestion": " "})
+    for m in re.finditer(r"[ \t]+([,\u060c;\u061b:\u061f!.])", text):
+        issues.append({"type": "punctuation_space_before", "span": [m.start(), m.end()], "found": m.group(0), "suggestion": m.group(1)})
+    for m in re.finditer(r"([,\u060c;\u061b:\u061f!])([^\s\d\"'\)\]])", text):
+        issues.append({"type": "punctuation_space_after", "span": [m.start(), m.end()], "found": m.group(0), "suggestion": f"{m.group(1)} {m.group(2)}"})
+    hamza_map = {
+        "\u0627\u0644\u0649": "\u0625\u0644\u0649",
+        "\u0627\u0630\u0627": "\u0625\u0630\u0627",
+        "\u0627\u0648": "\u0623\u0648",
+        "\u0627\u064a\u0636\u0627": "\u0623\u064a\u0636\u0627",
+        "\u0627\u0646\u0634\u0627\u0621": "\u0625\u0646\u0634\u0627\u0621",
+        "\u0627\u0643\u062b\u0631": "\u0623\u0643\u062b\u0631",
+        "\u0627\u0644\u0627": "\u0625\u0644\u0627",
+        "\u0627\u0646\u062a": "\u0623\u0646\u062a",
+        "\u0627\u0646\u0627": "\u0623\u0646\u0627",
+        "\u0627\u062d\u062f": "\u0623\u062d\u062f",
+    }
+    for m in re.finditer(r"[\u0621-\u064a]+", text):
+        word = m.group(0)
+        if word in hamza_map:
+            issues.append({"type": "hamza", "span": [m.start(), m.end()], "found": word, "suggestion": hamza_map[word]})
+    # Common ila (to) vs illa (except) confusion patterns
+    prep_verbs = r"(?:\u0630\u0647\u0628|\u0648\u0635\u0644|\u0639\u0627\u062f|\u0627\u0646\u062a\u0642\u0644|\u0623\u0634\u0627\u0631|\u064a\u0624\u062f\u064a|\u064a\u0647\u062f\u0641|\u0623\u0631\u0633\u0644|\u0623\u0636\u0627\u0641)"
+    for m in re.finditer(rf"({prep_verbs})\s+(\u0625\u0644\u0627)\b", text):
+        issues.append({"type": "ila_confusion", "span": [m.start(), m.end()], "found": m.group(0), "suggestion": f"{m.group(1)} \u0625\u0644\u0649"})
+    for m in re.finditer(r"(\u0644\u0627|\u0645\u0627|\u063a\u064a\u0631)\s+[\u0621-\u064a]+\s+(\u0625\u0644\u0649)\s+(?:\u0627\u0644\u0644\u0647|\u0648\u0627\u062d\u062f|\u0642\u0644\u064a\u0644)", text):
+        issues.append({"type": "ila_confusion", "span": [m.start(), m.end()], "found": m.group(0), "suggestion": m.group(0).replace("\u0625\u0644\u0649", "\u0625\u0644\u0627", 1)})
+    return {"ok": len(issues) == 0, "issue_count": len(issues), "issues": issues}
+
+
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "math_eval": math_eval,
     "json_extract": json_extract,
@@ -455,6 +595,10 @@ TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
 "environment_status": environment_status,
 "request_capability": request_capability,
     "app_scaffold": app_scaffold,
+    "export_file": export_file,
+    "delegate_thread": delegate_thread,
+    "arabic_check": arabic_check,
+    "ground_cite": ground_cite,
 }
 
 
