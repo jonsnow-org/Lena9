@@ -296,7 +296,7 @@ class AdamJointTrainer:
                                                 eps=1e-8, weight_decay=weight_decay)
         self.scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(self.optimizer, T_max=100000, eta_min=learning_rate * 0.1)
         use_fp16_scaler = self.device.type == "cuda" and not torch.cuda.is_bf16_supported()
-        self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16_scaler); self.global_step = 0
+        self.scaler = torch.amp.GradScaler("cuda", enabled=use_fp16_scaler); self.global_step = 0; self._last_jepa_loss: Optional[float] = None; self._last_tldm_loss: Optional[float] = None
 
     def _language_loss(self, batch: Mapping[str, Any], include_tldm: bool) -> torch.Tensor:
         ids = batch["input_ids"].to(self.device, dtype=torch.long)
@@ -305,7 +305,7 @@ class AdamJointTrainer:
         logits = self.model(ids[:, :-1], causal=True, attention_mask=mask[:, :-1]); labels = ids[:, 1:].clone()
         labels[~mask[:, 1:]] = -100
         ce = F.cross_entropy(logits.reshape(-1, self.model.cfg.vocab), labels.reshape(-1), ignore_index=-100)
-        return ce + (0.15 * self.model.tldm_masked_loss(ids, attention_mask=mask) if include_tldm else 0.0)
+        tldm = self.model.tldm_masked_loss(ids, attention_mask=mask) if include_tldm else None; self._last_tldm_loss = float(tldm.detach().float().cpu()) if tldm is not None else None; return ce + (0.15 * tldm if tldm is not None else 0.0)
 
     def _shared_modal_token_loss(self, sequences: torch.Tensor) -> torch.Tensor:
         """Autoregressively train non-text codes through Adam's shared semantic Transformer."""
@@ -330,7 +330,7 @@ class AdamJointTrainer:
         images = batch["images"].to(self.device, dtype=torch.float32)
         image_ids, latents, commitment = self.model.encode_image(images)
         reconstruction = self.model.decode_image(latents, images.shape[-2], images.shape[-1])
-        jepa, _ = self.model.jepa_360_loss(images)
+        jepa, _ = self.model.jepa_360_loss(images); self._last_jepa_loss = float(jepa.detach().float().cpu())
         unified_lm = self._shared_modal_token_loss(self._pack_modal_sequence(image_ids, "IMAGE_START", "IMAGE_END"))
         return F.mse_loss(reconstruction, images) + commitment + 0.5 * jepa + unified_lm
 
@@ -414,7 +414,7 @@ class AdamJointTrainer:
                 "mean_loss": float(torch.stack(list(losses.values())).mean().cpu()),
                 "gradient_norm": float(grad_norm.detach().cpu()), "learning_rate": float(self.optimizer.param_groups[0]["lr"]),
                 "optimizer": "AdamW", "optimizer_updates": int(did_update),
-                "skipped_overflow_step": not did_update, "family_order": list(FAMILIES)}
+                "skipped_overflow_step": not did_update, "family_order": list(FAMILIES), "jepa_loss": self._last_jepa_loss, "tldm_loss": self._last_tldm_loss}
 
     def save(self, path: str | Path, data_state: Mapping[str, Any]) -> dict[str, Any]:
         meta = save_checkpoint(
