@@ -61,3 +61,28 @@ def test_response_only_loss_masking_and_atomic_checkpoint(tmp_path: Path):
     assert loaded["architecture_version"] == ARCHITECTURE_VERSION
     assert "model_state_dict" in loaded
     assert "optimizer_state_dict" in loaded
+
+
+def test_sft_examples_carry_the_control_tokens_the_generator_uses():
+    ids, labels = build_masked_example([10, 11], [20, 21], bos_id=1000, eos_id=1001)
+    assert ids.tolist() == [1000, 10, 11, 20, 21, 1001]
+    assert labels.tolist() == [-100, -100, -100, 20, 21, 1001]
+    cut, cut_labels = build_masked_example([10, 11], [20, 21], max_seq_len=4, bos_id=1000, eos_id=1001)
+    assert cut.tolist() == [1000, 10, 11, 20] and cut_labels.tolist()[-1] == 20
+
+
+def test_held_out_pairs_stay_held_out_and_are_never_upsampled_into_training():
+    from run_v3_sft_kaggle import load_resumed_weights, split_pairs
+
+    hf = [(f"question {i}", f"answer {i}") for i in range(400)]
+    local = [(f"tool {i}", f"call {i}") for i in range(100)]
+    train, held = split_pairs(hf + hf[:50], local, 5, 1000)
+    assert held and not set(held) & set(train)
+    assert split_pairs(list(reversed(hf)), local, 5, 1000)[1] == held
+    assert train.count(next(p for p in local if p not in held)) == 5
+    try:
+        load_resumed_weights(nn.Linear(4, 4), {"other.weight": torch.zeros(1)})
+    except RuntimeError as exc:
+        assert "does not fit" in str(exc)
+    else:
+        raise AssertionError("a checkpoint that does not fit was accepted")
