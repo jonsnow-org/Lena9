@@ -553,3 +553,23 @@ def test_remote_desktop_resume_and_timeout_extension(monkeypatch):
     assert calls[-1] == ["extend", "adam-persist", "30m"]
     with pytest.raises(ValueError):
         runtime.extend_timeout("adam-persist", "forever")
+
+
+def test_audio_cells_decode_from_raw_bytes_and_arrays():
+    """datasets>=4 returns a torchcodec object for audio, so every row was rejected and the data step failed (Kaggle run 2026-12-29)."""
+    import io
+
+    import numpy as np
+    import pytest
+
+    soundfile = pytest.importorskip("soundfile")
+    from prepare_open_data import _audio_waveform
+
+    buffer = io.BytesIO()
+    soundfile.write(buffer, np.zeros(1600, dtype="float32"), 16000, format="WAV")
+    wave, rate = _audio_waveform({"bytes": buffer.getvalue(), "path": "a.wav"})
+    assert rate == 16000 and wave.shape == (1600,)
+    wave, rate = _audio_waveform({"array": [0.0, 0.5], "sampling_rate": 8000})
+    assert rate == 8000 and wave.shape == (2,)
+    with pytest.raises(ValueError):
+        _audio_waveform(object())
