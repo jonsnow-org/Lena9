@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import json
 import tempfile
@@ -623,3 +624,20 @@ def test_weights_survive_a_changed_corpus(tmp_path, monkeypatch):
     torch.save({"model": saved.state_dict(), "global_step": 7}, path)
     assert trainer.load_weights_only(path) == 7
     assert all(torch.equal(saved.state_dict()[k], v) for k, v in trainer.model.state_dict().items())
+
+
+def test_remote_media_paths_are_fetched_and_streaming_sets_are_not_decoded(tmp_path):
+    """Live 2026-12-29: every video row failed. Streaming sets ignored cast_column(decode=False), and an undecoded item holds only an hf:// path."""
+    import fsspec
+
+    from prepare_open_data import _local_media, _undecoded
+
+    class Streaming:
+        def decode(self, flag):
+            return ("decode", flag)
+
+    assert _undecoded(Streaming(), "video") == ("decode", False)
+    assert _local_media({"path": str(tmp_path / "a.mp4"), "bytes": None})["bytes"] is None      # a local path is read by the decoder itself
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fsspec, "open", lambda path, mode: io.BytesIO(b"clip"))
+        assert _local_media({"path": "hf://datasets/x/a.mp4", "bytes": None})["bytes"] == b"clip"

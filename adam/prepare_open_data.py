@@ -124,6 +124,7 @@ def _audio_waveform(audio_obj: Any) -> tuple[np.ndarray, int]:
         raise ValueError(f"Unsupported audio object type: {type(audio_obj).__name__}")
     if audio_obj.get("array") is not None:
         return np.asarray(audio_obj["array"], dtype=np.float32), int(audio_obj.get("sampling_rate") or 16000)
+    audio_obj = _local_media(audio_obj)
     source = io.BytesIO(audio_obj["bytes"]) if audio_obj.get("bytes") else audio_obj.get("path")
     if not source:
         raise ValueError("Missing audio array, bytes and path in row")
@@ -137,10 +138,23 @@ def _undecoded(ds: Any, column: str) -> Any:
     """datasets>=4 decodes audio and video into torchcodec objects (or fails without torchcodec): ask for the raw bytes instead."""
     from datasets import Audio, Video
 
+    decode = getattr(ds, "decode", None)
+    if callable(decode):                               # streaming sets: cast_column(decode=False) still decodes there
+        return decode(False)
     try:
         return ds.cast_column(column, Audio(decode=False) if column == "audio" else Video(decode=False))
     except (KeyError, ValueError):                     # no such column in this dataset: its rows are read as they are
         return ds
+
+
+def _local_media(media: Any) -> Any:
+    """An undecoded streaming item may name a file on the Hub (hf://...) and carry no bytes: fetch them."""
+    if isinstance(media, dict) and not media.get("bytes") and str(media.get("path") or "").startswith("hf://"):
+        import fsspec
+
+        with fsspec.open(media["path"], "rb") as handle:
+            return {**media, "bytes": handle.read()}
+    return media
 
 
 def _load_hf_split(name: str, config: str | None, split: str, limit: int, raw_column: str = "") -> Iterable[dict[str, Any]]:
@@ -436,6 +450,7 @@ def _resize_rgb_frame(frame: np.ndarray, height: int, width: int) -> np.ndarray:
 def _decode_video_4frames(video_obj: Any, height: int, width: int) -> torch.Tensor:
     if video_obj is None:
         raise ValueError("Video object is None")
+    video_obj = _local_media(video_obj)
 
     # Handle direct frame sequence or ndarray [T, H, W, C]
     if isinstance(video_obj, np.ndarray) and video_obj.ndim == 4 and video_obj.shape[0] > 0:
@@ -522,6 +537,7 @@ def _decode_video_4frames(video_obj: Any, height: int, width: int) -> torch.Tens
                     decoded.append(decoded[-1])
                 tensor = torch.from_numpy(np.stack(decoded[:4], axis=0)).permute(0, 3, 1, 2).contiguous()
                 return torch.clamp(tensor, 0.0, 1.0)
+            errors.append("cv2: no frames")
         except Exception as exc:
             errors.append(f"cv2: {exc}")
 
