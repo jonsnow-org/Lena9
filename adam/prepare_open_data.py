@@ -700,12 +700,23 @@ def curate_dataset(
 
     split_data: dict[str, dict[str, list[dict[str, Any]]]] = {s: {} for s in SPLITS}
     for idx, family in enumerate(FAMILIES):
+        seen_ids: set[str] = set()
+        deduped_rows: list[dict[str, Any]] = []
+        for row in family_rows[family]:
+            row_id = row["id"]
+            if row_id not in seen_ids:
+                seen_ids.add(row_id)
+                deduped_rows.append(row)
+            family_rows[family] = deduped_rows        
         parts = _split_rows(
             family_rows[family],
             val_ratio=val_ratio,
             test_ratio=test_ratio,
             seed=seed + idx * 31,
         )
+        train_ids = {r["id"] for r in parts["train"]}
+        parts["validation"] = [r for r in parts["validation"] if r["id"] not in train_ids]
+        parts["test"] = [r for r in parts["test"] if r["id"] not in train_ids]
         for split in SPLITS:
             split_data[split][family] = parts[split]
 
