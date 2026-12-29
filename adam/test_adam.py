@@ -641,3 +641,17 @@ def test_remote_media_paths_are_fetched_and_streaming_sets_are_not_decoded(tmp_p
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(fsspec, "open", lambda path, mode: io.BytesIO(b"clip"))
         assert _local_media({"path": "hf://datasets/x/a.mp4", "bytes": None})["bytes"] == b"clip"
+
+
+def test_duplicate_ids_keep_the_row_that_matches_the_file_on_disk(tmp_path):
+    """Two dataset rows with one id overwrite one asset: the kept row's digest must be the file's."""
+    from prepare_open_data import _save_tensor_asset, _unique_by_id
+    from eval_contract import compute_file_sha256
+
+    path = tmp_path / "assets" / "a.pt"
+    rows = []
+    for value in (1.0, 2.0):
+        rel, digest = _save_tensor_asset(path, torch.full((2,), value), tmp_path)
+        rows.append({"id": "same", "asset": rel, "asset_sha256": digest})
+    kept = _unique_by_id(rows)
+    assert len(kept) == 1 and kept[0]["asset_sha256"] == compute_file_sha256(tmp_path / kept[0]["asset"])

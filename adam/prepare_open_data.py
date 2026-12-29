@@ -629,6 +629,11 @@ def _collect_video_rows(
     return rows, real_count, fallback_count
 
 
+def _unique_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per id, the latest one, in first-seen order."""
+    return list({row["id"]: row for row in rows}.values())
+
+
 def _split_rows(
     rows: list[dict[str, Any]],
     *,
@@ -700,14 +705,9 @@ def curate_dataset(
 
     split_data: dict[str, dict[str, list[dict[str, Any]]]] = {s: {} for s in SPLITS}
     for idx, family in enumerate(FAMILIES):
-        seen_ids: set[str] = set()
-        deduped_rows: list[dict[str, Any]] = []
-        for row in family_rows[family]:
-            row_id = row["id"]
-            if row_id not in seen_ids:
-                seen_ids.add(row_id)
-                deduped_rows.append(row)
-            family_rows[family] = deduped_rows        
+        # Two rows with one id write one asset file and the LAST one wins on disk: keep that row, so its digest matches
+        # (live 2026-12-29: the first row was kept and training stopped on "media asset digest mismatch").
+        family_rows[family] = _unique_by_id(family_rows[family])
         parts = _split_rows(
             family_rows[family],
             val_ratio=val_ratio,
