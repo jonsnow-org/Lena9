@@ -42,19 +42,17 @@ def sha256_file(path: Path) -> str:
 
 
 def find_latest_checkpoint() -> Path:
-    candidates: list[Path] = []
-    for pattern in (
-        f"/kaggle/input/**/{CHECKPOINT_NAME}",
-        f"/kaggle/working/**/{CHECKPOINT_NAME}",
-        str(Path("/kaggle/working") / CHECKPOINT_NAME),
-    ):
-        for match in glob.glob(pattern, recursive=True):
-            p = Path(match)
-            if p.is_file():
-                candidates.append(p)
-    if not candidates:
-        raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME} in /kaggle/input/** or /kaggle/working")
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+    names = ("onecore_v3_sft_best.pt", "onecore_v3_sft_checkpoint.pt", CHECKPOINT_NAME)
+    for name in names:
+        candidates: list[Path] = []
+        for pattern in (f"/kaggle/input/**/{name}", f"/kaggle/working/**/{name}", str(Path("/kaggle/working") / name)):
+            for match in glob.glob(pattern, recursive=True):
+                p = Path(match)
+                if p.is_file():
+                    candidates.append(p)
+        if candidates:
+            return max(candidates, key=lambda p: p.stat().st_mtime)
+    raise FileNotFoundError(f"Could not locate any of {names} in /kaggle/input/** or /kaggle/working")
 
 
 def find_tokenizer_file() -> Path:
@@ -92,9 +90,9 @@ def main() -> None:
     model.load_state_dict(state_dict, strict=False)
     model.eval()
 
-    quantized_model = quantize_v3_for_cpu(model)
     sample_ids = torch.randint(0, int(getattr(config, "vocab_size", 32000)), (1, 16), dtype=torch.long)
-    quant_benchmark = benchmark_cpu_quantization(quantized_model, sample_ids)
+    quant_benchmark = benchmark_cpu_quantization(model, sample_ids)
+    quantized_model = quantize_v3_for_cpu(model)
 
     weight_compression_int8_int4: dict[str, object] | None = None
     try:
