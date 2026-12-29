@@ -573,3 +573,53 @@ def test_audio_cells_decode_from_raw_bytes_and_arrays():
     assert rate == 8000 and wave.shape == (2,)
     with pytest.raises(ValueError):
         _audio_waveform(object())
+
+
+def _tiny_trainer(tmp_path, monkeypatch, lr=1e-3):
+    from training import AdamJointTrainer
+    monkeypatch.setenv("ADAM_TRAINING_AUTHORIZED", "yes")
+    model = AdamModel(small_config())
+    trainer = object.__new__(AdamJointTrainer)
+    trainer.model, trainer.device, trainer.global_step = model, torch.device("cpu"), 0
+    trainer._last_jepa_loss = trainer._last_tldm_loss = None
+    return trainer
+
+
+class _HeldOutLoader:
+    split = "validation"
+
+    def __init__(self):
+        self.cursor = 0
+
+    def state_dict(self):
+        return {"cursor": self.cursor}
+
+    def load_state_dict(self, state):
+        self.cursor = state["cursor"]
+
+    def next_joint_micro_batches(self, batch_size=1):
+        self.cursor += 1
+        ids = torch.randint(1, 900, (1, 16))
+        return {"text": {"input_ids": ids, "attention_mask": torch.ones_like(ids)}, "tool": {"input_ids": ids, "attention_mask": torch.ones_like(ids)},
+                "image": {"images": torch.rand(1, 3, 32, 64)}, "audio": {"log_mel": torch.rand(1, 8, 8)}, "video": {"frames": torch.rand(1, 2, 3, 32, 64)}}
+
+
+def test_held_out_evaluation_reads_without_changing_anything(tmp_path, monkeypatch):
+    trainer = _tiny_trainer(tmp_path, monkeypatch)
+    before = {k: v.clone() for k, v in trainer.model.state_dict().items()}
+    loader = _HeldOutLoader()
+    torch.manual_seed(5)
+    state = torch.get_rng_state()
+    scores = trainer.evaluate(loader, batches=1)
+    assert set(scores) == set(FAMILIES) and all(v > 0 for v in scores.values())
+    assert loader.cursor == 0 and torch.equal(torch.get_rng_state(), state) and trainer.model.training
+    assert all(torch.equal(before[k], v) for k, v in trainer.model.state_dict().items())
+
+
+def test_weights_survive_a_changed_corpus(tmp_path, monkeypatch):
+    trainer = _tiny_trainer(tmp_path, monkeypatch)
+    saved = AdamModel(small_config())
+    path = tmp_path / "adam-step-00000007.pt"
+    torch.save({"model": saved.state_dict(), "global_step": 7}, path)
+    assert trainer.load_weights_only(path) == 7
+    assert all(torch.equal(saved.state_dict()[k], v) for k, v in trainer.model.state_dict().items())
