@@ -497,7 +497,9 @@ class AdamJointTrainer:
             if not training_authorized(True):
                 raise PermissionError("training authorization was revoked; stopping before the next update")
             metrics = self.train_joint_step(loader.next_joint_micro_batches(batch_size=batch_size))
-            print(f"[step {self.global_step}] mean_loss={metrics.get('mean_loss', 0.0):.4f} grad={metrics.get('gradient_norm', 0.0):.4f} losses={metrics.get('losses', {})}", flush=True)
+            jepa_str = f"{metrics['jepa_loss']:.4f}" if metrics.get('jepa_loss') is not None else "n/a"
+            tldm_str = f"{metrics['tldm_loss']:.4f}" if metrics.get('tldm_loss') is not None else "n/a"
+            print(f"[step {self.global_step}] mean_loss={metrics.get('mean_loss', 0.0):.4f} grad={metrics.get('gradient_norm', 0.0):.4f} jepa={jepa_str} tldm={tldm_str} losses={metrics.get('losses', {})}", flush=True)
             history.append(metrics)
             if self.global_step % checkpoint_every == 0 or index == steps - 1:
                 path = out / f"adam-step-{self.global_step:08d}.pt"
