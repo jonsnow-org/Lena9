@@ -199,6 +199,20 @@ def _extract_lineage_dict(
     return base_lineage
 
 
+def _held_out(trainer: Any, loader_class: Any, manifest: Any, tokenizer: Any, cfg: Any, batches: int):
+    """A function giving the held-out loss per family, or None when it cannot be read (never stops training)."""
+    def read() -> dict[str, float] | None:
+        if batches < 1 or not hasattr(trainer, "evaluate"):
+            return None
+        try:
+            loader = loader_class(manifest, tokenizer, cfg, split="validation", shuffle=False)
+            return trainer.evaluate(loader, batches)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ADAM][VALIDATION] skipped: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+            return None
+    return read
+
+
 def run_training(args: argparse.Namespace) -> dict[str, Any]:
     """Verify authorization, resume if possible, train via ``AdamJointTrainer``, and report."""
     authorization = verify_training_authorization(bool(args.approve_training))
@@ -257,11 +271,22 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     start_step: int | None = getattr(trainer, "step", None)
     if resumed_from is not None and hasattr(trainer, "resume"):
-        load_result = trainer.resume(resumed_from, loader)
+        try:
+            load_result = trainer.resume(resumed_from, loader)
+        except ValueError as exc:
+            # A changed corpus or tokenizer is refused for an exact resume; the trained weights are still ours and are kept (before: the session died and
+            # the next one started from nothing).
+            if not ("manifest_sha256 mismatch" in str(exc) or "tokenizer_sha256 mismatch" in str(exc)) or not hasattr(trainer, "load_weights_only"):
+                raise
+            print(f"[ADAM][RESUME] {exc}: loading the weights only", flush=True)
+            load_result = {"step": trainer.load_weights_only(resumed_from)}
         if isinstance(load_result, dict) and "step" in load_result:
             start_step = int(load_result["step"])
         else:
             start_step = getattr(trainer, "step", _extract_step_number(resumed_from))
+
+    validation = _held_out(trainer, AdamMultiFamilyLoader, manifest, tokenizer, cfg, int(args.eval_batches))
+    report_validation = {"before": validation()}
 
     train_metrics: Any = None
     if hasattr(trainer, "train"):
@@ -277,9 +302,13 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         )
         train_metrics = trainer.train(**train_kwargs)
     elif hasattr(trainer, "train_steps"):
-        train_metrics = trainer.train_steps(loader, int(args.steps), checkpoint_dir=checkpoint_dir, checkpoint_every=int(args.save_every), batch_size=int(args.batch_size))
+        limit = {"max_seconds": float(args.max_seconds)} if args.max_seconds else {}
+        train_metrics = trainer.train_steps(loader, int(args.steps), checkpoint_dir=checkpoint_dir, checkpoint_every=int(args.save_every), batch_size=int(args.batch_size), **limit)
     else:
         raise AttributeError("AdamJointTrainer does not expose a train() method.")
+
+    report_validation["after"] = validation()
+    print(f"[ADAM][VALIDATION] {json.dumps(report_validation)}", flush=True)
 
     final_step: int | None = getattr(trainer, "step", None)
     if final_step is None and isinstance(train_metrics, dict) and "step" in train_metrics:
@@ -325,6 +354,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         "start_step": start_step,
         "final_step": final_step,
         "metrics": train_metrics,
+        "validation": report_validation,
         "lineage": lineage,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
     }
@@ -403,6 +433,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=3e-4,
         help="Optimizer learning rate.",
     )
+    parser.add_argument("--max-seconds", type=float, default=0.0, help="Stop and save after this many seconds of training (0 = no limit).")
+    parser.add_argument("--eval-batches", type=int, default=4, help="Held-out micro-batches per family read before and after training (0 = off).")
     parser.add_argument(
         "--save-every",
         type=int,

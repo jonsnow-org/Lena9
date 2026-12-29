@@ -118,13 +118,40 @@ def _format_tool_row(row: dict[str, Any], source: str) -> dict[str, str] | None:
     }
 
 
-def _load_hf_split(name: str, config: str | None, split: str, limit: int) -> Iterable[dict[str, Any]]:
+def _audio_waveform(audio_obj: Any) -> tuple[np.ndarray, int]:
+    """(waveform, sample rate) from a dataset's audio cell: raw {"bytes"|"path"} (decode=False) or an already decoded {"array"} dict."""
+    if not isinstance(audio_obj, dict):
+        raise ValueError(f"Unsupported audio object type: {type(audio_obj).__name__}")
+    if audio_obj.get("array") is not None:
+        return np.asarray(audio_obj["array"], dtype=np.float32), int(audio_obj.get("sampling_rate") or 16000)
+    source = io.BytesIO(audio_obj["bytes"]) if audio_obj.get("bytes") else audio_obj.get("path")
+    if not source:
+        raise ValueError("Missing audio array, bytes and path in row")
+    import soundfile
+
+    waveform, sample_rate = soundfile.read(source, dtype="float32", always_2d=False)
+    return np.asarray(waveform, dtype=np.float32), int(sample_rate)
+
+
+def _undecoded(ds: Any, column: str) -> Any:
+    """datasets>=4 decodes audio and video into torchcodec objects (or fails without torchcodec): ask for the raw bytes instead."""
+    from datasets import Audio, Video
+
+    try:
+        return ds.cast_column(column, Audio(decode=False) if column == "audio" else Video(decode=False))
+    except (KeyError, ValueError):                     # no such column in this dataset: its rows are read as they are
+        return ds
+
+
+def _load_hf_split(name: str, config: str | None, split: str, limit: int, raw_column: str = "") -> Iterable[dict[str, Any]]:
     from datasets import load_dataset
 
     if config:
         ds = load_dataset(name, config, split=split, streaming=True)
     else:
         ds = load_dataset(name, split=split, streaming=True)
+    if raw_column:
+        ds = _undecoded(ds, raw_column)
     count = 0
     for item in ds:
         yield dict(item)
@@ -327,13 +354,9 @@ def _collect_audio_rows(
         remaining = total_count - len(rows)
         limit = min(per_lang, remaining)
         try:
-            for idx, item in enumerate(_load_hf_split(name, config, split, limit)):
+            for idx, item in enumerate(_load_hf_split(name, config, split, limit, raw_column="audio")):
                 try:
-                    audio_obj = item.get("audio")
-                    if not isinstance(audio_obj, dict) or audio_obj.get("array") is None:
-                        raise ValueError("Missing audio array in row")
-                    wav_arr = audio_obj["array"]
-                    sample_rate = int(audio_obj.get("sampling_rate") or 16000)
+                    wav_arr, sample_rate = _audio_waveform(item.get("audio"))
                     tensor = _waveform_to_log_mel_80(wav_arr, sample_rate, frames)
                     row_uid = str(item.get("id") or f"{config}_{idx}_{sample_rate}")
                     row_id = _stable_id(f"audio_fleurs_{config}", row_uid)
@@ -359,13 +382,9 @@ def _collect_audio_rows(
         fb_name, fb_config, fb_split = AUDIO_FALLBACK_DATASET
         remaining = total_count - len(rows)
         try:
-            for idx, item in enumerate(_load_hf_split(fb_name, fb_config, fb_split, remaining)):
+            for idx, item in enumerate(_load_hf_split(fb_name, fb_config, fb_split, remaining, raw_column="audio")):
                 try:
-                    audio_obj = item.get("audio")
-                    if not isinstance(audio_obj, dict) or audio_obj.get("array") is None:
-                        raise ValueError("Missing audio array in row")
-                    wav_arr = audio_obj["array"]
-                    sample_rate = int(audio_obj.get("sampling_rate") or 16000)
+                    wav_arr, sample_rate = _audio_waveform(item.get("audio"))
                     tensor = _waveform_to_log_mel_80(wav_arr, sample_rate, frames)
                     row_uid = str(item.get("id") or f"ar_fb_{idx}_{sample_rate}")
                     row_id = _stable_id("audio_arabic_speech_corpus", row_uid)
@@ -565,7 +584,7 @@ def _collect_video_rows(
     name, config, split = VIDEO_DATASET
 
     try:
-        for idx, item in enumerate(_load_hf_split(name, config, split, total_count)):
+        for idx, item in enumerate(_load_hf_split(name, config, split, total_count, raw_column="video")):
             try:
                 video_obj = item.get("video")
                 if video_obj is None:

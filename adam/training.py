@@ -5,6 +5,7 @@ import hashlib
 import json
 import mmap
 import os
+import time
 from array import array
 import uuid
 from pathlib import Path
@@ -444,9 +445,41 @@ class AdamJointTrainer:
         self.parent_checkpoint_sha256 = result["checkpoint_sha256"]
         return result
 
+    @torch.no_grad()
+    def evaluate(self, loader: AdamMultiFamilyLoader, batches: int = 4) -> dict[str, float]:
+        """Held-out loss per family on the first `batches` of a VALIDATION loader. Reads only: no gradient, no EMA update, the data cursor of training is untouched."""
+        if loader.split == "train":
+            raise ValueError("evaluation needs a held-out loader")
+        rng = torch.get_rng_state()
+        cursor = loader.state_dict()
+        was_training = self.model.training
+        self.model.eval()
+        totals = {family: 0.0 for family in FAMILIES}
+        try:
+            torch.manual_seed(0)                       # the masked (T-LDM) terms draw the same masks every time: two readings are comparable
+            for _ in range(batches):
+                for family, batch in loader.next_joint_micro_batches(batch_size=1).items():
+                    if family in {"text", "tool"}: loss = self._language_loss(batch, include_tldm=False)
+                    elif family == "image": loss = self._image_loss(batch)
+                    elif family == "audio": loss = self._audio_loss(batch)
+                    else: loss = self._video_loss(batch)
+                    totals[family] += float(loss.detach().float())
+        finally:
+            loader.load_state_dict(cursor)
+            torch.set_rng_state(rng)
+            self.model.train(was_training)
+        return {family: total / batches for family, total in totals.items()}
+
+    def load_weights_only(self, checkpoint_path: str | Path) -> int:
+        """Keep the trained weights when the data or tokenizer changed: a fresh optimizer and data cursor, the step count goes on."""
+        payload = torch.load(Path(checkpoint_path), map_location="cpu", weights_only=True)
+        self.model.load_state_dict(payload["model"])
+        self.global_step = int(payload.get("global_step") or 0)
+        return self.global_step
+
     def train_steps(self, loader: AdamMultiFamilyLoader, steps: int, *,
                     checkpoint_dir: str | Path, checkpoint_every: int = 1,
-                    batch_size: int = 1) -> list[dict[str, Any]]:
+                    batch_size: int = 1, max_seconds: float = 0.0) -> list[dict[str, Any]]:
         """Run only after constructor approval; save resumable lineage at each interval."""
         if loader.split != "train" or loader.manifest.sha256 != self.manifest.sha256:
             raise ValueError("training requires the verified TRAIN loader for this exact manifest")
@@ -454,7 +487,13 @@ class AdamJointTrainer:
             raise ValueError("steps, checkpoint_every and batch_size must be positive")
         out = Path(checkpoint_dir).resolve(); out.mkdir(parents=True, exist_ok=True)
         history: list[dict[str, Any]] = []
+        started = time.monotonic()
         for index in range(steps):
+            if max_seconds and history and time.monotonic() - started >= max_seconds:
+                path = out / f"adam-step-{self.global_step:08d}.pt"       # stop on our own terms: a session killed from outside loses everything since the last save
+                if not path.exists():
+                    history[-1]["checkpoint"] = self.save(path, loader.state_dict())
+                break
             if not training_authorized(True):
                 raise PermissionError("training authorization was revoked; stopping before the next update")
             metrics = self.train_joint_step(loader.next_joint_micro_batches(batch_size=batch_size))
