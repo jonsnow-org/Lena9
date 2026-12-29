@@ -2,3 +2,6 @@ numpy>=1.26
 torch>=2.5
 tokenizers>=0.20
 soundfile>=0.12
+av>=12
+fsspec
+huggingface_hub
