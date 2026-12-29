@@ -136,11 +136,11 @@ def _audio_waveform(audio_obj: Any) -> tuple[np.ndarray, int]:
 
 def _undecoded(ds: Any, column: str) -> Any:
     """datasets>=4 decodes audio and video into torchcodec objects (or fails without torchcodec): ask for the raw bytes instead."""
-    from datasets import Audio, Video
-
     decode = getattr(ds, "decode", None)
     if callable(decode):                               # streaming sets: cast_column(decode=False) still decodes there
         return decode(False)
+    from datasets import Audio, Video
+
     try:
         return ds.cast_column(column, Audio(decode=False) if column == "audio" else Video(decode=False))
     except (KeyError, ValueError):                     # no such column in this dataset: its rows are read as they are
