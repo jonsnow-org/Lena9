@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import math
 import random
@@ -35,6 +36,7 @@ try:
     from onecore.v3 import OneCoreV3Config, OneCoreV3Model
 except ImportError:
     from onecore.v3 import OneCoreV3 as OneCoreV3Model, V3Config as OneCoreV3Config
+from onecore.v3.core import BOS, EOS
 
 from quantize_v3_int8_int4 import compress_state_dict
 from run_v3_sft_tool_alignment import (
@@ -509,6 +511,30 @@ def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, ma
     return tok.decode(gen_ids)
 
 
+def held_out(prompt: str, reply: str, one_in: int = 20) -> bool:
+    """Stable across rounds (a hash of the text, not the round's shuffle)."""
+    digest = hashlib.sha256((prompt + "\x00" + reply).encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % one_in == 0
+
+
+def split_pairs(hf_pairs: List[Tuple[str, str]], local_pairs: List[Tuple[str, str]], local_repeat: int,
+                val_size: int) -> Tuple[List[Tuple[str, str]], List[Tuple[str, str]]]:
+    """(train, validation). Duplicates are removed first; only training pairs are upsampled."""
+    unique_hf, unique_local = list(dict.fromkeys(hf_pairs)), list(dict.fromkeys(local_pairs))
+    held = [pair for pair in unique_hf + unique_local if held_out(*pair)]
+    held.sort(key=lambda pair: hashlib.sha256((pair[0] + pair[1]).encode("utf-8")).hexdigest())
+    train = [p for p in unique_hf if not held_out(*p)] + [p for p in unique_local if not held_out(*p)] * max(1, local_repeat)
+    return train, held[: max(0, val_size)]
+
+
+def load_resumed_weights(model: torch.nn.Module, state_dict: Dict[str, Any]) -> None:
+    """A checkpoint that does not fit the model must stop the round, not train from random weights."""
+    result = model.load_state_dict(state_dict, strict=False)
+    missing, unexpected = list(result.missing_keys), list(result.unexpected_keys)
+    if missing or unexpected:
+        raise RuntimeError(f"checkpoint does not fit the model: {len(missing)} missing {missing[:4]}, {len(unexpected)} unexpected {unexpected[:4]}")
+
+
 def main() -> None:
     t0 = time.time()
     parser = argparse.ArgumentParser()
@@ -554,7 +580,7 @@ def main() -> None:
 
     model = OneCoreV3Model(config).to(device)
     state_dict = payload.get("model_state_dict") or payload.get("model") or payload
-    model.load_state_dict(state_dict, strict=False)
+    load_resumed_weights(model, state_dict)
     model.train()
 
     # Assemble diverse multi-track pairs: balanced HF sources + upsampled local 10/10 tools + multimodal tracks
@@ -572,23 +598,24 @@ def main() -> None:
     source_counts["local_tools_multimodal_unique"] = len(local_pairs)
     source_counts["local_tools_multimodal_upsampled"] = len(local_pairs) * args.local_repeat
 
-    all_text_pairs = hf_pairs + (local_pairs * args.local_repeat)
-    random.Random(round_seed).shuffle(all_text_pairs)
+    # Held-out by the pair's own text, decided BEFORE upsampling: a pair held out once is never trained on, in this round or a later one
+    train_text, val_text = split_pairs(hf_pairs, local_pairs, args.local_repeat, args.val_size)
+    random.Random(round_seed).shuffle(train_text)
 
-    samples: List[Tuple[torch.Tensor, torch.Tensor]] = []
-    for prompt_text, reply_text in all_text_pairs:
-        p_ids = tok.encode(prompt_text).ids
-        r_ids = tok.encode(reply_text).ids
-        if not r_ids:
-            continue
-        ids, labels = build_masked_example(p_ids, r_ids, max_seq_len=args.max_seq_len)
-        if (labels != -100).sum().item() >= 2 and ids.numel() >= 3:
-            samples.append((ids, labels))
+    def encode_pairs(pairs: List[Tuple[str, str]]) -> List[Tuple[torch.Tensor, torch.Tensor]]:
+        out: List[Tuple[torch.Tensor, torch.Tensor]] = []
+        for prompt_text, reply_text in pairs:
+            p_ids = tok.encode(prompt_text).ids
+            r_ids = tok.encode(reply_text).ids
+            if not r_ids:
+                continue
+            ids, labels = build_masked_example(p_ids, r_ids, max_seq_len=args.max_seq_len,
+                                               bos_id=config.special_id(BOS), eos_id=config.special_id(EOS))
+            if (labels != -100).sum().item() >= 2 and ids.numel() >= 3:
+                out.append((ids, labels))
+        return out
 
-    # Fixed held-out validation split
-    val_size = min(max(0, args.val_size), max(0, len(samples) // 5))
-    val_samples = samples[:val_size]
-    train_samples = samples[val_size:] if val_size > 0 else samples
+    train_samples, val_samples = encode_pairs(train_text), encode_pairs(val_text)
     print(f"[sft split] train_samples={len(train_samples)} val_samples={len(val_samples)}")
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -596,7 +623,12 @@ def main() -> None:
     step = start_step
     losses: List[float] = []
     val_losses: List[Dict[str, Any]] = []
-    best_val_loss = float("inf")
+    args.best_ckpt.unlink(missing_ok=True)                 # only this round's own best may be copied out
+    # The round must beat where it started: before, the best of the round replaced the checkpoint even when every step made it worse
+    best_val_loss = compute_val_loss(model, val_samples, device)
+    if not math.isfinite(best_val_loss):
+        best_val_loss = float("inf")
+    print(f"[sft start] val_loss={best_val_loss:.4f}")
     running = 0.0
     running_n = 0
     optimizer.zero_grad(set_to_none=True)
@@ -689,22 +721,15 @@ def main() -> None:
             )
             print(f"[sft best saved] final step={step} val_loss={best_val_loss:.4f} -> {args.best_ckpt}")
 
-    # Copy best checkpoint to output checkpoint at end of training
+    # Copy the best checkpoint of the round; when nothing beat the start, the resumed checkpoint goes out unchanged
+    args.output_ckpt.parent.mkdir(parents=True, exist_ok=True)
     if args.best_ckpt.is_file():
-        args.output_ckpt.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(args.best_ckpt, args.output_ckpt)
         print(f"[sft final copy] copied {args.best_ckpt} -> {args.output_ckpt}")
     else:
-        best_val_loss = min(losses) if losses else float("nan")
-        save_v3_checkpoint_atomic(
-            args.output_ckpt,
-            model,
-            optimizer,
-            step=step,
-            best_loss=best_val_loss,
-            data_mode="sft_multitrack_v2",
-            config=config.to_dict() if hasattr(config, "to_dict") else raw_cfg,
-        )
+        if Path(ckpt_path).resolve() != args.output_ckpt.resolve():
+            shutil.copy2(ckpt_path, args.output_ckpt)
+        print(f"[sft no gain] no step beat val_loss={best_val_loss:.4f}: kept {ckpt_path}")
 
     best_loss = best_val_loss if math.isfinite(best_val_loss) else (min(losses) if losses else float("nan"))
 

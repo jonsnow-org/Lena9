@@ -95,10 +95,17 @@ def build_masked_example(
     response_ids: List[int],
     max_seq_len: int = 512,
     ignore_index: int = -100,
+    bos_id: int | None = None,
+    eos_id: int | None = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Concatenate prompt + response and mask prompt tokens with ignore_index (-100)."""
-    ids = (prompt_ids + response_ids)[:max_seq_len]
-    labels = ([ignore_index] * len(prompt_ids) + response_ids)[:max_seq_len]
+    """Concatenate prompt + response and mask prompt tokens with ignore_index (-100).
+
+    `bos_id` / `eos_id` are the model's control ids: inference starts every prompt with BOS and stops at EOS, so SFT must show both or the
+    model is never taught to stop. A response cut by `max_seq_len` gets no EOS."""
+    head = [] if bos_id is None else [bos_id]
+    tail = [] if eos_id is None else [eos_id]
+    ids = (head + prompt_ids + response_ids + tail)[:max_seq_len]
+    labels = ([ignore_index] * (len(head) + len(prompt_ids)) + response_ids + tail)[:max_seq_len]
     return torch.tensor(ids, dtype=torch.long), torch.tensor(labels, dtype=torch.long)
 
 
