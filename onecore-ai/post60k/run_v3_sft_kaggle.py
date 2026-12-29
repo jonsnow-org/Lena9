@@ -491,9 +491,12 @@ def compute_val_loss(
 
 
 @torch.no_grad()
-def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48, repetition_penalty: float = 1.18) -> str:
+def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, max_new_tokens: int = 48, repetition_penalty: float = 1.18,
+                  bos_id: Optional[int] = None, eos_id: Optional[int] = None) -> str:
     model.eval()
     ids = tok.encode(prompt).ids[:256]
+    if bos_id is not None:
+        ids = [bos_id] + ids                                # as in training
     x = torch.tensor([ids], dtype=torch.long, device=device)
     for _ in range(max_new_tokens):
         logits = extract_logits(model(x[:, -256:]))
@@ -505,6 +508,8 @@ def greedy_sample(model: torch.nn.Module, tok: Any, prompt: str, device: str, ma
                 else:
                     next_logits[tid] *= repetition_penalty
         next_id = int(torch.argmax(next_logits).item())
+        if next_id == eos_id:
+            break
         x = torch.cat([x, torch.tensor([[next_id]], dtype=torch.long, device=device)], dim=1)
     model.train()
     gen_ids = x[0, len(ids):].tolist()
@@ -527,12 +532,19 @@ def split_pairs(hf_pairs: List[Tuple[str, str]], local_pairs: List[Tuple[str, st
     return train, held[: max(0, val_size)]
 
 
-def load_resumed_weights(model: torch.nn.Module, state_dict: Dict[str, Any]) -> None:
-    """A checkpoint that does not fit the model must stop the round, not train from random weights."""
+def load_resumed_weights(model: torch.nn.Module, state_dict: Dict[str, Any], min_loaded: float = 0.9) -> None:
+    """A checkpoint that mostly does not fit must stop the round (it would train from random weights); a small difference is
+    reported and training goes on."""
+    own = model.state_dict()
     result = model.load_state_dict(state_dict, strict=False)
     missing, unexpected = list(result.missing_keys), list(result.unexpected_keys)
+    total = sum(v.numel() for v in own.values()) or 1
+    loaded = 1.0 - sum(own[k].numel() for k in missing) / total
+    detail = f"{loaded:.1%} loaded, {len(missing)} missing {missing[:4]}, {len(unexpected)} unexpected {unexpected[:4]}"
+    if loaded < min_loaded:
+        raise RuntimeError(f"checkpoint does not fit the model: {detail}")
     if missing or unexpected:
-        raise RuntimeError(f"checkpoint does not fit the model: {len(missing)} missing {missing[:4]}, {len(unexpected)} unexpected {unexpected[:4]}")
+        print(f"[sft warning] checkpoint differs from the model: {detail}")
 
 
 def main() -> None:
@@ -569,8 +581,9 @@ def main() -> None:
 
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     start_step = int(payload.get("global_step") or payload.get("step") or 0)
-    round_seed = args.seed + start_step
-    skip_offset = max(0, start_step - 60000)
+    rounds_without_gain = int(payload.get("sft_rounds_without_gain") or 0)   # the step stands still then, so the data must still move
+    round_seed = args.seed + start_step + 1000 * rounds_without_gain
+    skip_offset = max(0, start_step - 60000) + 1000 * rounds_without_gain
     raw_cfg = payload.get("config") or {}
     config = (
         OneCoreV3Config.from_dict(raw_cfg)
@@ -727,8 +740,9 @@ def main() -> None:
         shutil.copy2(args.best_ckpt, args.output_ckpt)
         print(f"[sft final copy] copied {args.best_ckpt} -> {args.output_ckpt}")
     else:
-        if Path(ckpt_path).resolve() != args.output_ckpt.resolve():
-            shutil.copy2(ckpt_path, args.output_ckpt)
+        tmp = args.output_ckpt.with_suffix(args.output_ckpt.suffix + ".tmp")
+        torch.save({**payload, "sft_rounds_without_gain": rounds_without_gain + 1}, tmp)
+        tmp.replace(args.output_ckpt)
         print(f"[sft no gain] no step beat val_loss={best_val_loss:.4f}: kept {ckpt_path}")
 
     best_loss = best_val_loss if math.isfinite(best_val_loss) else (min(losses) if losses else float("nan"))
@@ -742,7 +756,7 @@ def main() -> None:
         "file_export": "User: صدّر تقرير الأداء التالي إلى ملف Markdown باسم report.md.\nAssistant:",
         "subagent": "User: خطط لتفويض مهمتين متوازيتين لوكلاء فرعيين بحد عمق أقصى 2.\nAssistant:",
     }
-    generations = {k: greedy_sample(model, tok, v, device=device) for k, v in test_prompts.items()}
+    generations = {k: greedy_sample(model, tok, v, device=device, bos_id=config.special_id(BOS), eos_id=config.special_id(EOS)) for k, v in test_prompts.items()}
 
     _, q8 = compress_state_dict(model.state_dict(), mode="int8")
     _, q4 = compress_state_dict(model.state_dict(), mode="int4", group_size=128)
@@ -757,7 +771,7 @@ def main() -> None:
         "lr": args.lr,
         "grad_accum": args.grad_accum,
         "source_counts": source_counts,
-        "num_pairs": len(samples),
+        "num_pairs": len(train_samples) + len(val_samples),
         "train_pairs": len(train_samples),
         "val_size": len(val_samples),
         "start_loss": round(losses[0], 6) if losses else None,
