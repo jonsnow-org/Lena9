@@ -14,6 +14,7 @@ import glob
 import hashlib
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -470,7 +471,7 @@ def compute_val_loss(
     for ids, labels in val_samples:
         x = ids.unsqueeze(0).to(device)
         y = labels.unsqueeze(0).to(device)
-        if device == "cuda":
+        if str(device).startswith("cuda"):
             with torch.amp.autocast("cuda", dtype=torch.float16):
                 logits = extract_logits(model(x))
                 shift_logits = logits[:, :-1, :].contiguous()
@@ -553,6 +554,31 @@ def load_resumed_weights(model: torch.nn.Module, state_dict: Dict[str, Any], min
         print(f"[sft warning] checkpoint differs from the model: {detail}")
 
 
+def _detect_training_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda"), "cuda", None
+    if os.environ.get("USE_TPU", "1") != "0" and (
+        os.environ.get("PJRT_DEVICE", "").upper() == "TPU"
+        or os.environ.get("TPU_NAME")
+        or os.environ.get("KAGGLE_TPU")
+        or os.path.exists("/dev/accel0")
+    ):
+        try:
+            import torch_xla.core.xla_model as xm  # type: ignore
+            return xm.xla_device(), "tpu", xm
+        except Exception as exc:
+            print(f"[sft device] TPU present/requested but torch_xla unavailable ({exc}); using cpu", flush=True)
+    return torch.device("cpu"), "cpu", None
+
+
+def _pad_for_xla(ids: torch.Tensor, labels: torch.Tensor, seq_len: int, pad_id: int):
+    cur = int(ids.shape[0])
+    if cur >= seq_len:
+        return ids[:seq_len], labels[:seq_len]
+    pad_n = seq_len - cur
+    return F.pad(ids, (0, pad_n), value=pad_id), F.pad(labels, (0, pad_n), value=-100)
+
+
 def main() -> None:
     t0 = time.time()
     parser = argparse.ArgumentParser()
@@ -578,7 +604,8 @@ def main() -> None:
     if summary["errors"] or summary["missing_tools"]:
         raise RuntimeError(f"Invalid SFT dataset: {summary}")
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device, device_kind, xm = _detect_training_device()
+    print(f"[sft device] kind={device_kind} device={device}", flush=True)
     ckpt_path = args.checkpoint or find_latest_checkpoint()
     tok_path = args.tokenizer or find_tokenizer_file()
 
@@ -660,9 +687,11 @@ def main() -> None:
             lr_now = args.lr * (0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress)))
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_now
+            if device_kind == "tpu":
+                ids, labels = _pad_for_xla(ids, labels, args.max_seq_len, 0)
             x = ids.unsqueeze(0).to(device)
             y = labels.unsqueeze(0).to(device)
-            if device == "cuda":
+            if str(device).startswith("cuda"):
                 with torch.amp.autocast("cuda", dtype=torch.float16):
                     logits = extract_logits(model(x))
                     shift_logits = logits[:, :-1, :].contiguous()
@@ -687,7 +716,10 @@ def main() -> None:
                 running_n += 1
             if (micro_idx + 1) % args.grad_accum == 0 or (micro_idx + 1) == total_micro:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-                optimizer.step()
+                if xm is not None:
+                    xm.optimizer_step(optimizer, barrier=True)
+                else:
+                    optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
                 if running_n:
                     avg_loss = running / running_n
@@ -703,6 +735,8 @@ def main() -> None:
                             print(f"[sft val step {step}] val_loss={v_loss:.4f} best_val={best_val_loss:.4f} elapsed_min={elapsed_min:.1f}")
                             if v_loss < best_val_loss:
                                 best_val_loss = v_loss
+                                if xm is not None:
+                                    xm.mark_step()
                                 save_v3_checkpoint_atomic(
                                     args.best_ckpt,
                                     model,
@@ -729,6 +763,8 @@ def main() -> None:
         print(f"[sft final val] step={step} val_loss={final_val_loss:.4f} best_val={best_val_loss:.4f}")
         if final_val_loss < best_val_loss:
             best_val_loss = final_val_loss
+            if xm is not None:
+                xm.mark_step()
             save_v3_checkpoint_atomic(
                 args.best_ckpt,
                 model,
