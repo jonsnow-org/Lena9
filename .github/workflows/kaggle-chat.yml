@@ -66,7 +66,7 @@ jobs:
                   "mahasyaan/onecore-v3-checkpoint-v43",
               ],
               "competition_sources": [],
-              "kernel_sources": ["mahasyaan/onecore-v3-training"],
+              "kernel_sources": ["mahasyaan/onecore-v3-training", "mahasyaan/onecore-v3-sft"],
               "model_sources": [],
           }
           (out / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
