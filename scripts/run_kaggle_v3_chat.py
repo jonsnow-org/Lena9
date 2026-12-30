@@ -50,34 +50,17 @@ def sha256_file(path: Path) -> str:
 
 
 def find_highest_checkpoint() -> Path:
-    candidates: list[Path] = []
-    for pattern in (
-        f"/kaggle/input/**/{CHECKPOINT_NAME}",
-        f"/kaggle/working/**/{CHECKPOINT_NAME}",
-        str(Path("/kaggle/working") / CHECKPOINT_NAME),
-    ):
-        for match in glob.glob(pattern, recursive=True):
-            p = Path(match)
-            if p.is_file() and p not in candidates:
-                candidates.append(p)
-    if not candidates:
-        raise FileNotFoundError(f"Could not locate {CHECKPOINT_NAME} in /kaggle/input/** or /kaggle/working")
-
-    best_path = candidates[0]
-    best_key = (-1, -1.0)
-    for p in candidates:
-        step = -1
-        try:
-            meta = torch.load(p, map_location="cpu", weights_only=False)
-            if isinstance(meta, dict):
-                step = int(meta.get("global_step") or meta.get("step") or 0)
-        except Exception:
-            step = -1
-        key = (step, p.stat().st_mtime)
-        if key > best_key:
-            best_key = key
-            best_path = p
-    return best_path
+    priority_names = ("onecore_v3_sft_best.pt", "onecore_v3_sft_checkpoint.pt", "onecore_v3_kaggle_checkpoint.pt")
+    for name in priority_names:
+        candidates: list[Path] = []
+        for pattern in (f"/kaggle/input/**/{name}", f"/kaggle/working/**/{name}", str(Path("/kaggle/working") / name)):
+            for match in glob.glob(pattern, recursive=True):
+                p = Path(match)
+                if p.is_file() and p not in candidates:
+                    candidates.append(p)
+        if candidates:
+            return max(candidates, key=lambda p: p.stat().st_mtime)
+    raise FileNotFoundError(f"Could not locate any of {priority_names} in /kaggle/input/** or /kaggle/working")
 
 
 def find_tokenizer_file() -> Path:
