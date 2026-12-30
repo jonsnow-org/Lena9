@@ -28,6 +28,24 @@ def _sha256_file(path: Path) -> str:
             digest.update(chunk)
     return digest.hexdigest()
 
+def _detect_adam_device(device=None):
+    if device is not None:
+        return torch.device(device), None
+    if torch.cuda.is_available():
+        return torch.device("cuda"), None
+    if os.environ.get("USE_TPU", "1") != "0" and (
+        os.environ.get("PJRT_DEVICE", "").upper() == "TPU"
+        or os.environ.get("TPU_NAME")
+        or os.environ.get("KAGGLE_TPU")
+        or os.path.exists("/dev/accel0")
+    ):
+        try:
+            import torch_xla.core.xla_model as xm  # type: ignore
+            return xm.xla_device(), xm
+        except Exception as exc:
+            print(f"[ADAM][DEVICE] TPU present/requested but torch_xla unavailable ({exc}); using cpu", flush=True)
+    return torch.device("cpu"), None
+
 
 class AdamManifest:
     """Verify JSONL rows, ownership labels, row counts, and file digests for all splits."""
@@ -287,7 +305,8 @@ class AdamJointTrainer:
         self.model, self.manifest, self.tokenizer = model, manifest, tokenizer
         self.tokenizer_sha256, self.max_grad_norm = tokenizer.sha256, max_grad_norm
         self.run_id, self.session, self.parent_checkpoint_sha256 = uuid.uuid4().hex, 1, None
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu")); self.model.to(self.device)
+        self.device, self._xm = _detect_adam_device(device); self.model.to(self.device)
+        print(f"[ADAM][DEVICE] device={self.device} xla={self._xm is not None}", flush=True)
         try:
             self.optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate, betas=(0.9, 0.95),
                                                 eps=1e-8, weight_decay=weight_decay,
@@ -408,7 +427,11 @@ class AdamJointTrainer:
             old_scale = self.scaler.get_scale(); self.scaler.step(self.optimizer); self.scaler.update()
             did_update = self.scaler.get_scale() >= old_scale
         else:
-            self.optimizer.step(); did_update = True
+            if self._xm is not None:
+                self._xm.optimizer_step(self.optimizer, barrier=True)
+            else:
+                self.optimizer.step()
+            did_update = True
         if did_update:
             self.model.update_ema_teacher(); self.scheduler.step(); self.global_step += 1
         return {"global_step": self.global_step, "losses": {k: float(v.cpu()) for k, v in losses.items()},
@@ -418,6 +441,8 @@ class AdamJointTrainer:
                 "skipped_overflow_step": not did_update, "family_order": list(FAMILIES), "jepa_loss": self._last_jepa_loss, "tldm_loss": self._last_tldm_loss}
 
     def save(self, path: str | Path, data_state: Mapping[str, Any]) -> dict[str, Any]:
+        if self._xm is not None:
+            self._xm.mark_step()
         meta = save_checkpoint(
             path, self.model, self.optimizer, tokenizer_sha256=self.tokenizer_sha256,
             manifest_sha256=self.manifest.sha256, global_step=self.global_step,
