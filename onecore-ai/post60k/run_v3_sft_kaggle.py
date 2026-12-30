@@ -201,6 +201,7 @@ def collect_hf_pairs(
         filter_hashtags: bool = True,
     ) -> None:
         try:
+            print(f"[sft data] loading {tag} ({ds_name}, limit={limit})...", flush=True)
             ds = load_dataset(ds_name, split=split, streaming=True)
             shuffled = False
             try:
@@ -230,6 +231,7 @@ def collect_hf_pairs(
                 n += 1
             counts[tag] = n
             filtered_out[tag] = n_filtered
+            print(f"[sft data] {tag}: added={n} (total={len(collected)})", flush=True)
         except Exception as exc:
             counts[f"{tag}_error"] = 0
             print(f"[warn] Could not load {ds_name}: {exc}")
@@ -269,6 +271,7 @@ def collect_hf_pairs(
     # Arabic Wikipedia (20231101.ar, streaming short encyclopedic facts)
     wiki_limit = default_limits["wikipedia_ar"]
     try:
+        print(f"[sft data] loading wikipedia_ar (wikimedia/wikipedia, limit={wiki_limit})...", flush=True)
         ds = load_dataset("wikimedia/wikipedia", "20231101.ar", split="train", streaming=True)
         shuffled = False
         try:
@@ -310,6 +313,7 @@ def collect_hf_pairs(
             n += 1
         counts["wikipedia_ar"] = n
         filtered_out["wikipedia_ar"] = n_filtered
+        print(f"[sft data] wikipedia_ar: added={n} (total={len(collected)})", flush=True)
     except Exception as exc:
         counts["wikipedia_ar_error"] = 0
         print(f"[warn] Could not load wikimedia/wikipedia (20231101.ar): {exc}")
@@ -317,6 +321,7 @@ def collect_hf_pairs(
     # GSM8K math/reasoning
     gsm_limit = default_limits["gsm8k"]
     try:
+        print(f"[sft data] loading gsm8k (openai/gsm8k, limit={gsm_limit})...", flush=True)
         ds = load_dataset("openai/gsm8k", "main", split="train", streaming=True)
         shuffled = False
         try:
@@ -345,6 +350,7 @@ def collect_hf_pairs(
             n += 1
         counts["gsm8k"] = n
         filtered_out["gsm8k"] = n_filtered
+        print(f"[sft data] gsm8k: added={n} (total={len(collected)})", flush=True)
     except Exception as exc:
         counts["gsm8k_error"] = 0
         print(f"[warn] Could not load openai/gsm8k: {exc}")
