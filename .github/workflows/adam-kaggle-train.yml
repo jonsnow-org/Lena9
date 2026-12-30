@@ -265,14 +265,14 @@ jobs:
               echo "GPU kernel remained QUEUED after 180s ($LAST_STATUS). Proceeding with automatic CPU fallback."
             fi
           fi
-
-          if [ "$gpu_ok" = "false" ]; then
+          tpu_ok=false; if [ "$gpu_ok" = "false" ]; then echo "GPU unavailable. Trying TPU v5e-8..."; python3 -c 'import json; d=json.load(open("kernel-metadata.json")); d.update({"enable_gpu":False,"enable_tpu":True,"machine_shape":"TpuV5E8","docker_image_pinning_type":"latest"}); [d.pop(k,None) for k in ("docker_image","accelerator","isGpuEnabled","is_gpu_enabled")]; json.dump(d,open("kernel-metadata.json","w"),indent=2)'; TPU_PUSH_RC=0; TPU_PUSH_OUT=$(kaggle kernels push -p . 2>&1) || TPU_PUSH_RC=$?; echo "TPU push (rc=$TPU_PUSH_RC): $TPU_PUSH_OUT"; if [ "$TPU_PUSH_RC" -eq 0 ] && ! echo "$TPU_PUSH_OUT" | grep -qiE "error|quota|failed|refused"; then TPU_STATUS=""; for i in $(seq 1 6); do sleep 30; TPU_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true); echo "Kaggle TPU status ($((i*30))s): $TPU_STATUS"; if echo "$TPU_STATUS" | grep -qiE "running|complete|queued"; then tpu_ok=true; break; elif echo "$TPU_STATUS" | grep -qiE "error|failed|cancel"; then tpu_ok=false; break; fi; done; fi; fi
+          if [ "$gpu_ok" = "false" ]; [ "$gpu_ok" = "false" ]  && [ "$tpu_ok" = "false" ]; then
             echo "GPU quota exhausted, unavailable, or stuck in QUEUED. Falling back to CPU..."
             python3 - <<'PY'
           import json
           with open("kernel-metadata.json", "r", encoding="utf-8") as f:
               d = json.load(f)
-          d["enable_gpu"] = False
+          d["enable_gpu"] = False; d["enable_tpu"] = False
           d.pop("accelerator", None)
           d.pop("machine_shape", None)
           d.pop("isGpuEnabled", None)
