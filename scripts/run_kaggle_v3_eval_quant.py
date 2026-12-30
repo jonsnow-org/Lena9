@@ -72,6 +72,61 @@ def find_thresholds_path() -> Path:
             return candidate
     raise FileNotFoundError("promotion-thresholds.json not found in onecore-ai")
 
+def _audit_tools_and_modalities() -> dict[str, object]:
+    audit: dict[str, object] = {
+        "expected_tool_count": 14,
+        "allowed_count": 0,
+        "registered_count": 0,
+        "missing_tools": [],
+        "offline_checks": {},
+        "multimodal_imports": {},
+    }
+    try:
+        import onecore.v3.tool_runtime as tool_runtime
+
+        allowed = list(getattr(tool_runtime, "ALLOWED_TOOLS", ()))
+        registry = getattr(tool_runtime, "TOOL_REGISTRY", None)
+        execute_fn = getattr(tool_runtime, "execute_tool_call", None)
+        registered = set(registry.keys()) if isinstance(registry, dict) else set()
+        audit["allowed_count"] = len(allowed)
+        audit["registered_count"] = len(registered)
+        audit["missing_tools"] = sorted(set(allowed) - registered) if registered else []
+
+        sample_calls = {
+            "arabic_check": {"text": "مرحبا"},
+            "json_extract": {"text": '{"ok": true}', "key": "ok"},
+            "current_datetime": {},
+            "environment_status": {},
+        }
+        offline_checks: dict[str, object] = {}
+        for tool_name, args in sample_calls.items():
+            try:
+                if callable(execute_fn):
+                    res = execute_fn(tool_name, args)
+                elif isinstance(registry, dict) and callable(registry.get(tool_name)):
+                    res = registry[tool_name](**args)
+                else:
+                    offline_checks[tool_name] = {"ok": False, "error": "tool_not_available"}
+                    continue
+                ok = bool(res.get("ok", True)) if isinstance(res, dict) else (res is not None)
+                offline_checks[tool_name] = {"ok": ok}
+            except Exception as exc:
+                offline_checks[tool_name] = {"ok": False, "error": str(exc)}
+        audit["offline_checks"] = offline_checks
+    except Exception as exc:
+        audit["tool_runtime_error"] = str(exc)
+
+    mm_imports: dict[str, str] = {}
+    for mod_name in ("onecore.v3.vision", "onecore.v3.audio", "onecore.v3.video"):
+        try:
+            __import__(mod_name)
+            mm_imports[mod_name] = "ok"
+        except Exception as exc:
+            mm_imports[mod_name] = f"error: {exc}"
+    audit["multimodal_imports"] = mm_imports
+    return audit
+
+
 
 def main() -> None:
     configure_cpu_runtime()
@@ -170,6 +225,7 @@ def main() -> None:
         for item in sample_generations
     )
     report = {
+        "coverage_audit": _audit_tools_and_modalities(),
         "tool_trace_calls": tool_trace_calls,
         "tool_schema_valid": tool_schema_valid,
         "checkpoint_path": str(ckpt_path),
