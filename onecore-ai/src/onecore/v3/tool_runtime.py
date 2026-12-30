@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-ALLOWED_TOOLS = frozenset({"export_file", "delegate_thread", "arabic_check", "ground_cite", "math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability", "app_scaffold"})
+ALLOWED_TOOLS = frozenset({"export_file", "delegate_thread", "arabic_check", "ground_cite", "math_eval", "json_extract", "text_stats", "current_datetime", "web_search", "knowledge_save", "knowledge_recall", "environment_status", "request_capability", "app_scaffold", "browser_session", "request_user_takeover"})
 
 _BIN_OPS: dict[type[ast.operator], Callable[[float | int, float | int], float | int]] = {
     ast.Add: operator.add,
@@ -584,6 +584,23 @@ def arabic_check(text: str) -> dict[str, Any]:
     return {"ok": len(issues) == 0, "issue_count": len(issues), "issues": issues}
 
 
+def _tool_browser_session(args: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
+    from onecore.v3.browser_agent import handle_browser_tool_call
+
+    payload = dict(args) if isinstance(args, dict) else {}
+    payload.update(kwargs)
+    return handle_browser_tool_call(payload)
+
+
+def _tool_request_user_takeover(args: dict[str, Any] | None = None, **kwargs: Any) -> dict[str, Any]:
+    from onecore.v3.browser_agent import handle_browser_tool_call
+
+    payload = dict(args) if isinstance(args, dict) else {}
+    payload.update(kwargs)
+    payload["action"] = "request_user_takeover"
+    return handle_browser_tool_call(payload)
+
+
 TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "math_eval": math_eval,
     "json_extract": json_extract,
@@ -599,6 +616,8 @@ TOOL_REGISTRY: dict[str, Callable[..., Any]] = {
     "delegate_thread": delegate_thread,
     "arabic_check": arabic_check,
     "ground_cite": ground_cite,
+    "browser_session": _tool_browser_session,
+    "request_user_takeover": _tool_request_user_takeover,
 }
 
 
