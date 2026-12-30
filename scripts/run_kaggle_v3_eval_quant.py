@@ -102,7 +102,7 @@ def _audit_tools_and_modalities() -> dict[str, object]:
         for tool_name, args in sample_calls.items():
             try:
                 if callable(execute_fn):
-                    res = execute_fn(tool_name, args)
+                    res = execute_fn({"tool": tool_name, "arguments": args})
                 elif isinstance(registry, dict) and callable(registry.get(tool_name)):
                     res = registry[tool_name](**args)
                 else:
