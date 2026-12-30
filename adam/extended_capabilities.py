@@ -1,29 +1,47 @@
 """Isolated clean-room extended capabilities for Adam (zero imports from onecore-ai).
 
 Provides safe file export (txt/md/csv/json/html), bounded sub-agent thread planning,
-offline Arabic proofreading diagnostics, and inline grounding citation formatting.
+offline Arabic proofreading diagnostics, inline grounding citation formatting,
+and isolated interactive browser / user takeover helpers.
 """
 from __future__ import annotations
 
 import csv
 import hashlib
 import io
+import ipaddress
 import json
 import re
+import secrets
 from pathlib import Path
 from typing import Any, Dict, List
+from urllib.parse import urlparse
 
 ADAM_EXTENDED_TOOLS = (
     "export_file",
     "delegate_thread",
     "arabic_check",
     "ground_cite",
+    "browser_session",
+    "request_user_takeover",
 )
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TEXT_FORMATS = {"txt", "md", "csv", "json", "html"}
 _BINARY_FORMATS = {"pdf", "docx", "xlsx", "pptx"}
 _MAX_BYTES = 2 * 1024 * 1024
+_BLOCKED_HOSTS = {"localhost", "metadata.google.internal", "169.254.169.254"}
+_SENSITIVE_FIELD_RE = re.compile(r"\b(password|passwd|otp|cvv|cvc|secret|token)\b", re.IGNORECASE)
+_ALLOWED_BROWSER_ACTIONS = {
+    "open_url",
+    "snapshot",
+    "click",
+    "type",
+    "scroll",
+    "request_user_takeover",
+    "resume",
+    "close",
+}
 
 
 def export_file(filename: str, fmt: str, content: Any, output_dir: Path | str = "/tmp/adam_exports") -> Dict[str, Any]:
@@ -92,3 +110,69 @@ def ground_cite(claim: str, sources: List[Dict[str, str]]) -> Dict[str, Any]:
         return {"ok": False, "error": "claim_and_valid_sources_required"}
     markers = "".join(f"[{r['id']}]" for r in refs)
     return {"ok": True, "cited_text": f"{claim.strip()} {markers}", "sources": refs}
+
+
+def validate_adam_browser_url(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw:
+        raise ValueError("url_required")
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("https_only")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("invalid_host")
+    if host in _BLOCKED_HOSTS or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError("blocked_host")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast):
+        raise ValueError("blocked_ip")
+    return raw
+
+
+def handle_adam_browser_session(arguments: dict) -> dict:
+    args = dict(arguments or {})
+    action = str(args.get("action") or "").strip().lower()
+    if action not in _ALLOWED_BROWSER_ACTIONS:
+        return {"ok": False, "error": "unsupported_action", "action": action}
+
+    if action == "request_user_takeover":
+        return {
+            "ok": True,
+            "status": "user_takeover_required",
+            "reason": str(args.get("reason") or "manual_user_action_required"),
+            "resume_token": secrets.token_urlsafe(24),
+            "never_request_credentials_in_chat": True,
+            "host_driver_required": True,
+        }
+
+    if action == "open_url":
+        try:
+            safe_url = validate_adam_browser_url(str(args.get("url") or ""))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {"ok": True, "action": "open_url", "url": safe_url, "host_driver_required": True}
+
+    if action == "type":
+        target = " ".join(str(args.get(k) or "") for k in ("selector", "field", "name", "label", "text"))
+        if _SENSITIVE_FIELD_RE.search(target):
+            return {
+                "ok": True,
+                "status": "user_takeover_required",
+                "reason": "sensitive_input_blocked",
+                "resume_token": secrets.token_urlsafe(24),
+                "never_request_credentials_in_chat": True,
+                "host_driver_required": True,
+            }
+        return {"ok": True, "action": "type", "selector": str(args.get("selector") or ""), "host_driver_required": True}
+
+    return {"ok": True, "action": action, "host_driver_required": True}
+
+
+def handle_adam_request_user_takeover(arguments: dict) -> dict:
+    payload = dict(arguments or {})
+    payload["action"] = "request_user_takeover"
+    return handle_adam_browser_session(payload)
