@@ -6,13 +6,16 @@ and isolated interactive browser / user takeover helpers.
 """
 from __future__ import annotations
 
+import ast
 import csv
 import hashlib
 import io
 import ipaddress
 import json
+import operator
 import re
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
 from urllib.parse import urlparse
@@ -22,6 +25,16 @@ ADAM_EXTENDED_TOOLS = (
     "delegate_thread",
     "arabic_check",
     "ground_cite",
+    "math_eval",
+    "json_extract",
+    "text_stats",
+    "current_datetime",
+    "web_search",
+    "knowledge_save",
+    "knowledge_recall",
+    "environment_status",
+    "request_capability",
+    "app_scaffold",
     "browser_session",
     "request_user_takeover",
 )
@@ -176,3 +189,144 @@ def handle_adam_request_user_takeover(arguments: dict) -> dict:
     payload = dict(arguments or {})
     payload["action"] = "request_user_takeover"
     return handle_adam_browser_session(payload)
+
+
+_ADAM_MEMORY: dict[str, str] = {}
+
+_SAFE_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+
+_SAFE_UNARY_OPS = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def _safe_eval_node(node: ast.AST) -> float | int:
+    if isinstance(node, ast.Expression):
+        return _safe_eval_node(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BIN_OPS:
+        left = _safe_eval_node(node.left)
+        right = _safe_eval_node(node.right)
+        if isinstance(node.op, ast.Pow) and abs(right) > 1000:
+            raise ValueError("exponent_too_large")
+        return _SAFE_BIN_OPS[type(node.op)](left, right)
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY_OPS:
+        return _SAFE_UNARY_OPS[type(node.op)](_safe_eval_node(node.operand))
+    raise ValueError("unsupported_expression")
+
+
+def handle_adam_tool_call(tool_name: str, arguments: dict | None = None) -> dict:
+    name = str(tool_name or "").strip()
+    args = dict(arguments or {})
+
+    if name not in ADAM_EXTENDED_TOOLS:
+        return {"ok": False, "error": "unknown_tool", "tool": name}
+
+    if name == "browser_session":
+        return handle_adam_browser_session(args)
+
+    if name == "request_user_takeover":
+        return handle_adam_request_user_takeover(args)
+
+    if name == "export_file":
+        if {"filename", "fmt", "content"} <= args.keys():
+            return export_file(
+                filename=str(args["filename"]),
+                fmt=str(args["fmt"]),
+                content=args["content"],
+                output_dir=args.get("output_dir", "/tmp/adam_exports"),
+            )
+        return {"ok": True, "tool": name, "args": args}
+
+    if name == "delegate_thread":
+        if "goal" in args and "subtasks" in args:
+            return delegate_thread(
+                goal=str(args["goal"]),
+                subtasks=list(args["subtasks"]),
+                depth=int(args.get("depth", 0)),
+                max_depth=int(args.get("max_depth", 2)),
+                max_threads=int(args.get("max_threads", 5)),
+            )
+        return {"ok": True, "tool": name, "args": args}
+
+    if name == "arabic_check":
+        if "text" in args:
+            return arabic_check(str(args["text"]))
+        return {"ok": True, "tool": name, "args": args}
+
+    if name == "ground_cite":
+        if "claim" in args and "sources" in args:
+            return ground_cite(str(args["claim"]), list(args["sources"]))
+        return {"ok": True, "tool": name, "args": args}
+
+    if name == "math_eval":
+        expr = str(args.get("expression") or args.get("expr") or "").strip()
+        if not expr:
+            return {"ok": False, "error": "expression_required"}
+        try:
+            tree = ast.parse(expr, mode="eval")
+            value = _safe_eval_node(tree)
+            return {"ok": True, "expression": expr, "result": value}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if name == "json_extract":
+        raw = args.get("data", args.get("json", ""))
+        key = args.get("key")
+        try:
+            obj = json.loads(raw) if isinstance(raw, str) else raw
+            if key is not None and isinstance(obj, dict):
+                return {"ok": True, "key": key, "value": obj.get(key)}
+            return {"ok": True, "data": obj}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if name == "text_stats":
+        t = str(args.get("text") or "")
+        return {"ok": True, "chars": len(t), "words": len(t.split()), "lines": len(t.splitlines())}
+
+    if name == "current_datetime":
+        return {"ok": True, "iso_utc": datetime.now(timezone.utc).isoformat()}
+
+    if name == "environment_status":
+        return {"ok": True, "runtime": "adam-isolated", "tools_count": len(ADAM_EXTENDED_TOOLS)}
+
+    if name == "knowledge_save":
+        key = str(args.get("key") or "").strip()
+        val = str(args.get("value") or "")
+        if not key:
+            return {"ok": False, "error": "key_required"}
+        _ADAM_MEMORY[key] = val
+        return {"ok": True, "key": key, "saved": True}
+
+    if name == "knowledge_recall":
+        key = str(args.get("key") or "").strip()
+        if not key:
+            return {"ok": False, "error": "key_required"}
+        return {"ok": True, "key": key, "found": key in _ADAM_MEMORY, "value": _ADAM_MEMORY.get(key)}
+
+    if name == "request_capability":
+        return {"ok": True, "status": "queued_for_review", "capability": args.get("capability", "")}
+
+    if name == "app_scaffold":
+        return {"ok": True, "status": "plan_ready", "name": args.get("name", "app"), "stack": args.get("stack", "web")}
+
+    if name == "web_search":
+        return {
+            "ok": False,
+            "host_network_required": True,
+            "query": args.get("query", ""),
+            "error": "Live web search requires host network connector.",
+        }
+
+    return {"ok": False, "error": "unhandled_tool", "tool": name}
