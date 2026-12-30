@@ -51,7 +51,7 @@ jobs:
           esac
           kaggle --version
 
-      - name: Push SFT kernel (GPU first, auto CPU fallback)
+      - name: Push SFT kernel (GPU T4 x2 -> TPU v5e-8 -> CPU fallback)
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           EPOCHS: ${{ inputs.epochs || '1' }}
@@ -144,14 +144,58 @@ jobs:
             echo "SFT GPU kernel is still QUEUED/RUNNING ($LAST_STATUS). Keeping GPU job intact; NOT pushing a duplicate CPU fallback."
             exit 0
           fi
+          tpu_ok=false
           if [ "$gpu_ok" = false ]; then
-            echo "GPU did not start running (status=$LAST_STATUS). Falling back to CPU automatically..."
+            echo "GPU did not start running (status=$LAST_STATUS). Trying TPU v5e-8 (TpuV5E8) before CPU fallback..."
             python3 - << 'EOF'
           import json
           from pathlib import Path
           p = Path("sft_work/kernel-metadata.json")
           d = json.loads(p.read_text(encoding="utf-8"))
           d["enable_gpu"] = False
+          d["enable_tpu"] = True
+          d["machine_shape"] = "TpuV5E8"
+          d["docker_image_pinning_type"] = "latest"
+          d.pop("docker_image", None)
+          for k in ("accelerator", "isGpuEnabled", "is_gpu_enabled"):
+              d.pop(k, None)
+          p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+          EOF
+            TPU_PUSH_RC=0
+            TPU_PUSH_OUT=$(kaggle kernels push -p sft_work 2>&1) || TPU_PUSH_RC=$?
+            echo "TPU push (rc=$TPU_PUSH_RC): $TPU_PUSH_OUT"
+            TPU_LAST_STATUS=""
+            if [ "$TPU_PUSH_RC" -eq 0 ] && ! echo "$TPU_PUSH_OUT" | grep -iqE "error|quota|failed|refused|cancel"; then
+              for i in $(seq 1 6); do
+                sleep 30
+                TPU_LAST_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+                echo "SFT TPU status ($((i*30))s): $TPU_LAST_STATUS"
+                if echo "$TPU_LAST_STATUS" | grep -iqE "running|complete"; then
+                  tpu_ok=true
+                  break
+                fi
+                if echo "$TPU_LAST_STATUS" | grep -iqE "error|quota|failed|refused|cancel"; then
+                  tpu_ok=false
+                  break
+                fi
+              done
+            fi
+            if [ "$tpu_ok" = false ] && echo "$TPU_LAST_STATUS" | grep -iqE "queued|running"; then
+              echo "SFT TPU kernel is still QUEUED/RUNNING ($TPU_LAST_STATUS). Keeping TPU job intact; NOT pushing a duplicate CPU fallback."
+              exit 0
+            fi
+            if [ "$tpu_ok" = true ]; then
+              echo "SFT TPU v5e-8 kernel started/completed successfully."
+              exit 0
+            fi
+            echo "TPU did not start running (status=$TPU_LAST_STATUS). Falling back to CPU automatically..."
+            python3 - << 'EOF'
+          import json
+          from pathlib import Path
+          p = Path("sft_work/kernel-metadata.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d["enable_gpu"] = False
+          d["enable_tpu"] = False
           for k in ("accelerator", "machine_shape", "isGpuEnabled", "is_gpu_enabled"):
               d.pop(k, None)
           p.write_text(json.dumps(d, indent=2), encoding="utf-8")
