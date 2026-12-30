@@ -34,6 +34,12 @@ ALLOWED_TOOLS = (
     "environment_status",
     "request_capability",
     "app_scaffold",
+    "browser_session",
+    "request_user_takeover",
+    "export_file",
+    "delegate_thread",
+    "arabic_check",
+    "ground_cite",
 )
 ARCHITECTURE_VERSION = "onecore-v3-corrected-spec-3"
 
