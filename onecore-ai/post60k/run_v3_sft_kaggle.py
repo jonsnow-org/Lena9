@@ -805,7 +805,7 @@ def main() -> None:
     report = {
         "status": "completed",
         "architecture_version": ARCHITECTURE_VERSION,
-        "device": device,
+        "device": str(device),
         "resumed_from": str(ckpt_path),
         "start_step": start_step,
         "end_step": step,
@@ -832,8 +832,8 @@ def main() -> None:
         "output_checkpoint": str(args.output_ckpt),
     }
     args.output_report.parent.mkdir(parents=True, exist_ok=True)
-    args.output_report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    args.output_report.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
 
 
 if __name__ == "__main__":
