@@ -74,7 +74,7 @@ def find_thresholds_path() -> Path:
 
 def _audit_tools_and_modalities() -> dict[str, object]:
     audit: dict[str, object] = {
-        "expected_tool_count": 14,
+        "expected_tool_count": 16,
         "allowed_count": 0,
         "registered_count": 0,
         "missing_tools": [],
@@ -94,7 +94,7 @@ def _audit_tools_and_modalities() -> dict[str, object]:
 
         sample_calls = {
             "arabic_check": {"text": "مرحبا"},
-            "json_extract": {"text": '{"ok": true}', "key": "ok"},
+            "json_extract": {"data": '{"ok": true}', "path": "ok"},
             "current_datetime": {},
             "environment_status": {},
         }
