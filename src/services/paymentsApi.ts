@@ -262,15 +262,23 @@ export async function createPayoutConnectLink(): Promise<{ accountId: string; st
   return data;
 }
 
-export async function createAutomatedPayout(amount: number): Promise<{ ok: boolean; providerRef?: string }> {
+export async function createAutomatedPayout(
+  amount: number,
+  idempotencyKey: string
+): Promise<{ ok: boolean; processing?: boolean; requestId?: string; status?: string; providerRef?: string; message?: string }> {
   const headers = await authHeaders();
   const res = await fetch('/api/payments/payout/create', {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ amount })
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.message || 'تعذر تنفيذ عملية السحب.');
+  if (!res.ok) {
+    const error: any = new Error(data?.message || 'تعذر تنفيذ عملية السحب.');
+    error.code = data?.error;
+    error.requestId = data?.requestId;
+    throw error;
+  }
   return data;
 }
 
