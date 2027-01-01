@@ -215,7 +215,6 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
   if (!isOpen) return null;
 
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
-  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : true;
 
   const handleAiAction = async (
     actionType:
@@ -236,14 +235,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       return;
     }
 
-    // 2. Quota check
-    if (isOutOfQuota) {
-      setAiErrorMessage('لقد استنفدت حد الاستخدام المجاني لليوم (10 استخدامات). اشترك في باقة Pro للمتابعة.');
-      onOpenSubscription();
-      return;
-    }
-
-    // 3. Deduct usage
+    // Quota is authoritative on the server; this callback only verifies authentication.
     const allowed = onConsumeAiQuota();
     if (!allowed) {
       onOpenSubscription();
@@ -275,6 +267,16 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       });
 
       const data = await res.json();
+      if (!res.ok && data.error === 'quota_exceeded') {
+        setAiErrorMessage(data.message || 'استنفدت الحصة المتاحة في باقتك الحالية.');
+        onOpenSubscription();
+        return;
+      }
+      if (!res.ok && data.error === 'auth_required') {
+        setAiErrorMessage(data.message || 'يرجى تسجيل الدخول أولاً.');
+        onOpenAuth();
+        return;
+      }
       if (res.ok && data.result) {
         setAiOutput(data.result);
       } else {
@@ -302,12 +304,6 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       return;
     }
 
-    if (isOutOfQuota) {
-      setAiErrorMessage('لقد استنفدت حد الاستخدام المجاني لليوم. اشترك في باقة Pro للمتابعة.');
-      onOpenSubscription();
-      return;
-    }
-
     if (!title && !content) {
       setAiErrorMessage('يرجى كتابة عنوان المقال أو جزء من محتواه أولاً لتوليد وسوم وسيو ملائم.');
       return;
@@ -331,6 +327,16 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
         })
       });
       const data = await res.json();
+      if (!res.ok && data.error === 'quota_exceeded') {
+        setAiErrorMessage(data.message || 'استنفدت الحصة المتاحة في باقتك الحالية.');
+        onOpenSubscription();
+        return;
+      }
+      if (!res.ok && data.error === 'auth_required') {
+        setAiErrorMessage(data.message || 'يرجى تسجيل الدخول أولاً.');
+        onOpenAuth();
+        return;
+      }
       if (res.ok) {
         if (Array.isArray(data.tags) && data.tags.length > 0) {
           setTagsInput(data.tags.join(', '));
