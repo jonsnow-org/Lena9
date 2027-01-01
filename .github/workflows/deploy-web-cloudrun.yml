@@ -138,7 +138,7 @@ jobs:
             --memory=1Gi \
             --concurrency=10 \
             --min=0 \
-            --max=2 \
+            --max=1 \
             --cpu-throttling \
             --no-cpu-boost \
             --timeout=300s \
