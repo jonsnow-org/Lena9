@@ -642,6 +642,37 @@ async function financeSummary(_req: Request, res: Response) {
       pendingPayouts: payouts.size,
       partialPaymentsAwaitingReview: reconciliations.size,
       ledgerEntries: ledger.size,
+      recentLedger: ledger.docs.slice(0, 50).map((doc) => {
+        const row = doc.data();
+        return {
+          id: doc.id,
+          kind: String(row.kind || ''),
+          userId: String(row.userId || ''),
+          requestId: String(row.requestId || ''),
+          amount: Number(row.amount || 0),
+          currency: String(row.currency || 'USD'),
+          method: String(row.method || ''),
+          providerRef: String(row.providerRef || ''),
+          status: String(row.status || ''),
+          createdAt: String(row.createdAt || '')
+        };
+      }),
+      partialPayments: reconciliations.docs.map((doc) => {
+        const row = doc.data();
+        return {
+          id: doc.id,
+          userId: String(row.userId || ''),
+          providerRef: String(row.providerRef || ''),
+          orderId: String(row.orderId || ''),
+          status: String(row.status || ''),
+          expectedAmountUsd: Number(row.expectedAmountUsd || 0),
+          actuallyPaidAtFiatUsd: Number(row.actuallyPaidAtFiatUsd || 0),
+          actuallyPaidCrypto: Number(row.actuallyPaidCrypto || 0),
+          payCurrency: String(row.payCurrency || ''),
+          updatedAt: String(row.updatedAt || ''),
+          reason: String(row.reason || '')
+        };
+      }),
       totals: {
         ...Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Number(v.toFixed(2))])),
         payoutReservationsUsd: Number(Math.max(0, totals.payoutReservationsUsd - totals.payoutRefundsUsd - totals.payoutSettledUsd).toFixed(2))
