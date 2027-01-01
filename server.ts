@@ -38,6 +38,7 @@ import {
 import { sendPushToUser, type NotificationCategory } from './server/pushNotifications';
 import { isEligibleForMonetization } from './src/utils/creatorEligibility';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from './src/constants/revenueShares';
+import { MIN_DEPOSIT_USD, MIN_PAYOUT_USD } from './src/constants/payoutRules';
 import type { User, Article } from './src/types';
 
 dotenv.config();
@@ -2704,8 +2705,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
 
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
@@ -2745,8 +2746,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
 
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
@@ -2782,8 +2783,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
 
       const result = await createNowPaymentsDirectPayment({ uid, amount });
@@ -2859,9 +2860,9 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (identity.isAnonymous) return res.status(403).json({ error: 'account_required', message: 'يجب استخدام حساب مسجل لطلب السحب.' });
       const { uid } = identity;
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 50 || amount > 50000 ||
+      if (!Number.isFinite(amount) || amount < MIN_PAYOUT_USD || amount > 50000 ||
           Math.abs(Math.round(amount * 100) / 100 - amount) > 0.000001) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 50 و50,000 دولار وبمنزلتين عشريتين.' });
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_PAYOUT_USD} و50,000 دولار وبمنزلتين عشريتين.` });
       }
 
       const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
