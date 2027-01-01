@@ -78,7 +78,7 @@ service cloud.firestore {
         isSignedIn()
         && request.auth.uid == userId
         && isSelfAssignableRole(request.resource.data.role)
-        && (!('creatorServices' in request.resource.data) || (request.resource.data.role == 'writer' && request.resource.data.creatorServices is list && request.resource.data.creatorServices.size() <= 8))
+        && (!('creatorServices' in request.resource.data) || (request.resource.data.creatorServices is list && request.resource.data.creatorServices.size() <= 8 && (request.resource.data.creatorServices.size() == 0 || request.resource.data.role == 'writer')))
         && (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0)
         && (!('totalEarnings' in request.resource.data) || request.resource.data.totalEarnings == 0)
         && (!('availableBalance' in request.resource.data) || request.resource.data.availableBalance == 0)
