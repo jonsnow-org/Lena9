@@ -610,17 +610,46 @@ class OneCoreV3(nn.Module):
         return self.final_norm(x), used_cycles
 
     @torch.no_grad()
-    def generate_image(self, max_new_tokens: int | None = None,
-                       temperature: float = 0.8, top_k: int = 40) -> tuple[torch.Tensor, torch.Tensor]:
-        prompt = torch.tensor([[self.cfg.special_id(BOS), self.cfg.special_id(IMAGE_START)]])
-        count = max_new_tokens or self.cfg.image_tokens_per_frame
+    def generate_image(self, max_new_tokens: int | None = None, temperature: float = 0.8, top_k: int = 40, *, prompt_ids: torch.Tensor | None = None, height: int | None = None, width: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        if height is not None or width is not None:
+            h = self.cfg.image_size if height is None else height
+            w = self.cfg.image_size if width is None else width
+            p = self.cfg.patch_size
+            if (
+                isinstance(h, bool) or isinstance(w, bool)
+                or not isinstance(h, int) or not isinstance(w, int)
+                or h < p or w < p or h % p or w % p
+            ):
+                raise ValueError(f"image dimensions must be positive multiples of patch_size={p}")
+            patch_count = (h // p) * (w // p)
+            if patch_count > self.cfg.max_sequence_length - 2:
+                raise ValueError("generated image exceeds the shared-context patch budget")
+        else:
+            h = self.cfg.image_size
+            w = self.cfg.image_size
+            patch_count = self.cfg.image_tokens_per_frame
+
+        if prompt_ids is None:
+            prompt = torch.tensor([[self.cfg.special_id(BOS), self.cfg.special_id(IMAGE_START)]])
+        else:
+            prompt = prompt_ids.to(device=self.token_embedding.weight.device, dtype=torch.long)
+            if prompt.ndim == 1:
+                prompt = prompt.unsqueeze(0)
+            image_start_id = self.cfg.special_id(IMAGE_START)
+            if prompt.shape[1] == 0 or not torch.all(prompt[:, -1] == image_start_id):
+                prompt = torch.cat((prompt, prompt.new_full((prompt.shape[0], 1), image_start_id)), dim=1)
+            max_prompt = self.cfg.max_sequence_length - 1
+            if max_prompt > 0 and prompt.shape[1] > max_prompt:
+                prompt = prompt[:, -max_prompt:]
+
+        count = patch_count if max_new_tokens is None else max_new_tokens
         generated = self.generate(
             prompt, max_new_tokens=count,
             allowed_range=(self.cfg.vision_start, self.cfg.audio_start),
             temperature=temperature, top_k=top_k,
         )
         codes = generated[:, prompt.shape[1]:]
-        return codes, self.decode_image_codes(codes)
+        return codes, self.decode_image_codes(codes, height=h, width=w)
 
     @torch.no_grad()
     def generate_audio(self, code_count: int, temperature: float = 0.8,
