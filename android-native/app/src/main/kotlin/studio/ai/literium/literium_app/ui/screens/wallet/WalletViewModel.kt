@@ -237,16 +237,26 @@ class WalletViewModel(
         _state.value = _state.value.copy(
             withdrawAmount = amount,
             pendingLargeWithdrawConfirm = false,
-            automatedPayoutIdempotencyKey = UUID.randomUUID().toString()
+            automatedPayoutIdempotencyKey = UUID.randomUUID().toString(),
+            manualPayoutIdempotencyKey = UUID.randomUUID().toString(),
+            withdrawError = null
         )
     }
 
     fun onWithdrawMethodChange(method: String) {
-        _state.value = _state.value.copy(withdrawMethod = method)
+        _state.value = _state.value.copy(
+            withdrawMethod = method,
+            manualPayoutIdempotencyKey = UUID.randomUUID().toString(),
+            withdrawError = null
+        )
     }
 
     fun onWithdrawAccountChange(v: String) {
-        _state.value = _state.value.copy(withdrawAccount = v)
+        _state.value = _state.value.copy(
+            withdrawAccount = v,
+            manualPayoutIdempotencyKey = UUID.randomUUID().toString(),
+            withdrawError = null
+        )
     }
 
     fun connectPayoutAccount() {
