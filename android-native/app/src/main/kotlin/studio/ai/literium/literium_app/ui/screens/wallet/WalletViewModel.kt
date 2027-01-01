@@ -57,6 +57,7 @@ data class WalletUiState(
     val withdrawSuccessMessage: String? = null,
     val pendingLargeWithdrawConfirm: Boolean = false,
     val isAutomatedWithdrawBusy: Boolean = false,
+    val automatedPayoutIdempotencyKey: String = UUID.randomUUID().toString(),
     val isConnectPayoutBusy: Boolean = false,
     val isManualWithdrawSubmitting: Boolean = false,
 
@@ -251,10 +252,27 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isAutomatedWithdrawBusy = true, withdrawError = null)
             try {
-                NetworkModule.api.createPayout(NetworkModule.authorizationHeader(), AmountRequest(s.withdrawAmount))
-                _state.value = _state.value.copy(withdrawSuccessMessage = "تم تنفيذ عملية السحب!")
+                val response = NetworkModule.api.createPayout(
+                    NetworkModule.authorizationHeader(),
+                    s.automatedPayoutIdempotencyKey,
+                    AmountRequest(s.withdrawAmount)
+                )
+                if (response.processing) {
+                    _state.value = _state.value.copy(
+                        withdrawError = response.message ?: "طلب السحب قيد تأكيد Stripe؛ بقي المبلغ محجوزاً لمنع تكرار التحويل. أعد التحقق لاحقاً."
+                    )
+                } else {
+                    _state.value = _state.value.copy(
+                        withdrawSuccessMessage = "تم تحويل المبلغ إلى حساب Stripe المتصل.",
+                        automatedPayoutIdempotencyKey = UUID.randomUUID().toString()
+                    )
+                }
             } catch (e: Exception) {
-                _state.value = _state.value.copy(withdrawError = e.message ?: "تعذر تنفيذ عملية السحب.")
+                val knownFailure = (e as? retrofit2.HttpException)?.code() in listOf(409, 502)
+                _state.value = _state.value.copy(
+                    withdrawError = e.message ?: "تعذر تنفيذ عملية السحب.",
+                    automatedPayoutIdempotencyKey = if (knownFailure) UUID.randomUUID().toString() else s.automatedPayoutIdempotencyKey
+                )
             } finally {
                 _state.value = _state.value.copy(isAutomatedWithdrawBusy = false)
             }
