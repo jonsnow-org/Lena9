@@ -43,6 +43,7 @@ import studio.ai.literium.literium_app.data.remote.AnalyticsSummaryResponse
 import studio.ai.literium.literium_app.data.remote.AdminMoneyRequestReviewBody
 import studio.ai.literium.literium_app.data.remote.AdminSubscriptionReviewBody
 import studio.ai.literium.literium_app.data.remote.AdminFinanceSummaryResponse
+import studio.ai.literium.literium_app.data.remote.AdminEarningReleaseBody
 import studio.ai.literium.literium_app.data.remote.CampaignReviewRequest
 import studio.ai.literium.literium_app.data.remote.KycDocumentResponse
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
