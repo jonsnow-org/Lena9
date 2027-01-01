@@ -35,6 +35,31 @@ export interface FinanceSummary {
   pendingPayouts: number;
   partialPaymentsAwaitingReview: number;
   ledgerEntries: number;
+  recentLedger?: Array<{
+    id: string;
+    kind: string;
+    userId: string;
+    requestId: string;
+    amount: number;
+    currency: string;
+    method: string;
+    providerRef: string;
+    status: string;
+    createdAt: string;
+  }>;
+  partialPayments?: Array<{
+    id: string;
+    userId: string;
+    providerRef: string;
+    orderId: string;
+    status: string;
+    expectedAmountUsd: number;
+    actuallyPaidAtFiatUsd: number;
+    actuallyPaidCrypto: number;
+    payCurrency: string;
+    updatedAt: string;
+    reason: string;
+  }>;
   totals: Record<string, number>;
   byMethod: Record<string, { count: number; amountUsd: number }>;
 }
