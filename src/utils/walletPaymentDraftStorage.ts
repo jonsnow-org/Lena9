@@ -17,6 +17,7 @@ export interface WalletPaymentDraft {
 export interface WalletPaymentDraftStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
 }
 
 const STORAGE_PREFIX = 'literium:wallet-payment-draft:v1:';
@@ -287,8 +288,13 @@ export async function clearManualFinanceRequestKey(
     const payloadHash = await manualFinancePayloadHash(userId, mode, payload);
     const next = entries.filter((item) => !(item.payloadHash === payloadHash && item.idempotencyKey === expectedKey));
     if (next.length === entries.length) return;
-    if (next.length) storage.setItem(keyName, JSON.stringify({ entries: next } satisfies StoredManualFinanceRequestKeys));
-    else storage.removeItem(keyName);
+    if (next.length) {
+      storage.setItem(keyName, JSON.stringify({ entries: next } satisfies StoredManualFinanceRequestKeys));
+    } else if (storage.removeItem) {
+      storage.removeItem(keyName);
+    } else {
+      storage.setItem(keyName, JSON.stringify({ entries: [] } satisfies StoredManualFinanceRequestKeys));
+    }
   } catch {
     // A cleanup failure must never turn a completed request into a retry with a new key.
   }
