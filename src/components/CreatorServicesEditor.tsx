@@ -16,7 +16,7 @@ export const CreatorServicesEditor: React.FC<Props> = ({ services, onSave }) => 
   const addService = () => {
     if (!title.trim() || !description.trim()) { setError('اكتب اسم الخدمة ووصفاً واضحاً لها.'); return; }
     const amount = Number(price);
-    if (priceType === 'fixed' && (!Number.isFinite(amount) || amount < 0 || amount > 100000)) { setError('أدخل سعراً استرشادياً بين 0 و100000 دولار، أو اختر الاتفاق على السعر.'); return; }
+    if (priceType === 'fixed' && (!price.trim() || !Number.isFinite(amount) || amount < 0 || amount > 100000)) { setError('أدخل سعراً استرشادياً بين 0 و100000 دولار، أو اختر الاتفاق على السعر.'); return; }
     if (items.length >= 8) { setError('يمكنك عرض 8 خدمات كحد أقصى.'); return; }
     const next: CreatorService = { id: 'service-' + Date.now(), title: title.trim().slice(0, 80), description: description.trim().slice(0, 500), category: category.trim().slice(0, 60), priceType, ...(priceType === 'fixed' ? { price: amount } : {}), active: true };
     setItems((current) => [...current, next]);
