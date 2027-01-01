@@ -242,24 +242,15 @@ service cloud.firestore {
 
     match /payoutRequests/{requestId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.amount > 0;
-      allow update, delete: if isAdmin();
+      // Reserve, settlement and rejection/refund are server-transactional.
+      allow create, update, delete: if false;
     }
 
     match /depositRequests/{requestId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.status == 'pending'
-        && request.resource.data.amount > 0;
-      allow update: if isAdmin();
-      allow delete: if isSignedIn() && (
-        (resource.data.userId == request.auth.uid && resource.data.status == 'pending')
-        || isAdmin()
-      );
+      // Requests and wallet credits are created/reviewed only by the finance API.
+      // Firebase Admin SDK bypasses rules; no client may forge, approve or erase them.
+      allow create, update, delete: if false;
     }
 
     match /articlePurchases/{purchaseId} {
