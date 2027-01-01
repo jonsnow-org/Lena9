@@ -127,6 +127,19 @@ interface LiteriumApiService {
         @Body body: AdminSubscriptionReviewBody
     ): ManualMoneyRequestResponse
 
+    @POST("/api/admin/finance/balance/adjust")
+    suspend fun adjustUserBalance(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: AdminBalanceAdjustmentBody
+    ): AdminBalanceAdjustmentResponse
+
+    @POST("/api/admin/finance/earnings/release")
+    suspend fun releaseEarning(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminEarningReleaseBody
+    ): AdminEarningReleaseResponse
+
     @GET("/api/payments/status")
     suspend fun paymentsStatus(): PaymentsStatusResponse
 
