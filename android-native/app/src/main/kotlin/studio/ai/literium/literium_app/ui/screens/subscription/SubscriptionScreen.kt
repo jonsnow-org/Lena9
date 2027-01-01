@@ -41,7 +41,6 @@ import studio.ai.literium.literium_app.ui.theme.TwLoading
 import studio.ai.literium.literium_app.ui.theme.isDark
 import studio.ai.literium.literium_app.ui.theme.twClickable
 import studio.ai.literium.literium_app.ui.theme.twText
-import studio.ai.literium.literium_app.ui.theme.OutlinedTextField
 
 private val Mono = FontFamily.Monospace
 
@@ -155,47 +154,28 @@ fun SubscriptionScreen(navController: NavController, viewModel: SubscriptionView
                             Text("ملخص الطلب: ${plan.name}", Modifier.weight(1f), style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.white else Tw.slate900)
                             Text("${plan.price}$", style = twText(20, FontWeight.Black, 28), color = if (dark) Tw.teal300 else Tw.teal700)
                         }
-                        Text("اختر محفظة التطبيق أو شبكة التحويل. طلبات الاشتراك تُراجع يدوياً ولا توجد معالجة بطاقة مباشرة هنا.", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
-                        SubscriptionPaymentMethod.values().toList().chunked(2).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                row.forEach { m ->
-                                    val sel = state.paymentMethod == m
-                                    Box(Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(if (sel) teal.copy(alpha = 0.08f) else Color.Transparent).border(if (sel) 2.dp else 1.dp, if (sel) teal else line, RoundedCornerShape(16.dp)).twClickable { viewModel.selectPaymentMethod(m) }.padding(12.dp), contentAlignment = Alignment.Center) {
-                                        Text(m.label, style = twText(12, FontWeight.Bold, 16).copy(textAlign = TextAlign.Center), color = if (sel) (if (dark) Tw.teal300 else Tw.teal700) else (if (dark) Tw.slate400 else Tw.slate600))
-                                    }
-                                }
-                                if (row.size == 1) Box(Modifier.weight(1f)) {}
+                        Text("يُدفع الاشتراك من رصيد محفظة ليتيريوم بعد شحنها بإحدى طرق الإيداع المفعّلة والتحقق من وصول الأموال.", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
+                        Column(
+                            Modifier.fillMaxWidth().clip(sm)
+                                .background(if (dark) Tw.slate800.copy(alpha = 0.60f) else Tw.slate50)
+                                .border(1.dp, if (dark) Tw.slate700 else Tw.slate200, sm).padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("الرصيد المتاح في محفظتك:", style = twText(12, FontWeight.Normal, 16), color = Tw.slate500)
+                                Text("${"%.2f".format(state.walletBalance)}$", style = twText(12, FontWeight.Bold, 16).copy(fontFamily = Mono), color = if (dark) Tw.white else Tw.slate900)
                             }
-                        }
-                        if (state.paymentMethod == SubscriptionPaymentMethod.WALLET) {
-                            Column(Modifier.fillMaxWidth().clip(sm).background(if (dark) Tw.slate800.copy(alpha = 0.60f) else Tw.slate50).border(1.dp, if (dark) Tw.slate700 else Tw.slate200, sm).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("الرصيد المتاح في محفظتك:", style = twText(12, FontWeight.Normal, 16), color = Tw.slate500); Text("${"%.2f".format(state.walletBalance)}$", style = twText(12, FontWeight.Bold, 16).copy(fontFamily = Mono), color = if (dark) Tw.white else Tw.slate900) }
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("قيمة الاشتراك المطلوب:", style = twText(12, FontWeight.Normal, 16), color = Tw.slate500); Text("-${plan.price}$", style = twText(12, FontWeight.Bold, 16).copy(fontFamily = Mono), color = Tw.rose500) }
-                                Box(Modifier.fillMaxWidth().height(1.dp).background(line))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("الرصيد المتبقي بعد الخصم:", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate200 else Tw.slate800); Text("${"%.2f".format(state.walletBalance - plan.price)}$", style = twText(12, FontWeight.Black, 16).copy(fontFamily = Mono), color = if (state.hasEnoughWalletBalance) Tw.emerald600 else Tw.rose500) }
-                                if (!state.hasEnoughWalletBalance) Text("رصيد محفظتك غير كافٍ. يرجى اختيار طريقة دفع أخرى لإتمام الاشتراك.", style = twText(11, FontWeight.Bold, 16), color = Tw.rose500)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("قيمة الاشتراك المطلوب:", style = twText(12, FontWeight.Normal, 16), color = Tw.slate500)
+                                Text("-${plan.price}$", style = twText(12, FontWeight.Bold, 16).copy(fontFamily = Mono), color = Tw.rose500)
                             }
-                        }
-                        if (state.paymentMethod != SubscriptionPaymentMethod.WALLET) {
-                            Column(
-                                Modifier.fillMaxWidth().clip(sm)
-                                    .background(if (dark) Tw.slate800.copy(alpha = 0.60f) else Tw.slate50)
-                                    .border(1.dp, if (dark) Tw.slate700 else Tw.slate200, sm).padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    "لا تدخل بيانات البطاقة أو رمز CVC. بعد التحويل عبر الشبكة المحددة، أدخل رقم المعاملة فقط ليظهر للإدارة عند مراجعة طلبك.",
-                                    style = twText(11, FontWeight.Normal, 18),
-                                    color = if (dark) Tw.amber300 else Tw.amber700
-                                )
-                                OutlinedTextField(
-                                    value = state.paymentReference,
-                                    onValueChange = viewModel::setPaymentReference,
-                                    label = { Text("مرجع الدفع / TxID") },
-                                    placeholder = { Text("أدخل رقم المعاملة فقط") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true
-                                )
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(line))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("الرصيد المتبقي بعد الخصم:", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate200 else Tw.slate800)
+                                Text("${"%.2f".format(state.walletBalance - plan.price)}$", style = twText(12, FontWeight.Black, 16).copy(fontFamily = Mono), color = if (state.hasEnoughWalletBalance) Tw.emerald600 else Tw.rose500)
+                            }
+                            if (!state.hasEnoughWalletBalance) {
+                                Text("رصيد محفظتك غير كافٍ. افتح صفحة المحفظة واشحنها عبر إحدى طرق الدفع المهيأة؛ لن يُعتمد الاشتراك قبل اكتمال الرصيد.", style = twText(11, FontWeight.Bold, 16), color = Tw.amber500)
                             }
                         }
                         val busy = state.isSubmitting
