@@ -10,9 +10,8 @@ name: Bots Daily Publishing Cycle
 # من الفرع الافتراضي (main) في GitHub، فلا بد من دمج هذا الملف في main
 # قبل أن تبدأ الجدولة تعمل فعلياً.
 
-# ⚠️ ترشيد ساعات Render: بدل إيقاظ الخدمة كل ساعتين لبوت واحد، يعمل السير
-# مرتين يومياً (مع باقي السيرات في نفس النافذة) ويستدعي الدورة تتابعياً حتى
-# ينشر كل البوتات حصتها اليومية (الخادم يعيد skipped=true عندها).
+# الخادم الأساسي هو literium.ai.studio. تُنفّذ دورة النشر عليه مرة واحدة فقط؛
+# Render يبقى احتياطياً ولا يُستدعى بالتوازي لتجنب تكرار المقالات والتغريدات.
 on:
   workflow_dispatch:
   schedule:
@@ -31,7 +30,7 @@ jobs:
             status=$(curl -sS -o /tmp/body.txt -w "%{http_code}" --max-time 280 \
               -X POST \
               -H "x-bots-cron-secret: ${{ secrets.BOTS_CRON_SECRET }}" \
-              https://literium-wjct.onrender.com/api/bots/run-daily-cycle || echo "000")
+              https://literium.ai.studio/api/bots/run-daily-cycle || echo "000")
             echo "[$i] HTTP $status"
             cat /tmp/body.txt || true
             echo
@@ -50,7 +49,7 @@ jobs:
           # تقرير الأخطاء المُجمَّع كل 30 دقيقة بدل تكرار محاولة gh هنا.
           if [ "$status" != "200" ]; then
             body_content=$(cat /tmp/body.txt 2>/dev/null | head -c 2000)
-            curl -sS -X POST https://literium-wjct.onrender.com/api/client-errors/report \
+            curl -sS -X POST https://literium.ai.studio/api/client-errors/report \
               -H "Content-Type: application/json" \
               -d "$(node -e "
                 console.log(JSON.stringify({
