@@ -771,7 +771,9 @@ export async function getAiAuthorizationHeader(): Promise<string> {
       throw new Error('تعذر إنشاء جلسة زائر آمنة. أعد المحاولة أو سجّل الدخول.');
     }
   }
-  const token = await auth.currentUser.getIdToken();
+  const firebaseUser = auth.currentUser;
+  if (!firebaseUser) throw new Error('تعذر التحقق من جلسة المستخدم.');
+  const token = await firebaseUser.getIdToken();
   if (!token) throw new Error('تعذر التحقق من جلسة المستخدم.');
   return `Bearer ${token}`;
 }
