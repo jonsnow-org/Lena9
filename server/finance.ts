@@ -622,7 +622,7 @@ async function financeSummary(_req: Request, res: Response) {
       db.collection('payoutRequests').where('status', 'in', ['pending', 'approved']).limit(200).get(),
       db.collection('paymentReconciliation').where('status', '==', 'partially_paid').limit(100).get()
     ]);
-    const totals = { depositCreditsUsd: 0, payoutReservationsUsd: 0, payoutRefundsUsd: 0, payoutLegacyDebitsUsd: 0 };
+    const totals = { depositCreditsUsd: 0, payoutReservationsUsd: 0, payoutRefundsUsd: 0, payoutSettledUsd: 0, payoutLegacyDebitsUsd: 0 };
     const byMethod: Record<string, { count: number; amountUsd: number }> = {};
     for (const doc of ledger.docs) {
       const row = doc.data();
@@ -630,6 +630,7 @@ async function financeSummary(_req: Request, res: Response) {
       if (row.kind === 'DEPOSIT_CREDIT') totals.depositCreditsUsd += amount;
       if (row.kind === 'PAYOUT_RESERVED') totals.payoutReservationsUsd += amount;
       if (row.kind === 'PAYOUT_RESERVATION_REFUND') totals.payoutRefundsUsd += amount;
+      if (row.kind === 'PAYOUT_SETTLED') totals.payoutSettledUsd += amount;
       if (row.kind === 'PAYOUT_PAID_LEGACY_DEBIT') totals.payoutLegacyDebitsUsd += amount;
       const method = String(row.method || 'unknown');
       byMethod[method] ||= { count: 0, amountUsd: 0 };
@@ -641,7 +642,10 @@ async function financeSummary(_req: Request, res: Response) {
       pendingPayouts: payouts.size,
       partialPaymentsAwaitingReview: reconciliations.size,
       ledgerEntries: ledger.size,
-      totals: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Number(v.toFixed(2))])),
+      totals: {
+        ...Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Number(v.toFixed(2))])),
+        payoutReservationsUsd: Number(Math.max(0, totals.payoutReservationsUsd - totals.payoutRefundsUsd - totals.payoutSettledUsd).toFixed(2))
+      },
       byMethod
     });
   } catch (error) {
