@@ -347,7 +347,7 @@ async function startServer() {
       const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
         if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يتطلب استخدام المساعد الذكي تسجيل الدخول إلى حسابك أولاً.' });
-        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة دون انقطاع.` });
+        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت الحصة المتاحة في باقتك الحالية. راجع تفاصيل باقتك أو قم بالترقية للمتابعة.` });
       }
 
       const client = getGeminiClient();
@@ -2340,7 +2340,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
         if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يتطلب استخدام أدوات الكتابة بالذكاء الاصطناعي تسجيل الدخول أولاً.' });
-        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة.` });
+        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت الحصة المتاحة في باقتك الحالية. راجع تفاصيل باقتك أو قم بالترقية للمتابعة.` });
       }
 
       // Smart fallback generator helper
@@ -2435,7 +2435,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
         if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يرجى تسجيل الدخول لاستخدام أدوات الذكاء الاصطناعي.' });
-        return res.status(429).json({ error: 'quota_exceeded', message: 'استنفدت حد الاستخدام اليومي للذكاء الاصطناعي.' });
+        return res.status(429).json({ error: 'quota_exceeded', message: 'لقد استنفدت الحصة المتاحة في باقتك الحالية. راجع تفاصيل باقتك أو قم بالترقية للمتابعة.' });
       }
 
       const client = getGeminiClient();
