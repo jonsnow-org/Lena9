@@ -34,6 +34,7 @@ try:
 except ImportError:
     from onecore.v3 import OneCoreV3 as OneCoreV3Model, V3Config as OneCoreV3Config
 from onecore.v3.core import BOS, EOS
+from onecore.v3.train_speedups import build_fast_adamw, chunked_cross_entropy, pack_token_sequences
 from run_v3_sft_tool_alignment import ARCHITECTURE_VERSION, save_v3_checkpoint_atomic
 
 BASE_CHECKPOINT_NAME = "onecore_v3_kaggle_checkpoint.pt"
@@ -292,7 +293,7 @@ def main() -> int:
         and math.isfinite(float(raw_best))
         else float("inf")
     )
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.05)
+    optimizer = build_fast_adamw(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.05, device_kind=device_kind)
     if is_resuming_cpt and isinstance(payload.get("optimizer_state_dict"), dict):
         try:
             optimizer.load_state_dict(payload["optimizer_state_dict"])
@@ -336,13 +337,17 @@ def main() -> int:
     if device_kind == "xla":
         import torch_xla.core.xla_model as xm  # type: ignore
 
-    for doc in train_docs:
+    raw_train_seqs = [encode_doc(d, tokenizer, args.max_seq_len) for d in train_docs]
+    packed_train_seqs, packing_stats = pack_token_sequences(raw_train_seqs, args.max_seq_len, eos_id=EOS)
+    print(f"[cpt packing] {packing_stats}", flush=True)
+    total_steps = max(1, len(packed_train_seqs) // args.grad_accum)
+
+    for ids in packed_train_seqs:
         if (time.time() - t0) >= max_sec:
             stopped_reason = f"max_runtime_hours={args.max_runtime_hours}"
             print(f"[cpt stop] reached {stopped_reason} at step={step}", flush=True)
             break
 
-        ids = encode_doc(doc, tokenizer, args.max_seq_len)
         if len(ids) < 4:
             continue
         x = torch.tensor([ids[:-1]], dtype=torch.long, device=device)
@@ -352,7 +357,7 @@ def main() -> int:
             logits = logits[0]
         if hasattr(logits, "logits"):
             logits = logits.logits
-        loss = F.cross_entropy(logits.view(-1, logits.size(-1)), y.view(-1)) / args.grad_accum
+        loss = chunked_cross_entropy(logits, y, chunk_size=128) / args.grad_accum
         loss.backward()
         running_loss += float(loss.item()) * args.grad_accum
         micro += 1
@@ -373,7 +378,7 @@ def main() -> int:
                 start_loss = step_loss
             final_loss = step_loss
 
-            progress = min(1.0, (step - start_step) / max(1, len(train_docs) // args.grad_accum))
+            progress = min(1.0, (step - start_step) / total_steps)
             lr_now = args.min_lr + 0.5 * (args.lr - args.min_lr) * (1.0 + math.cos(math.pi * progress))
             for pg in optimizer.param_groups:
                 pg["lr"] = lr_now
@@ -417,6 +422,7 @@ def main() -> int:
         "best_val_loss": None if math.isinf(best_val_loss) else round(best_val_loss, 6),
         "val_loss_history": val_history,
         "data_summary": data_summary,
+        "packing_stats": packing_stats,
         "stopped_reason": stopped_reason,
         "runtime_minutes": round((time.time() - t0) / 60.0, 2),
         "output_checkpoint": args.output_ckpt,
