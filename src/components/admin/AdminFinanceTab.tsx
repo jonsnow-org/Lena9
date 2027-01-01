@@ -382,6 +382,9 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
         {financeSummaryError && <p className="text-xs text-rose-300">{financeSummaryError}</p>}
         {financeSummary ? (
           <>
+            <p className="rounded-lg border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-[10px] leading-5 text-amber-200">
+              تنبيه المطابقة: بطاقات المبالغ أدناه محسوبة من أحدث 500 قيد فقط، وعدادات الطلبات تعرض حتى 200 طلب من كل نوع، والدفعات الناقصة حتى 100 سجل. هذه عينة تشغيلية للمراجعة وليست إجمالي الخزينة التاريخي أو دليلاً على الرصيد الخارجي أو صافي الربح.
+            </p>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
               <div className="rounded-xl bg-slate-950 p-3">
                 <p className="text-[10px] text-slate-400">إيداعات معتمدة</p>
