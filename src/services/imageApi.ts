@@ -67,6 +67,7 @@ export async function requestAiImageGeneration(
     return {
       success: true,
       imageUrl: data.imageUrl,
+      isAiGenerated: data.isAiGenerated,
       charged: data.charged,
       cost: data.cost,
       remainingFreeUses: data.remainingFreeUses,
