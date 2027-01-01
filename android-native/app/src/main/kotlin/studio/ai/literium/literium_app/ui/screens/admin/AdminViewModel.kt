@@ -40,6 +40,7 @@ import studio.ai.literium.literium_app.data.model.ThemeSettingsData
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.remote.AnalyticsSummaryResponse
 import studio.ai.literium.literium_app.data.remote.AdminMoneyRequestReviewBody
+import studio.ai.literium.literium_app.data.remote.AdminFinanceSummaryResponse
 import studio.ai.literium.literium_app.data.remote.CampaignReviewRequest
 import studio.ai.literium.literium_app.data.remote.KycDocumentResponse
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
@@ -130,8 +131,22 @@ class AdminViewModel(
     private val processingRequestIds = mutableSetOf<String>()
     private val _financeActionError = MutableStateFlow<String?>(null)
     val financeActionError: StateFlow<String?> = _financeActionError.asStateFlow()
+    private val _financeSummary = MutableStateFlow<AdminFinanceSummaryResponse?>(null)
+    val financeSummary: StateFlow<AdminFinanceSummaryResponse?> = _financeSummary.asStateFlow()
 
     fun clearFinanceActionError() { _financeActionError.value = null }
+
+    fun refreshFinanceSummary() {
+        viewModelScope.launch {
+            runCatching {
+                api.adminFinanceSummary(NetworkModule.authorizationHeader())
+            }.onSuccess {
+                _financeSummary.value = it
+            }.onFailure { error ->
+                _financeActionError.value = error.message ?: "تعذر تحميل ملخص التسوية المالية."
+            }
+        }
+    }
     val campaigns: StateFlow<List<AdCampaign>> = campaignRepository.observeCampaigns().asState(emptyList())
     val promotions: StateFlow<List<ArticlePromotion>> =
         campaignRepository.observePromotions(writerId = null, isAdmin = true).asState(emptyList())
