@@ -134,7 +134,7 @@ export function HomeFeedView(props: {
         {/* مبدّل المدونة/التغريد — "الستارة": القسم النشط يتمدد والآخر ينطوي بجانبه */}
         <HomeFeedModeSwitcher mode={homeFeedMode} onChange={setHomeFeedMode} />
 
-        {homeFeedMode === 'article' && (
+        {homeFeedMode !== 'tweet' && (
           <a
             href="https://ttbik-gate.jonsnowx1r.workers.dev/business-services"
             target="_blank"
