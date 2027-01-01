@@ -1,6 +1,7 @@
 package studio.ai.literium.literium_app.ui.screens.wallet
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import org.json.JSONObject
 import com.google.firebase.auth.FirebaseAuth
@@ -74,10 +75,11 @@ data class WalletUiState(
  * (automated Stripe Connect payout, manual admin-reviewed request) faithfully, including the exact
  * $500 large-withdrawal confirmation gate and the mandatory-KYC block before ANY withdrawal.
  */
-class WalletViewModel(
+class WalletViewModel @JvmOverloads constructor(
+    application: Application,
     private val authRepository: AuthRepository = AuthRepository(),
     private val walletRepository: WalletRepository = WalletRepository()
-) : ViewModel() {
+) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(WalletUiState())
     val state: StateFlow<WalletUiState> = _state.asStateFlow()
@@ -86,8 +88,21 @@ class WalletViewModel(
     val openUrl: SharedFlow<String> = _openUrl
 
     private val uid: String? = FirebaseAuth.getInstance().currentUser?.uid
+    private val paymentDraftStore: WalletPaymentDraftStore? =
+        uid?.let { runCatching { WalletPaymentDraftStore(application, it) }.getOrNull() }
 
     init {
+        val initial = _state.value
+        _state.value = initial.copy(
+            stripeDepositIdempotencyKey = paymentDraftStore?.getAutomaticKey("stripe_deposit", initial.depositAmount)
+                ?: initial.stripeDepositIdempotencyKey,
+            cryptoDepositIdempotencyKey = paymentDraftStore?.getAutomaticKey("crypto_invoice", initial.depositAmount)
+                ?: initial.cryptoDepositIdempotencyKey,
+            cardBridgeIdempotencyKey = paymentDraftStore?.getAutomaticKey("card_bridge", initial.depositAmount)
+                ?: initial.cardBridgeIdempotencyKey,
+            automatedPayoutIdempotencyKey = paymentDraftStore?.getAutomaticKey("automated_payout", initial.withdrawAmount)
+                ?: initial.automatedPayoutIdempotencyKey
+        )
         val id = uid
         if (id == null) {
             _state.value = _state.value.copy(isLoading = false)
@@ -140,9 +155,12 @@ class WalletViewModel(
     fun onDepositAmountChange(amount: Double) {
         _state.value = _state.value.copy(
             depositAmount = amount,
-            stripeDepositIdempotencyKey = UUID.randomUUID().toString(),
-            cryptoDepositIdempotencyKey = UUID.randomUUID().toString(),
-            cardBridgeIdempotencyKey = UUID.randomUUID().toString(),
+            stripeDepositIdempotencyKey = paymentDraftStore?.getAutomaticKey("stripe_deposit", amount)
+                ?: UUID.randomUUID().toString(),
+            cryptoDepositIdempotencyKey = paymentDraftStore?.getAutomaticKey("crypto_invoice", amount)
+                ?: UUID.randomUUID().toString(),
+            cardBridgeIdempotencyKey = paymentDraftStore?.getAutomaticKey("card_bridge", amount)
+                ?: UUID.randomUUID().toString(),
             cardBridgeAddress = "",
             cardBridgeError = null
         )
@@ -164,7 +182,11 @@ class WalletViewModel(
                     AmountRequest(amount)
                 )
                 if (_state.value.stripeDepositIdempotencyKey == idempotencyKey) {
-                    _state.value = _state.value.copy(stripeDepositIdempotencyKey = UUID.randomUUID().toString())
+                    paymentDraftStore?.rotateAutomaticKey("stripe_deposit", amount)
+                    val currentAmount = _state.value.depositAmount
+                    val nextKey = paymentDraftStore?.getAutomaticKey("stripe_deposit", currentAmount)
+                        ?: UUID.randomUUID().toString()
+                    _state.value = _state.value.copy(stripeDepositIdempotencyKey = nextKey)
                     _openUrl.emit(result.checkoutUrl)
                 } else {
                     _state.value = _state.value.copy(stripeDepositError = "تغيّر مبلغ الإيداع أثناء إنشاء الفاتورة؛ لم نفتح رابط المبلغ السابق.")
@@ -192,7 +214,11 @@ class WalletViewModel(
                 )
                 val url = result.checkoutUrl
                 if (url != null && _state.value.cryptoDepositIdempotencyKey == idempotencyKey) {
-                    _state.value = _state.value.copy(cryptoDepositIdempotencyKey = UUID.randomUUID().toString())
+                    paymentDraftStore?.rotateAutomaticKey("crypto_invoice", amount)
+                    val currentAmount = _state.value.depositAmount
+                    val nextKey = paymentDraftStore?.getAutomaticKey("crypto_invoice", currentAmount)
+                        ?: UUID.randomUUID().toString()
+                    _state.value = _state.value.copy(cryptoDepositIdempotencyKey = nextKey)
                     _openUrl.emit(url)
                 } else if (url == null) {
                     throw IllegalStateException("لم يتم إنشاء رابط الدفع.")
@@ -237,7 +263,8 @@ class WalletViewModel(
     fun resetCardBridgeAddress() {
         _state.value = _state.value.copy(
             cardBridgeAddress = "",
-            cardBridgeIdempotencyKey = UUID.randomUUID().toString()
+            cardBridgeIdempotencyKey = paymentDraftStore?.rotateAutomaticKey("card_bridge", _state.value.depositAmount)
+                ?: UUID.randomUUID().toString()
         )
     }
 
@@ -251,7 +278,8 @@ class WalletViewModel(
         _state.value = _state.value.copy(
             withdrawAmount = amount,
             pendingLargeWithdrawConfirm = false,
-            automatedPayoutIdempotencyKey = UUID.randomUUID().toString(),
+            automatedPayoutIdempotencyKey = paymentDraftStore?.getAutomaticKey("automated_payout", amount)
+                ?: UUID.randomUUID().toString(),
             manualPayoutIdempotencyKey = UUID.randomUUID().toString(),
             withdrawError = null
         )
@@ -317,9 +345,13 @@ class WalletViewModel(
                         withdrawError = response.message ?: "طلب السحب قيد تأكيد Stripe؛ بقي المبلغ محجوزاً لمنع تكرار التحويل. أعد التحقق لاحقاً."
                     )
                 } else {
+                    paymentDraftStore?.rotateAutomaticKey("automated_payout", s.withdrawAmount)
+                    val currentAmount = _state.value.withdrawAmount
+                    val nextKey = paymentDraftStore?.getAutomaticKey("automated_payout", currentAmount)
+                        ?: UUID.randomUUID().toString()
                     _state.value = _state.value.copy(
                         withdrawSuccessMessage = "تم تحويل المبلغ إلى حساب Stripe المتصل.",
-                        automatedPayoutIdempotencyKey = UUID.randomUUID().toString()
+                        automatedPayoutIdempotencyKey = nextKey
                     )
                 }
             } catch (e: Exception) {
@@ -330,9 +362,14 @@ class WalletViewModel(
                 // and the reserved balance was refunded. A generic 409 (notably an
                 // in-progress payout) or ambiguous 5xx must keep the original key.
                 val confirmedRefund = responseError in listOf("payout_failed", "payout_previously_failed")
+                if (confirmedRefund) paymentDraftStore?.rotateAutomaticKey("automated_payout", s.withdrawAmount)
+                val currentAmount = _state.value.withdrawAmount
+                val nextKey = if (confirmedRefund) {
+                    paymentDraftStore?.getAutomaticKey("automated_payout", currentAmount) ?: UUID.randomUUID().toString()
+                } else s.automatedPayoutIdempotencyKey
                 _state.value = _state.value.copy(
                     withdrawError = e.message ?: "تعذر تنفيذ عملية السحب.",
-                    automatedPayoutIdempotencyKey = if (confirmedRefund) UUID.randomUUID().toString() else s.automatedPayoutIdempotencyKey
+                    automatedPayoutIdempotencyKey = nextKey
                 )
             } finally {
                 _state.value = _state.value.copy(isAutomatedWithdrawBusy = false)
@@ -370,18 +407,25 @@ class WalletViewModel(
             return
         }
 
+        val requestKey = paymentDraftStore?.getManualRequestKey(
+            "payout", s.withdrawAmount, s.withdrawMethod, s.withdrawAccount.trim()
+        ) ?: s.manualPayoutIdempotencyKey
+        _state.value = _state.value.copy(manualPayoutIdempotencyKey = requestKey)
         viewModelScope.launch {
             _state.value = _state.value.copy(isManualWithdrawSubmitting = true, withdrawError = null, pendingLargeWithdrawConfirm = false)
             try {
                 NetworkModule.api.createManualPayoutRequest(
                     NetworkModule.authorizationHeader(),
-                    s.manualPayoutIdempotencyKey,
+                    requestKey,
                     ManualPayoutRequestBody(
                         amount = s.withdrawAmount,
                         method = s.withdrawMethod,
                         destination = s.withdrawAccount.trim(),
-                        idempotencyKey = s.manualPayoutIdempotencyKey
+                        idempotencyKey = requestKey
                     )
+                )
+                paymentDraftStore?.clearManualRequestKey(
+                    "payout", s.withdrawAmount, s.withdrawMethod, s.withdrawAccount.trim(), requestKey
                 )
                 _state.value = _state.value.copy(
                     isManualWithdrawSubmitting = false,

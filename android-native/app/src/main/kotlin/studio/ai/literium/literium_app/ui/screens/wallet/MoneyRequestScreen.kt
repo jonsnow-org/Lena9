@@ -1,5 +1,6 @@
 package studio.ai.literium.literium_app.ui.screens.wallet
 
+import android.app.Application
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,9 +53,10 @@ private val Mono = FontFamily.Monospace
 /** شحن المحفظة / سحب الأرباح — MoneyRequestModal.tsx: ملخّص الرصيد، مبلغ، طرق (3 أعمدة)، مرجع/بيانات الاستلام، تنبيه مراجعة، زر، وطلبات سابقة. */
 @Composable
 fun MoneyRequestScreen(navController: NavController, isDeposit: Boolean) {
+    val application = LocalContext.current.applicationContext as Application
     val viewModel: MoneyRequestViewModel = viewModel(
         key = "money_request_$isDeposit",
-        factory = viewModelFactory { initializer { MoneyRequestViewModel(isDeposit) } }
+        factory = viewModelFactory { initializer { MoneyRequestViewModel(application, isDeposit) } }
     )
     val state by viewModel.state.collectAsState()
     val dark = isDark

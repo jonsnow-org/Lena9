@@ -1,6 +1,7 @@
 package studio.ai.literium.literium_app.ui.screens.wallet
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,11 +51,12 @@ data class MoneyRequestUiState(
 
 /** Backs [MoneyRequestScreen] — parameterized by [Screen.MoneyRequest.of], one screen for both the
  *  deposit and withdrawal manual-request flow (spec §4.9), always available regardless of automated rails. */
-class MoneyRequestViewModel(
+class MoneyRequestViewModel @JvmOverloads constructor(
+    application: Application,
     isDeposit: Boolean,
     private val authRepository: AuthRepository = AuthRepository(),
     private val walletRepository: WalletRepository = WalletRepository()
-) : ViewModel() {
+) : AndroidViewModel(application) {
 
     private val _state = MutableStateFlow(
         MoneyRequestUiState(isDeposit = isDeposit, amount = if (isDeposit) PayoutRules.MIN_DEPOSIT_USD else PayoutRules.MIN_PAYOUT_USD)
@@ -62,6 +64,8 @@ class MoneyRequestViewModel(
     val state: StateFlow<MoneyRequestUiState> = _state.asStateFlow()
 
     private val uid: String? = FirebaseAuth.getInstance().currentUser?.uid
+    private val paymentDraftStore: WalletPaymentDraftStore? =
+        uid?.let { runCatching { WalletPaymentDraftStore(application, it) }.getOrNull() }
 
     init {
         viewModelScope.launch {
@@ -121,14 +125,23 @@ class MoneyRequestViewModel(
             _state.value = s.copy(error = "طريقة الدفع المحددة غير متاحة حالياً. حدّث طرق الدفع ثم حاول مجدداً.")
             return
         }
+        val requestMode = if (s.isDeposit) "deposit" else "payout"
+        val requestPayload = if (s.isDeposit) s.reference.trim() else s.destination.trim()
+        val requestKey = paymentDraftStore?.getManualRequestKey(
+            requestMode, s.amount, s.method, requestPayload
+        ) ?: s.idempotencyKey
+        _state.value = _state.value.copy(idempotencyKey = requestKey)
         viewModelScope.launch {
             _state.value = _state.value.copy(isSubmitting = true, error = null)
             try {
                 if (s.isDeposit) {
                     val created = NetworkModule.api.createManualDepositRequest(
                         NetworkModule.authorizationHeader(),
-                        s.idempotencyKey,
-                        ManualDepositRequestBody(s.amount, s.method, s.reference.trim(), s.idempotencyKey)
+                        requestKey,
+                        ManualDepositRequestBody(s.amount, s.method, s.reference.trim(), requestKey)
+                    )
+                    paymentDraftStore?.clearManualRequestKey(
+                        requestMode, s.amount, s.method, requestPayload, requestKey
                     )
                     var message = "تم حفظ طلب الإيداع. لن يُضاف الرصيد قبل التحقق من وصول المبلغ."
                     if (s.method == "usdt_crypto") {
@@ -150,8 +163,11 @@ class MoneyRequestViewModel(
                 } else {
                     NetworkModule.api.createManualPayoutRequest(
                         NetworkModule.authorizationHeader(),
-                        s.idempotencyKey,
-                        ManualPayoutRequestBody(s.amount, s.method, s.destination.trim(), s.idempotencyKey)
+                        requestKey,
+                        ManualPayoutRequestBody(s.amount, s.method, s.destination.trim(), requestKey)
+                    )
+                    paymentDraftStore?.clearManualRequestKey(
+                        requestMode, s.amount, s.method, requestPayload, requestKey
                     )
                     _state.value = _state.value.copy(
                         isSubmitting = false,
