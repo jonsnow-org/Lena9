@@ -96,7 +96,7 @@ class WalletPaymentDraftStore(
 
     private fun writeKey(preferenceKey: String, key: String) {
         preferences.edit()
-            .putString(preferenceKey, "$key|\${System.currentTimeMillis()}")
+            .putString(preferenceKey, "$key|${System.currentTimeMillis()}")
             .apply()
     }
 
