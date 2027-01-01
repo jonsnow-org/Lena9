@@ -42,6 +42,7 @@ export interface PaymentProvider {
     currency: string;
     successUrl: string;
     cancelUrl: string;
+    idempotencyKey: string;
   }): Promise<DepositCheckoutResult>;
 
   /** يتحقق من توقيع الحدث الوارد من بوابة الدفع ويحوّله لصيغة موحّدة. */
@@ -110,7 +111,7 @@ class StripeProvider implements PaymentProvider {
       metadata: { uid: params.uid, kind: 'wallet_deposit' },
       success_url: params.successUrl,
       cancel_url: params.cancelUrl
-    });
+    }, { idempotencyKey: params.idempotencyKey });
 
     if (!session.url) throw new Error('تعذر إنشاء جلسة الدفع.');
     return { checkoutUrl: session.url, providerRef: session.id };
