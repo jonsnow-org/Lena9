@@ -35,6 +35,11 @@ import {
   createNowPaymentsDirectPayment,
   verifyNowPaymentsIpnSignature
 } from './server/nowPayments';
+import {
+  buildNowPaymentsReservationIdentity,
+  normalizeNowPaymentsIdempotencyKey,
+  type NowPaymentsOperationKind
+} from './server/nowPaymentsIdempotency';
 import { sendPushToUser, type NotificationCategory } from './server/pushNotifications';
 import { isEligibleForMonetization } from './src/utils/creatorEligibility';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from './src/constants/revenueShares';
@@ -62,8 +67,6 @@ function requireAutomation(res: express.Response): boolean {
 }
 
 
-type NowPaymentsOperationKind = 'invoice' | 'direct_payment';
-
 type NowPaymentsReservation =
   | { action: 'create'; markerId: string; orderId: string }
   | { action: 'cached'; response: Record<string, unknown> }
@@ -71,8 +74,7 @@ type NowPaymentsReservation =
   | { action: 'conflict' };
 
 function readNowPaymentsIdempotencyKey(req: express.Request): string {
-  const key = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
-  return /^[A-Za-z0-9_-]{16,128}$/.test(key) ? key : '';
+  return normalizeNowPaymentsIdempotencyKey(req.header('Idempotency-Key'), req.body?.idempotencyKey);
 }
 
 /**
@@ -86,14 +88,9 @@ async function reserveNowPaymentsOperation(
   amount: number,
   idempotencyKey: string
 ): Promise<NowPaymentsReservation> {
-  const digest = createHash('sha256')
-    .update(`${uid}:${operation}:${idempotencyKey}`)
-    .digest('hex');
-  const markerId = digest;
-  const orderId = `lit_${digest.slice(0, 48)}`;
-  const payloadHash = createHash('sha256')
-    .update(JSON.stringify({ uid, operation, amount }))
-    .digest('hex');
+  const { markerId, orderId, payloadHash } = buildNowPaymentsReservationIdentity(
+    uid, operation, amount, idempotencyKey
+  );
   const db = getAdminDb();
   const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
   const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
@@ -2983,8 +2980,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (key) {
         try {
           const { uid } = await verifyRequestAuth(req.headers.authorization);
-          const digest = createHash('sha256').update(`${uid}:invoice:${key}`).digest('hex');
-          await markNowPaymentsOperationUncertain(digest, `lit_${digest.slice(0, 48)}`);
+          const identity = buildNowPaymentsReservationIdentity(uid, 'invoice', Number(req.body?.amount), key);
+          await markNowPaymentsOperationUncertain(identity.markerId, identity.orderId);
         } catch { /* preserve the original failure; no provider write is replayed */ }
       }
       const status = err?.message === 'missing_auth_token' ? 401 : 502;
@@ -3046,8 +3043,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (key) {
         try {
           const { uid } = await verifyRequestAuth(req.headers.authorization);
-          const digest = createHash('sha256').update(`${uid}:direct_payment:${key}`).digest('hex');
-          await markNowPaymentsOperationUncertain(digest, `lit_${digest.slice(0, 48)}`);
+          const identity = buildNowPaymentsReservationIdentity(uid, 'direct_payment', Number(req.body?.amount), key);
+          await markNowPaymentsOperationUncertain(identity.markerId, identity.orderId);
         } catch { /* preserve the original failure; no provider write is replayed */ }
       }
       const status = err?.message === 'missing_auth_token' ? 401 : 502;
