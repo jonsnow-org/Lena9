@@ -2,7 +2,10 @@ name: CI Verify
 
 on:
   push:
-    branches: [kilo/ivory-engine-kc6]
+    branches: [main, kilo/ivory-engine-kc6]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
   schedule:
     - cron: '0 */6 * * *'
 
