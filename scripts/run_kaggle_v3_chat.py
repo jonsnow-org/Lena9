@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import importlib
 import inspect
 import json
 import subprocess
@@ -145,7 +146,7 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
     supports_messages_type = "type" in chatbot_params
     gradio_major = int(str(getattr(gr, "__version__", "0")).split(".")[0] or 0)
     use_messages_format = supports_messages_type or gradio_major >= 6
-    
+
     model_info_md = (
         f"### معلومات النموذج | Model Information\n"
         f"- **الخطوة الحالية | Current Step:** `{info['global_step']}`\n"
@@ -223,6 +224,67 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
         res = execute_tool_call({"tool": "text_stats", "arguments": {"text": text}})
         return json.dumps(res, ensure_ascii=False, indent=2)
 
+    def run_multimodal_probe(modality: str) -> dict[str, Any]:
+        target_map = {
+            "vision": "onecore.v3.vision",
+            "audio": "onecore.v3.audio",
+            "video": "onecore.v3.video",
+        }
+
+        def probe_one(mod_key: str) -> dict[str, Any]:
+            module_name = target_map[mod_key]
+            loaded_in_checkpoint: Any = "unknown"
+            model_obj = getattr(inference, "model", None)
+            if model_obj is not None:
+                component_attrs = [
+                    attr for attr in dir(model_obj)
+                    if not attr.startswith("_") and mod_key in attr.lower()
+                ]
+                if component_attrs:
+                    loaded_in_checkpoint = any(getattr(model_obj, attr, None) is not None for attr in component_attrs)
+                else:
+                    loaded_in_checkpoint = "unknown"
+
+            try:
+                mod = importlib.import_module(module_name)
+                available_symbols = [name for name in dir(mod) if not name.startswith("_")][:12]
+                return {
+                    "ok": True,
+                    "modality": mod_key,
+                    "module": module_name,
+                    "available_symbols": available_symbols,
+                    "loaded_in_checkpoint": loaded_in_checkpoint,
+                    "error": None,
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "modality": mod_key,
+                    "module": module_name,
+                    "available_symbols": [],
+                    "loaded_in_checkpoint": loaded_in_checkpoint,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+
+        selected = (modality or "all").strip().lower()
+        if selected == "all":
+            results = {key: probe_one(key) for key in ("vision", "audio", "video")}
+            return {
+                "ok": all(item["ok"] for item in results.values()),
+                "modality": "all",
+                "results": results,
+            }
+        if selected not in target_map:
+            return {
+                "ok": False,
+                "modality": selected,
+                "module": None,
+                "available_symbols": [],
+                "loaded_in_checkpoint": "unknown",
+                "error": f"Unsupported modality: {selected}",
+            }
+        return probe_one(selected)
+
     with gr.Blocks(title="OneCore V3 Chat | محادثة OneCore V3") as demo:
         gr.Markdown("# OneCore V3 Chat | واجهة محادثة OneCore V3")
         gr.Markdown(model_info_md)
@@ -241,7 +303,7 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
                             send_btn = gr.Button("إرسال | Send", variant="primary")
                             clear_btn = gr.Button("مسح | Clear")
                     with gr.Column(scale=1):
-                        with gr.Accordion("إعدادات متقدمة (اختياري) | Advanced Settings", open=False):       
+                        with gr.Accordion("إعدادات متقدمة (اختياري) | Advanced Settings", open=False):
                             max_new_tokens = gr.Slider(16, 256, value=64, step=8, label="max_new_tokens")
                             temperature = gr.Slider(0.0, 1.5, value=0.25, step=0.05, label="temperature")
                             repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
@@ -269,6 +331,19 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
                         stats_btn = gr.Button("تنفيذ text_stats | Run text_stats")
                         stats_out = gr.Code(label="النتيجة | Result", language="json")
                         stats_btn.click(run_text_stats, inputs=[stats_text], outputs=[stats_out])
+
+            with gr.Tab("اختبار الوسائط | Multimodal Test"):
+                gr.Markdown(
+                    "يختبر هذا الفحص جاهزية وحدات `vision` و`audio` و`video` الفعلية داخل النموذج (`OneCore V3`)."
+                )
+                mm_modality = gr.Dropdown(
+                    choices=["vision", "audio", "video", "all"],
+                    value="all",
+                    label="الوسيط | Modality",
+                )
+                mm_btn = gr.Button("فحص الوسائط | Run Multimodal Probe")
+                mm_out = gr.JSON(label="النتيجة | Result")
+                mm_btn.click(run_multimodal_probe, inputs=[mm_modality], outputs=[mm_out])
 
     return demo
 
