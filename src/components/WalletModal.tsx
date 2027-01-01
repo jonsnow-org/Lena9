@@ -104,6 +104,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   // Deposit state
   const [depositAmount, setDepositAmount] = useState<number>(MIN_DEPOSIT_USD);
   const [depositCheckoutIdempotencyKey, setDepositCheckoutIdempotencyKey] = useState(() => crypto.randomUUID());
+
+  const updateDepositAmount = (amount: number) => {
+    setDepositAmount(amount);
+    // A different amount is a different financial operation and must have a fresh key.
+    setDepositCheckoutIdempotencyKey(crypto.randomUUID());
+  };
   const [depositSuccess, setDepositSuccess] = useState(false);
 
   // Withdraw state
@@ -447,7 +453,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                         <button
                           key={amt}
                           type="button"
-                          onClick={() => setDepositAmount(amt)}
+                          onClick={() => updateDepositAmount(amt)}
                           className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
                             depositAmount === amt
                               ? 'bg-teal-600 text-white shadow-xs'
@@ -464,7 +470,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                       min={MIN_DEPOSIT_USD}
                       max="10000"
                       value={depositAmount}
-                      onChange={(e) => setDepositAmount(Number(e.target.value))}
+                      onChange={(e) => updateDepositAmount(Number(e.target.value))}
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-hidden focus:border-teal-500"
                     />
                   </div>
