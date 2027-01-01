@@ -3,7 +3,6 @@ import { User, Article, AdCampaign, FraudFlag } from '../types';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
 import { reviewManualMoneyRequest, reviewSubscriptionPurchaseRequest } from '../services/paymentsApi';
 import { isEligibleForMonetization } from '../utils/creatorEligibility';
-import { applySubscriptionUpgrade } from '../utils/aiQuota';
 import { evaluateAdEventBatch, calculateEventCost } from '../utils/fraudFilters';
 import { SLOT_CONFIG, AdSlotId } from '../components/AdSlot';
 import { ExternalAdsConfig } from '../utils/externalAdsStore';
@@ -16,7 +15,6 @@ import {
   updateUserSocialLinks,
   updateUserProfileInFirestore,
   updateNotificationPrefs,
-  updateUserAiQuotaInFirestore,
   createNotificationInFirestore,
   setMoneyRequestStatus,
   setPromotionStatusInFirestore
