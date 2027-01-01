@@ -39,3 +39,26 @@ export function buildNowPaymentsReservationIdentity(
       .digest('hex')
   };
 }
+
+
+/**
+ * Wrap only the external provider call and the persistence of its response.
+ * Preflight/auth/reservation failures must not poison an existing reservation.
+ * If the provider call or response persistence fails, fail closed and retain the
+ * reservation as uncertain so the same key cannot create a second payment.
+ */
+export async function runNowPaymentsReservedOperation<T>(
+  runProviderOperation: () => Promise<T>,
+  markUncertain: () => Promise<void>
+): Promise<T> {
+  try {
+    return await runProviderOperation();
+  } catch (error) {
+    try {
+      await markUncertain();
+    } catch {
+      // Keep the original provider/persistence error; the reservation remains blocked.
+    }
+    throw error;
+  }
+}

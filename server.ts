@@ -38,6 +38,7 @@ import {
 import {
   buildNowPaymentsReservationIdentity,
   normalizeNowPaymentsIdempotencyKey,
+  runNowPaymentsReservedOperation,
   type NowPaymentsOperationKind
 } from './server/nowPaymentsIdempotency';
 import { sendPushToUser, type NotificationCategory } from './server/pushNotifications';
@@ -2965,25 +2966,23 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
       // Keep the merchant-dashboard IPN URL; do not derive a callback host from
       // an untrusted request behind a proxy/custom domain.
-      const result = await createNowPaymentsInvoice({
-        uid,
-        amount,
-        orderId: reservation.orderId,
-        successUrl: `${baseUrl}/?payment=success`,
-        cancelUrl: `${baseUrl}/?payment=cancelled`
-      });
-      const response = { checkoutUrl: result.invoiceUrl };
-      await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.invoiceId, response);
+      const response = await runNowPaymentsReservedOperation(
+        async () => {
+          const result = await createNowPaymentsInvoice({
+            uid,
+            amount,
+            orderId: reservation.orderId,
+            successUrl: `${baseUrl}/?payment=success`,
+            cancelUrl: `${baseUrl}/?payment=cancelled`
+          });
+          const providerResponse = { checkoutUrl: result.invoiceUrl };
+          await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.invoiceId, providerResponse);
+          return providerResponse;
+        },
+        () => markNowPaymentsOperationUncertain(reservation.markerId, reservation.orderId)
+      );
       return res.json(response);
     } catch (err: any) {
-      const key = readNowPaymentsIdempotencyKey(req);
-      if (key) {
-        try {
-          const { uid } = await verifyRequestAuth(req.headers.authorization);
-          const identity = buildNowPaymentsReservationIdentity(uid, 'invoice', Number(req.body?.amount), key);
-          await markNowPaymentsOperationUncertain(identity.markerId, identity.orderId);
-        } catch { /* preserve the original failure; no provider write is replayed */ }
-      }
       const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-invoice error:', err?.message || err);
       return res.status(status).json({
@@ -3030,23 +3029,21 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
         });
       }
 
-      const result = await createNowPaymentsDirectPayment({ uid, amount, orderId: reservation.orderId });
-      const response = {
-        payAddress: result.payAddress,
-        payCurrency: result.payCurrency,
-        payAmount: result.payAmount
-      };
-      await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.paymentId, response);
+      const response = await runNowPaymentsReservedOperation(
+        async () => {
+          const result = await createNowPaymentsDirectPayment({ uid, amount, orderId: reservation.orderId });
+          const providerResponse = {
+            payAddress: result.payAddress,
+            payCurrency: result.payCurrency,
+            payAmount: result.payAmount
+          };
+          await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.paymentId, providerResponse);
+          return providerResponse;
+        },
+        () => markNowPaymentsOperationUncertain(reservation.markerId, reservation.orderId)
+      );
       return res.json(response);
     } catch (err: any) {
-      const key = readNowPaymentsIdempotencyKey(req);
-      if (key) {
-        try {
-          const { uid } = await verifyRequestAuth(req.headers.authorization);
-          const identity = buildNowPaymentsReservationIdentity(uid, 'direct_payment', Number(req.body?.amount), key);
-          await markNowPaymentsOperationUncertain(identity.markerId, identity.orderId);
-        } catch { /* preserve the original failure; no provider write is replayed */ }
-      }
       const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-direct-payment error:', err?.message || err);
       return res.status(status).json({
