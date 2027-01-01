@@ -149,6 +149,22 @@ export async function reviewManualMoneyRequest(input: {
   return data;
 }
 
+export async function reviewSubscriptionPurchaseRequest(input: {
+  requestId: string;
+  status: 'approved' | 'rejected';
+  adminNote?: string;
+}): Promise<{ ok: boolean; duplicate?: boolean; status: string }> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/finance/subscription-request/review', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || data?.error || 'تعذر مراجعة طلب الاشتراك.');
+  return data;
+}
+
 export async function fetchFinanceSummary(): Promise<FinanceSummary> {
   const headers = await authHeaders();
   const res = await fetch('/api/admin/finance/summary', { headers, cache: 'no-store' });
