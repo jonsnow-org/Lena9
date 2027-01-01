@@ -262,6 +262,37 @@ data class AdminMoneyRequestReviewBody(
 )
 
 @Serializable
+data class AdminBalanceAdjustmentBody(
+    val userId: String,
+    val field: String,
+    /** Signed USD delta; positive adds and negative subtracts. */
+    val amount: Double,
+    val reason: String,
+    val idempotencyKey: String
+)
+
+@Serializable
+data class AdminBalanceAdjustmentResponse(
+    val ok: Boolean = false,
+    val duplicate: Boolean = false,
+    val previousValue: Double = 0.0,
+    val newValue: Double = 0.0
+)
+
+@Serializable
+data class AdminEarningReleaseBody(val earningId: String)
+
+@Serializable
+data class AdminEarningReleaseResponse(
+    val ok: Boolean = false,
+    val duplicate: Boolean = false,
+    val userId: String = "",
+    val amount: Double = 0.0,
+    val availableBalance: Double = 0.0
+)
+
+
+@Serializable
 data class FinanceLedgerRow(
     val id: String = "",
     val kind: String = "",
