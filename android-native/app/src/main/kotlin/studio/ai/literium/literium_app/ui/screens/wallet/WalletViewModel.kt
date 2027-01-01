@@ -2,6 +2,7 @@ package studio.ai.literium.literium_app.ui.screens.wallet
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.json.JSONObject
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -322,10 +323,16 @@ class WalletViewModel(
                     )
                 }
             } catch (e: Exception) {
-                val knownFailure = (e as? retrofit2.HttpException)?.code() in listOf(409, 502)
+                val responseError = (e as? retrofit2.HttpException)
+                    ?.response()?.errorBody()?.string()
+                    ?.let { body -> runCatching { JSONObject(body).optString("error") }.getOrNull() }
+                // Rotate only when the server confirms the previous transfer failed
+                // and the reserved balance was refunded. A generic 409 (notably an
+                // in-progress payout) or ambiguous 5xx must keep the original key.
+                val confirmedRefund = responseError in listOf("payout_failed", "payout_previously_failed")
                 _state.value = _state.value.copy(
                     withdrawError = e.message ?: "تعذر تنفيذ عملية السحب.",
-                    automatedPayoutIdempotencyKey = if (knownFailure) UUID.randomUUID().toString() else s.automatedPayoutIdempotencyKey
+                    automatedPayoutIdempotencyKey = if (confirmedRefund) UUID.randomUUID().toString() else s.automatedPayoutIdempotencyKey
                 )
             } finally {
                 _state.value = _state.value.copy(isAutomatedWithdrawBusy = false)
