@@ -81,14 +81,18 @@ def find_tokenizer_path() -> Path | None:
 
 
 def _clean_text(text: str, min_chars: int = 80, max_chars: int = 4000) -> str | None:
-    text = " ".join((text or "").split()).strip()
+    cleaned = "".join(ch if (ch.isprintable() or ord(ch) in (9, 10, 13)) else " " for ch in (text or ""))
+    text = " ".join(cleaned.split()).strip()
     if len(text) < min_chars:
+        return None
+    useful = sum(1 for ch in text if ch.isalnum() or (0x0600 <= ord(ch) <= 0x06FF))
+    if useful / max(1, len(text)) < 0.45:
         return None
     return text[:max_chars]
 
 
 def collect_cpt_documents(
-    max_per_source: int = 25000,
+    max_per_source: int = 40000,
     seed: int = 2027,
 ) -> tuple[list[str], dict[str, Any]]:
     """Stream real, clean, deduplicated multilingual/code/math corpora from HF."""
@@ -98,8 +102,13 @@ def collect_cpt_documents(
         ("fineweb_edu_en", "HuggingFaceFW/fineweb-edu", "sample-10BT", "train", "text", max_per_source),
         ("wiki_en", "wikimedia/wikipedia", "20231101.en", "train", "text", max_per_source),
         ("wiki_ar", "wikimedia/wikipedia", "20231101.ar", "train", "text", max_per_source),
-        ("code_alpaca", "sahil2801/CodeAlpaca-20k", None, "train", "output", min(max_per_source, 15000)),
+        ("arabic_alpaca", "freedomintelligence/alpaca-gpt4-arabic", None, "train", "conversations", min(max_per_source, 40000)),
+        ("english_alpaca", "yahma/alpaca-cleaned", None, "train", "output", min(max_per_source, 25000)),
+        ("python_code", "iamtarun/python_code_instructions_18k_alpaca", None, "train", "output", min(max_per_source, 18000)),
+        ("code_alpaca", "sahil2801/CodeAlpaca-20k", None, "train", "output", min(max_per_source, 20000)),
         ("gsm8k", "openai/gsm8k", "main", "train", "answer", min(max_per_source, 7473)),
+        ("metamath_qa", "meta-math/MetaMathQA", None, "train", "response", min(max_per_source, 20000)),
+        ("function_calling", "Saxo/alpaca_function_calling_dataset", None, "train", "output", min(max_per_source, 6000)),
     ]
 
     docs: list[str] = []
@@ -117,7 +126,12 @@ def collect_cpt_documents(
                 if added >= limit:
                     break
                 raw = row.get(field)
-                if label == "code_alpaca":
+                if label == "arabic_alpaca" and isinstance(raw, list):
+                    raw = " ".join(str(m.get("value") or "") for m in raw if isinstance(m, dict)).strip()
+                elif label == "metamath_qa":
+                    q = str(row.get("query") or "").strip()
+                    raw = f"Question: {q} Solution: {raw or ''}".strip()
+                elif label in ("code_alpaca", "python_code", "english_alpaca", "function_calling"):
                     inst = str(row.get("instruction") or "").strip()
                     raw = f"{inst}\n{raw or ''}".strip()
                 elif label == "gsm8k":
@@ -138,6 +152,38 @@ def collect_cpt_documents(
             counts[label] = added
             errors.append({"source": label, "repo": repo, "error": f"{type(exc).__name__}: {exc}"})
             print(f"[cpt data][warn] {label} failed after {added}: {exc}", flush=True)
+
+    tools_path = HERE / "sft_dataset_ar_en_tools.jsonl"
+    if tools_path.exists():
+        # Include 16 tools (browser_session, request_user_takeover, arabic_check, ground_cite, delegate_thread, export_file)
+        added = 0
+        try:
+            with tools_path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    if added >= max_per_source:
+                        break
+                    line = line.strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    raw = " ".join(str(obj.get(k) or "") for k in ("prompt", "instruction", "input", "tool_call", "completion", "response", "output", "text") if obj.get(k)) if isinstance(obj, dict) else str(obj)
+                    if not raw and isinstance(obj, dict):
+                        raw = json.dumps(obj, ensure_ascii=False)
+                    cleaned = _clean_text(raw)
+                    if not cleaned:
+                        continue
+                    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+                    if digest in seen_hashes:
+                        continue
+                    seen_hashes.add(digest)
+                    docs.append(cleaned)
+                    added += 1
+            counts["local_tools_16"] = added
+            print(f"[cpt data] local_tools_16: added={added} (total={len(docs)})", flush=True)
+        except Exception as exc:
+            counts["local_tools_16"] = added
+            errors.append({"source": "local_tools_16", "repo": str(tools_path), "error": f"{type(exc).__name__}: {exc}"})
+            print(f"[cpt data][warn] local_tools_16 failed after {added}: {exc}", flush=True)
 
     if len(docs) < 500:
         raise RuntimeError(
@@ -162,7 +208,7 @@ def main() -> int:
     parser.add_argument("--min-lr", type=float, default=2e-6)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--max-seq-len", type=int, default=512)
-    parser.add_argument("--max-per-source", type=int, default=25000)
+    parser.add_argument("--max-per-source", type=int, default=40000)
     parser.add_argument("--eval-every", type=int, default=250)
     parser.add_argument("--save-every", type=int, default=500)
     parser.add_argument("--output-ckpt", type=str, default=f"/kaggle/working/{CPT_CHECKPOINT_NAME}")
