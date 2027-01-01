@@ -406,7 +406,7 @@ async function finalizeDeposit(
     // For USDT-TRC20, credit the confirmed on-chain amount, not merely the
     // requested amount. This preserves any verified overpayment for the user
     // and records the requested/actual difference in the immutable ledger.
-    const creditAmount = request.method === 'usdt_crypto' && verification
+    const creditAmount = request.method === 'usdt_crypto' && verification?.status === 'verified'
       ? Math.round(verification.amount * 1_000_000) / 1_000_000
       : requestedAmount;
     if (!Number.isFinite(creditAmount) || creditAmount < requestedAmount) {
