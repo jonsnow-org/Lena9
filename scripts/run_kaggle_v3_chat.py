@@ -241,7 +241,7 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
                             send_btn = gr.Button("إرسال | Send", variant="primary")
                             clear_btn = gr.Button("مسح | Clear")
                     with gr.Column(scale=1):
-                 with gr.Accordion("إعدادات متقدمة (اختياري) | Advanced Settings", open=False):       
+                        with gr.Accordion("إعدادات متقدمة (اختياري) | Advanced Settings", open=False):       
                             max_new_tokens = gr.Slider(16, 256, value=64, step=8, label="max_new_tokens")
                             temperature = gr.Slider(0.0, 1.5, value=0.25, step=0.05, label="temperature")
                             repetition_penalty = gr.Slider(1.0, 2.0, value=1.2, step=0.05, label="repetition_penalty")
