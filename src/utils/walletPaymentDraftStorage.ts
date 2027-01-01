@@ -188,6 +188,10 @@ interface StoredManualFinanceRequestKey {
   idempotencyKey: string;
 }
 
+interface StoredManualFinanceRequestKeys {
+  entries: StoredManualFinanceRequestKey[];
+}
+
 /**
  * Hash the complete request in memory. We persist only this digest and the
  * idempotency key: never the user's transfer reference or payout destination.
@@ -216,6 +220,27 @@ function manualFinanceStorageKey(userId: string, mode: ManualFinanceRequestMode)
   return `${STORAGE_PREFIX}${encodeURIComponent(userId)}:manual:${mode}`;
 }
 
+function readManualFinanceRequestEntries(raw: string | null): StoredManualFinanceRequestKey[] {
+  if (!raw) return [];
+  try {
+    const saved = JSON.parse(raw) as Partial<StoredManualFinanceRequestKeys & StoredManualFinanceRequestKey>;
+    const candidates = Array.isArray(saved.entries)
+      ? saved.entries
+      : saved.payloadHash && saved.idempotencyKey ? [{ payloadHash: saved.payloadHash, idempotencyKey: saved.idempotencyKey }] : [];
+    return candidates
+      .filter((item): item is StoredManualFinanceRequestKey =>
+        !!item &&
+        typeof item.payloadHash === 'string' &&
+        /^[a-f0-9]{64}$/.test(item.payloadHash) &&
+        typeof item.idempotencyKey === 'string' &&
+        KEY_PATTERN.test(item.idempotencyKey)
+      )
+      .slice(-10);
+  } catch {
+    return [];
+  }
+}
+
 export async function getManualFinanceRequestKey(
   storage: WalletPaymentDraftStorage | null,
   userId: string,
@@ -226,25 +251,21 @@ export async function getManualFinanceRequestKey(
   if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
   const payloadHash = await manualFinancePayloadHash(uid, mode, payload);
   const keyName = manualFinanceStorageKey(uid, mode);
+  const entries = storage ? (() => {
+    try { return readManualFinanceRequestEntries(storage.getItem(keyName)); }
+    catch { return []; }
+  })() : [];
 
-  if (storage) {
-    try {
-      const raw = storage.getItem(keyName);
-      if (raw) {
-        const saved = JSON.parse(raw) as Partial<StoredManualFinanceRequestKey>;
-        if (saved.payloadHash === payloadHash && typeof saved.idempotencyKey === 'string' && KEY_PATTERN.test(saved.idempotencyKey)) {
-          return saved.idempotencyKey;
-        }
-      }
-    } catch {
-      // Invalid or unavailable storage falls back to a fresh in-memory key.
-    }
-  }
+  const existing = entries.find((item) => item.payloadHash === payloadHash);
+  if (existing) return existing.idempotencyKey;
 
   const idempotencyKey = createKey();
   if (storage) {
     try {
-      storage.setItem(keyName, JSON.stringify({ payloadHash, idempotencyKey } satisfies StoredManualFinanceRequestKey));
+      const next: StoredManualFinanceRequestKeys = {
+        entries: [...entries, { payloadHash, idempotencyKey }].slice(-10)
+      };
+      storage.setItem(keyName, JSON.stringify(next));
     } catch {
       // Session storage is an optional retry aid, never a finance authority.
     }
@@ -262,13 +283,12 @@ export async function clearManualFinanceRequestKey(
   if (!storage || !userId) return;
   try {
     const keyName = manualFinanceStorageKey(userId, mode);
-    const raw = storage.getItem(keyName);
-    if (!raw) return;
-    const saved = JSON.parse(raw) as Partial<StoredManualFinanceRequestKey>;
+    const entries = readManualFinanceRequestEntries(storage.getItem(keyName));
     const payloadHash = await manualFinancePayloadHash(userId, mode, payload);
-    if (saved.payloadHash === payloadHash && saved.idempotencyKey === expectedKey) {
-      storage.removeItem(keyName);
-    }
+    const next = entries.filter((item) => !(item.payloadHash === payloadHash && item.idempotencyKey === expectedKey));
+    if (next.length === entries.length) return;
+    if (next.length) storage.setItem(keyName, JSON.stringify({ entries: next } satisfies StoredManualFinanceRequestKeys));
+    else storage.removeItem(keyName);
   } catch {
     // A cleanup failure must never turn a completed request into a retry with a new key.
   }

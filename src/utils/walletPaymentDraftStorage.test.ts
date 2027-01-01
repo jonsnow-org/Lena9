@@ -142,3 +142,18 @@ test('manual request storage contains no raw transfer reference or payout destin
   assert.match(values, /payloadHash/);
   assert.match(values, /idempotencyKey/);
 });
+
+
+test('keeps multiple unresolved manual payloads so switching forms does not discard a retry key', async () => {
+  const { getManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const firstPayload = { amount: 40, method: 'bank_transfer', referenceOrDestination: 'ref-a' };
+  const secondPayload = { amount: 55, method: 'usdt_crypto', referenceOrDestination: 'tx-b' };
+
+  const firstKey = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', firstPayload);
+  const secondKey = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', secondPayload);
+  const firstRetry = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', firstPayload);
+
+  assert.equal(firstRetry, firstKey);
+  assert.notEqual(secondKey, firstKey);
+});
