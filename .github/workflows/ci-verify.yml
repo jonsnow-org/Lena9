@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: '0 */6 * * *'
 
+# Keep only the newest verification for this branch. Repeated code commits
+# must not leave obsolete builds queued behind the latest revision.
+concurrency:
+  group: literium-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
