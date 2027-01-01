@@ -20,7 +20,7 @@ import {
 import { User } from '../types';
 import { auth } from '../firebase';
 import { getRemainingAiUses } from '../utils/aiQuota';
-import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
+import { WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 
 interface AiAssistantModalProps {
@@ -325,7 +325,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
                   <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
                   <span className="text-[11px]">
-                    استنفدت الـ 10 استخدامات المجانية لليوم. ترقية الباقة تمنحك استخداماً فورياً غير محدود.
+                    استنفدت الحصة الظاهرة في حسابك. راجع تفاصيل باقتك أو قم بالترقية للمتابعة.
                   </span>
                 </div>
                 <button
