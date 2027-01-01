@@ -79,8 +79,10 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
     init {
         viewModelScope.launch {
             authRepository.authState().collect { fbUser ->
-                if (fbUser == null) {
-                    _uiState.value = _uiState.value.copy(currentUser = null)
+                if (fbUser == null || fbUser.isAnonymous) {
+                    // Anonymous sessions only meter guest quotas; their minimal
+                    // server-side tracking document is not a registered profile.
+                    _uiState.value = _uiState.value.copy(currentUser = null, walletBalance = null)
                 } else {
                     authRepository.fetchUserFromFirestore(fbUser.uid).getOrNull()?.let { user ->
                         _uiState.value = _uiState.value.copy(currentUser = user, walletBalance = user.walletBalance)
