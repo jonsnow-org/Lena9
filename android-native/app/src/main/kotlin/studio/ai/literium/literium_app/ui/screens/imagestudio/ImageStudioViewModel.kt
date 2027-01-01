@@ -107,6 +107,11 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
 
         viewModelScope.launch {
             try {
+                // Guests must obtain the existing anonymous Firebase session
+                // before image generation; the server accepts only verified ID tokens.
+                if (authRepository.currentFirebaseUser == null) {
+                    authRepository.ensureGuestIdentity().getOrThrow()
+                }
                 val header = NetworkModule.authorizationHeader()
                 val response = NetworkModule.api.generateImage(
                     header,
