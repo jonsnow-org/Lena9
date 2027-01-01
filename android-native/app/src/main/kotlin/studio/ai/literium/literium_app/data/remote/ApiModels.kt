@@ -354,6 +354,10 @@ data class PayoutConnectLinkResponse(
 @Serializable
 data class CreatePayoutResponse(
     val ok: Boolean = false,
+    val processing: Boolean = false,
+    val requestId: String? = null,
+    val status: String? = null,
+    val message: String? = null,
     val providerRef: String? = null
 )
 
