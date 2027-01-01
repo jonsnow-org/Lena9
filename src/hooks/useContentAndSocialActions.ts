@@ -22,7 +22,7 @@ import {
   updateUserRoleInFirestore
 } from '../firebase';
 import { sendPushNotification } from '../services/pushNotificationsApi';
-import { unlockArticle as requestArticleUnlock, reviewCampaign } from '../services/paymentsApi';
+import { unlockArticle as requestArticleUnlock, reviewCampaign, createManualDepositRequest, createManualPayoutRequest } from '../services/paymentsApi';
 import {
   followUser,
   unfollowUser,
@@ -49,8 +49,6 @@ import {
   setArticleReactionInFirestore,
   saveArticleToFirestore,
   deleteArticleFromFirestore,
-  createDepositRequest,
-  createPayoutRequest,
   createPurchaseRequest,
   saveCampaignToFirestore,
   setCampaignStatusInFirestore,
@@ -994,20 +992,14 @@ export function useContentAndSocialActions(params: {
   const handleDeposit = async (amount: number, method: PaymentMethod, ref: string) => {
     if (!requireAuth()) return;
     try {
-      await createDepositRequest({
-        userId: currentUser.id,
+      await createManualDepositRequest({
         amount,
         method: String(method),
-        reference: ref
+        reference: ref.trim()
       });
-      // ⚠️ لا تُغلق WalletModal ولا تعرض alert() هنا — WalletModal يعرض
-      // شاشة نجاح مدمجة خاصة به (depositSuccess) فور استدعاء onDeposit،
-      // ويعود تلقائياً لتبويب النظرة العامة بعد ثوانٍ قليلة. إغلاق
-      // النافذة فوراً من هنا كان يُخفي تلك الشاشة قبل أن يراها المستخدم
-      // إطلاقاً، ويستبدلها بنافذة alert() جافة تابعة للمتصفح.
-    } catch (err) {
+    } catch (err: any) {
       console.error('تعذر إنشاء طلب الإيداع:', err);
-      alert('تعذر إرسال طلب الإيداع. تحقق من اتصالك ثم حاول مجدداً.');
+      alert(err?.message || 'تعذر إرسال طلب الإيداع. تحقق من اتصالك ثم حاول مجدداً.');
     }
   };
 
@@ -1015,35 +1007,22 @@ export function useContentAndSocialActions(params: {
   // المبلغ لا يُخصم من المتصفح — يعتمده المالك بعد التحويل الفعلي.
   const handleWithdraw = async (amount: number, method: PaymentMethod, accountDetail: string) => {
     if (!requireAuth()) return;
-    // ⚠️ دفاع إضافي هنا أيضاً (بجانب بوابة WalletModal نفسها) — لم يكن أي
-    // مكان يتحقق فعلياً من التوثيق قبل قبول طلب سحب، رغم أن شاشة KYC
-    // تشرح أنها "لضمان أمان المعاملات المالية".
     const isKycVerified = currentUser.isKycVerified || currentUser.kycDetails?.status === 'verified';
     if (!isKycVerified) {
       alert('يجب إتمام التحقق من الهوية (KYC) قبل تقديم طلب سحب.');
       return;
     }
-    const available = (currentUser as any).availableBalance ?? 0;
-    if (amount > available) {
-      alert('المبلغ المطلوب يتجاوز رصيدك المتاح للسحب.');
-      return;
-    }
-    if (amount < 50) {
-      alert('الحد الأدنى للسحب هو 50 دولاراً.');
-      return;
-    }
     try {
-      await createPayoutRequest({
-        userId: currentUser.id,
+      // The server reserves the available balance atomically; the browser
+      // never calculates or writes the resulting wallet balance.
+      await createManualPayoutRequest({
         amount,
         method: String(method),
-        destination: accountDetail
+        destination: accountDetail.trim()
       });
-      // ⚠️ نفس السبب تماماً كحالة الإيداع أعلاه — اترك WalletModal يعرض
-      // شاشة نجاحه المدمجة (withdrawSuccess) ويعود للنظرة العامة بنفسه.
-    } catch (err) {
+    } catch (err: any) {
       console.error('تعذر إنشاء طلب السحب:', err);
-      alert('تعذر إرسال طلب السحب. تحقق من اتصالك ثم حاول مجدداً.');
+      alert(err?.message || 'تعذر إرسال طلب السحب. تحقق من اتصالك ثم حاول مجدداً.');
     }
   };
 
