@@ -2855,10 +2855,18 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
   app.post('/api/payments/payout/create', async (req, res) => {
     if (!requireAutomation(res)) return;
     try {
-      const { uid } = await verifyRequestAuth(req.headers.authorization);
+      const identity = await verifyRequestAuth(req.headers.authorization);
+      if (identity.isAnonymous) return res.status(403).json({ error: 'account_required', message: 'يجب استخدام حساب مسجل لطلب السحب.' });
+      const { uid } = identity;
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 50) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'الحد الأدنى للسحب 50$.' });
+      if (!Number.isFinite(amount) || amount < 50 || amount > 50000 ||
+          Math.abs(Math.round(amount * 100) / 100 - amount) > 0.000001) {
+        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 50 و50,000 دولار وبمنزلتين عشريتين.' });
+      }
+
+      const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
+      if (!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب السحب بأمان. أعد المحاولة من التطبيق.' });
       }
 
       const db = getAdminDb();
@@ -2867,81 +2875,292 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (!userSnap.exists) return res.status(404).json({ error: 'user_not_found' });
       const userData = userSnap.data() || {};
 
-      // ⚠️ نفس شرط التوثيق (KYC) المطبَّق على مسار السحب اليدوي — لا نسمح
-      // بمسار آلي "أسهل" يتجاوز التحقق من الهوية.
-      if (userData.kycDetails?.status !== 'verified' && !userData.isKycVerified) {
+      if (userData.kycDetails?.status !== 'verified' && userData.isKycVerified !== true) {
         return res.status(403).json({ error: 'kyc_required', message: 'يجب إتمام التحقق من الهوية (KYC) قبل السحب.' });
       }
-
-      const accountId = userData.stripeConnectedAccountId as string | undefined;
+      const accountId = String(userData.stripeConnectedAccountId || '');
       if (!accountId) {
-        return res.status(409).json({ error: 'payout_account_not_connected', message: 'يجب ربط حساب استلام الأموال أولاً.' });
+        return res.status(409).json({ error: 'payout_account_not_connected', message: 'يجب ربط حساب الاستلام البنكي أولاً.' });
       }
       const accountStatus = await activeProvider.getPayoutAccountStatus(accountId);
       if (!accountStatus.payoutsEnabled) {
-        return res.status(409).json({ error: 'payout_account_not_ready', message: 'حساب استلام الأموال لم يكتمل تفعيله بعد.' });
+        return res.status(409).json({ error: 'payout_account_not_ready', message: 'حساب الاستلام لم يكتمل تفعيله بعد.' });
       }
 
-      // ⚠️ حجز المبلغ ذرّياً (خصمه فوراً) قبل استدعاء Stripe مباشرة — وليس
-      // بعده. كان الكود سابقاً يتحقق من الرصيد بقراءة عادية بلا أي قفل ثم
-      // ينفّذ التحويل الحقيقي فوراً، والخصم الفعلي من availableBalance
-      // يحدث فقط بعد نجاح التحويل. ضغطتان متزامنتان (نقر مزدوج، أو تبويبان)
-      // كانتا تقرآن نفس الرصيد المتاح قبل أن يخصمه أي منهما، فتمرّان معاً
-      // من فحص الرصيد وتُنفّذان تحويلين حقيقيين عبر Stripe يتجاوز مجموعهما
-      // رصيد المستخدم الفعلي — خسارة مالية حقيقية للمنصة لا يمكن التراجع
-      // عنها. الآن: الحجز (الخصم) يحدث أولاً ضمن معاملة Firestore واحدة
-      // (تُسلسل تلقائياً أي طلبين متزامنين لنفس المستخدم فيفشل الثاني هنا
-      // فوراً قبل وصوله لـ Stripe إطلاقاً)، ثم يُستدعى التحويل الحقيقي، وإن
-      // فشل التحويل تُعاد الحجز إلى رصيد المستخدم (معاملة تعويضية).
-      try {
-        await db.runTransaction(async (tx) => {
-          const freshSnap = await tx.get(userRef);
-          if (!freshSnap.exists) throw new Error('user_not_found');
-          const freshAvailable = Number(freshSnap.data()?.availableBalance || 0);
-          if (amount > freshAvailable) {
-            throw new Error('insufficient_balance');
-          }
-          tx.update(userRef, { availableBalance: Number((freshAvailable - amount).toFixed(2)) });
-        });
-      } catch (reserveErr: any) {
-        if (reserveErr?.message === 'insufficient_balance') {
-          return res.status(400).json({ error: 'insufficient_balance', message: 'المبلغ يتجاوز رصيدك المتاح للسحب.' });
-        }
-        throw reserveErr;
-      }
-
-      const payout = await activeProvider.createPayout({ accountId, amount, currency: 'usd', uid });
-      if (!payout.ok) {
-        // فشل التحويل الفعلي — إعادة المبلغ المحجوز لرصيد المستخدم فوراً
-        // (increment ذرّي، بمعزل عن أي تغيّر آخر طرأ على الرصيد في الأثناء).
-        await userRef.update({ availableBalance: FieldValue.increment(amount) });
-        return res.status(502).json({ error: 'payout_failed', message: payout.reason || 'فشل تنفيذ التحويل.' });
-      }
+      const markerRef = db.collection('financeIdempotency').doc(`${uid}_stripe_payout_${idempotencyKey}`);
+      const lockRef = db.collection('stripePayoutLocks').doc(uid);
+      const newRequestRef = db.collection('payoutRequests').doc();
+      const payloadHash = `${amount.toFixed(2)}_${accountId}`;
+      let selected: {
+        requestId: string;
+        providerIdempotencyKey: string;
+        status: string;
+        duplicate: boolean;
+      } | null = null;
 
       await db.runTransaction(async (tx) => {
-        tx.set(db.collection('payoutRequests').doc(), {
+        const [markerSnap, lockSnap, freshUserSnap] = await Promise.all([
+          tx.get(markerRef),
+          tx.get(lockRef),
+          tx.get(userRef)
+        ]);
+
+        if (!freshUserSnap.exists) throw new Error('user_not_found');
+        const freshUser = freshUserSnap.data() || {};
+        if (freshUser.kycDetails?.status !== 'verified' && freshUser.isKycVerified !== true) throw new Error('kyc_required');
+
+        if (markerSnap.exists) {
+          const marker = markerSnap.data() || {};
+          if (marker.kind !== 'stripe_payout' || marker.userId !== uid || marker.payloadHash !== payloadHash) {
+            throw new Error('idempotency_conflict');
+          }
+          const requestId = String(marker.requestId || '');
+          const existingRef = db.collection('payoutRequests').doc(requestId);
+          const existingSnap = await tx.get(existingRef);
+          if (!existingSnap.exists) throw new Error('payout_request_missing');
+          const existing = existingSnap.data() || {};
+          selected = {
+            requestId,
+            providerIdempotencyKey: String(existing.providerIdempotencyKey || ''),
+            status: String(existing.status || 'processing'),
+            duplicate: true
+          };
+          return;
+        }
+
+        if (lockSnap.exists) {
+          const lock = lockSnap.data() || {};
+          if (lock.status === 'processing') {
+            const requestId = String(lock.requestId || '');
+            const existingRef = db.collection('payoutRequests').doc(requestId);
+            const existingSnap = await tx.get(existingRef);
+            if (existingSnap.exists) {
+              const existing = existingSnap.data() || {};
+              if (String(existing.userId || '') !== uid ||
+                  Math.abs(Number(existing.amount || 0) - amount) > 0.001 ||
+                  String(existing.stripeAccountId || '') !== accountId) {
+                throw new Error('payout_in_progress');
+              }
+              const providerIdempotencyKey = String(existing.providerIdempotencyKey || '');
+              if (!providerIdempotencyKey) throw new Error('payout_key_missing');
+              tx.create(markerRef, {
+                userId: uid,
+                kind: 'stripe_payout',
+                requestId,
+                payloadHash,
+                createdAt: new Date().toISOString()
+              });
+              selected = { requestId, providerIdempotencyKey, status: 'processing', duplicate: true };
+              return;
+            }
+          }
+        }
+
+        const freshAvailable = Number(freshUser.availableBalance || 0);
+        if (!Number.isFinite(freshAvailable) || amount > freshAvailable) {
+          throw new Error('insufficient_balance');
+        }
+
+        // The request document ID is also the stable provider idempotency key.
+        // A retry after a timeout therefore resolves to the same Stripe transfer.
+        const providerIdempotencyKey = `literium_stripe_payout_${newRequestRef.id}`;
+        const now = new Date().toISOString();
+        tx.update(userRef, { availableBalance: FieldValue.increment(-amount) });
+        tx.create(newRequestRef, {
           userId: uid,
           amount,
-          method: 'stripe',
-          status: 'completed',
-          providerRef: payout.providerRef,
-          createdAt: new Date().toISOString()
+          currency: 'USD',
+          method: 'stripe_connect',
+          status: 'processing',
+          stripeAccountId: accountId,
+          providerIdempotencyKey,
+          idempotencyKeyHash: payloadHash,
+          balanceReserved: true,
+          reservedAmount: amount,
+          createdAt: now
         });
+        tx.create(db.collection('financeLedger').doc(`payout_reserve_${newRequestRef.id}`), {
+          userId: uid,
+          requestId: newRequestRef.id,
+          kind: 'PAYOUT_RESERVED',
+          amount,
+          currency: 'USD',
+          direction: 'debit',
+          method: 'stripe_connect',
+          status: 'reserved',
+          description: 'حجز رصيد السحب الآلي قبل تحويل Stripe',
+          createdAt: now
+        });
+        tx.create(markerRef, {
+          userId: uid,
+          kind: 'stripe_payout',
+          requestId: newRequestRef.id,
+          payloadHash,
+          createdAt: now
+        });
+        tx.set(lockRef, {
+          userId: uid,
+          requestId: newRequestRef.id,
+          amount,
+          status: 'processing',
+          updatedAt: now
+        });
+        selected = {
+          requestId: newRequestRef.id,
+          providerIdempotencyKey,
+          status: 'processing',
+          duplicate: false
+        };
+      });
+
+      if (!selected) return res.status(500).json({ error: 'payout_request_not_created' });
+      if (selected.status === 'paid') {
+        return res.json({ ok: true, duplicate: true, requestId: selected.requestId, status: 'paid' });
+      }
+      if (selected.status === 'failed' || selected.status === 'rejected') {
+        return res.status(409).json({ error: 'payout_previously_failed', requestId: selected.requestId, message: 'طلب السحب السابق فشل وأُعيد رصيده. أنشئ طلباً جديداً عند الاستعداد للمحاولة مجدداً.' });
+      }
+
+      const payout = await activeProvider.createPayout({
+        accountId,
+        amount,
+        currency: 'usd',
+        uid,
+        idempotencyKey: selected.providerIdempotencyKey
+      });
+
+      if (!payout.ok && payout.uncertain) {
+        // Keep the reserve and stable Stripe key. The user can retry safely;
+        // Stripe's idempotency response will return the original transfer if it succeeded.
+        return res.status(202).json({
+          ok: false,
+          processing: true,
+          requestId: selected.requestId,
+          message: 'لم يصل تأكيد Stripe النهائي بعد. بقي المبلغ محجوزاً مؤقتاً لحمايتك من تكرار التحويل؛ أعد التحقق من نفس الطلب لاحقاً.'
+        });
+      }
+
+      if (!payout.ok) {
+        const now = new Date().toISOString();
+        await db.runTransaction(async (tx) => {
+          const requestRef = db.collection('payoutRequests').doc(selected!.requestId);
+          const refundRef = db.collection('financeLedger').doc(`payout_refund_${selected!.requestId}`);
+          const [requestSnap, freshUserSnap, refundSnap] = await Promise.all([
+            tx.get(requestRef),
+            tx.get(userRef),
+            tx.get(refundRef)
+          ]);
+          if (!requestSnap.exists || !freshUserSnap.exists) throw new Error('payout_refund_state_missing');
+          const current = requestSnap.data() || {};
+          if (current.status !== 'processing') return;
+          if (!refundSnap.exists && current.balanceReserved === true) {
+            tx.update(userRef, { availableBalance: FieldValue.increment(amount) });
+            tx.create(refundRef, {
+              userId: uid,
+              requestId: selected!.requestId,
+              kind: 'PAYOUT_RESERVATION_REFUND',
+              amount,
+              currency: 'USD',
+              direction: 'credit',
+              method: 'stripe_connect',
+              status: 'completed',
+              reason: payout.reason || 'Stripe rejected the transfer',
+              createdAt: now
+            });
+          }
+          tx.update(requestRef, { status: 'failed', balanceReserved: false, reserveStatus: 'refunded', failureReason: String(payout.reason || '').slice(0, 500), failedAt: now });
+          tx.set(lockRef, { userId: uid, requestId: selected!.requestId, amount, status: 'failed', updatedAt: now });
+          tx.set(db.collection('notifications').doc(), {
+            userId: uid,
+            type: 'withdrawal',
+            title: 'تعذر تنفيذ السحب الآلي',
+            message: 'لم يقبل مزود الدفع التحويل، وأُعيد المبلغ المحجوز إلى رصيدك المتاح.',
+            isRead: false,
+            createdAt: now
+          });
+          tx.create(db.collection('financeAudit').doc(), {
+            userId: uid,
+            requestId: selected!.requestId,
+            collection: 'payoutRequests',
+            action: 'failed_refunded',
+            amount,
+            method: 'stripe_connect',
+            performedBy: 'stripe_provider',
+            reason: String(payout.reason || '').slice(0, 500),
+            createdAt: now
+          });
+        });
+        return res.status(502).json({ error: 'payout_failed', requestId: selected.requestId, message: payout.reason || 'فشل تحويل مستحقات السحب؛ أُعيد المبلغ المحجوز.' });
+      }
+
+      const now = new Date().toISOString();
+      const requestRef = db.collection('payoutRequests').doc(selected.requestId);
+      const settledRef = db.collection('financeLedger').doc(`payout_settled_stripe_${selected.requestId}`);
+      await db.runTransaction(async (tx) => {
+        const [requestSnap, settledSnap] = await Promise.all([
+          tx.get(requestRef),
+          tx.get(settledRef)
+        ]);
+        if (!requestSnap.exists) throw new Error('payout_request_missing');
+        const current = requestSnap.data() || {};
+        if (current.status === 'paid' || settledSnap.exists) return;
+        if (current.status !== 'processing') throw new Error('payout_status_changed');
+        tx.update(requestRef, {
+          status: 'paid',
+          balanceReserved: false,
+          paidAt: now,
+          paidBy: 'stripe',
+          providerRef: payout.providerRef || '',
+          payoutDestinationStatus: 'transferred_to_connected_account'
+        });
+        tx.create(settledRef, {
+          userId: uid,
+          requestId: selected!.requestId,
+          kind: 'PAYOUT_SETTLED',
+          amount,
+          currency: 'USD',
+          direction: 'settlement',
+          method: 'stripe_connect',
+          provider: 'stripe',
+          providerRef: payout.providerRef || '',
+          status: 'completed',
+          createdAt: now
+        });
+        tx.set(lockRef, { userId: uid, requestId: selected!.requestId, amount, status: 'paid', providerRef: payout.providerRef || '', updatedAt: now });
         tx.set(db.collection('notifications').doc(), {
           userId: uid,
           type: 'withdrawal',
-          title: '✅ تم تنفيذ عملية السحب',
-          message: `تم تحويل ${amount}$ إلى حسابك المرتبط تلقائياً.`,
+          title: '✅ تم تحويل السحب إلى حساب Stripe المرتبط',
+          message: 'تم تحويل المبلغ إلى حسابك المرتبط في Stripe Connect. يرسل Stripe الأموال إلى حسابك البنكي وفق جدول التحويل المفعّل في حسابك.',
           isRead: false,
-          createdAt: new Date().toISOString()
+          createdAt: now
+        });
+        tx.create(db.collection('financeAudit').doc(), {
+          userId: uid,
+          requestId: selected!.requestId,
+          collection: 'payoutRequests',
+          action: 'paid',
+          amount,
+          method: 'stripe_connect',
+          providerRef: payout.providerRef || '',
+          performedBy: 'stripe_provider',
+          createdAt: now
         });
       });
 
-      res.json({ ok: true, providerRef: payout.providerRef });
+      return res.json({ ok: true, duplicate: selected.duplicate, requestId: selected.requestId, providerRef: payout.providerRef, status: 'paid' });
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const status = err?.message === 'missing_auth_token' ? 401 :
+        err?.message === 'admin_required' ? 403 :
+        ['idempotency_conflict', 'payout_in_progress', 'insufficient_balance', 'kyc_required'].includes(err?.message) ? 409 : 500;
+      const messages: Record<string, string> = {
+        idempotency_conflict: 'مفتاح طلب السحب مستخدم لبيانات مختلفة.',
+        payout_in_progress: 'يوجد طلب سحب آلي قيد المعالجة. لن نسمح بإنشاء تحويل ثانٍ حتى تتضح حالة الأول.',
+        insufficient_balance: 'المبلغ يتجاوز رصيدك المتاح للسحب.',
+        kyc_required: 'يجب إتمام التحقق من الهوية (KYC) قبل السحب.'
+      };
       console.error('payout/create error:', err?.message || err);
-      res.status(status).json({ error: 'payout_create_failed', message: err?.message || 'تعذر تنفيذ عملية السحب.' });
+      return res.status(status).json({ error: err?.message || 'payout_create_failed', message: messages[err?.message || ''] || err?.message || 'تعذر تنفيذ عملية السحب.' });
     }
   });
 
