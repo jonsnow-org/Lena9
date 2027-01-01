@@ -8,18 +8,13 @@ import kotlinx.serialization.Serializable
  * read directly out of `server.ts`. Grouped in one file since each shape is
  * small and each is used by exactly one [LiteriumApiService] method.
  *
- * Auth model (important, and NOT uniform across endpoints — ported exactly
- * as the source implements it, not idealized): endpoints that call
- * `verifyRequestAuth(req.headers.authorization)` server-side (unlock,
- * campaign review, analytics summary, every endpoint under `/api/payments`,
- * `/api/media/upload`, every endpoint under `/api/kyc`, the `/api/social`
- * verify-* endpoints, `/api/ai/generate-image`) derive the caller's uid from a real Firebase ID
- * token and take an `Authorization: Bearer <idToken>` header — those
- * methods below take an explicit `authorization` parameter. The AI
- * chat/writing-assistant/SEO endpoints and `/api/analytics/track-visit`, by
- * contrast, trust a plain `userId` field in the JSON body instead of a
- * verified token — this is a genuine (if questionable) property of the
- * live server, faithfully preserved rather than "fixed" here.
+ * Authentication: AI chat, image generation, writing assistance and SEO
+ * all require a Firebase ID token in an `Authorization: Bearer <idToken>`
+ * header. The server verifies the token, derives the caller identity and
+ * consumes the applicable quota transactionally. Visitors use Firebase's
+ * anonymous-auth flow and receive a separate server-metered quota. The
+ * remaining protected endpoints keep their explicit auth headers; public
+ * analytics visit tracking remains unauthenticated by design.
  */
 
 // ---- Health ----
