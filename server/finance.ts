@@ -793,12 +793,15 @@ async function financeSummary(_req: Request, res: Response) {
   try {
     await verifyAdminRequest(_req.headers.authorization);
     const db = getAdminDb();
-    const [ledger, deposits, payouts, reconciliations] = await Promise.all([
+    const [ledger, deposits, payouts, reconciliations, uncertainNowPayments] = await Promise.all([
       db.collection('financeLedger').orderBy('createdAt', 'desc').limit(500).get(),
       db.collection('depositRequests').where('status', '==', 'pending').limit(200).get(),
       db.collection('payoutRequests').where('status', 'in', ['pending', 'approved', 'processing']).limit(200).get(),
       db.collection('paymentReconciliation')
         .where('status', 'in', ['partially_paid', 'duplicate_payment_for_order'])
+        .limit(100).get(),
+      db.collection('nowPaymentsIdempotency')
+        .where('state', 'in', ['creating', 'uncertain'])
         .limit(100).get()
     ]);
     const totals = { depositCreditsUsd: 0, payoutReservationsUsd: 0, payoutRefundsUsd: 0, payoutSettledUsd: 0, payoutLegacyDebitsUsd: 0 };
@@ -820,6 +823,7 @@ async function financeSummary(_req: Request, res: Response) {
       pendingDeposits: deposits.size,
       pendingPayouts: payouts.size,
       partialPaymentsAwaitingReview: reconciliations.size,
+      uncertainNowPaymentsAwaitingReview: uncertainNowPayments.size,
       ledgerEntries: ledger.size,
       recentLedger: ledger.docs.slice(0, 50).map((doc) => {
         const row = doc.data();
@@ -853,6 +857,19 @@ async function financeSummary(_req: Request, res: Response) {
           payCurrency: String(row.payCurrency || ''),
           updatedAt: String(row.updatedAt || ''),
           reason: String(row.reason || '')
+        };
+      }),
+      uncertainNowPayments: uncertainNowPayments.docs.map((doc) => {
+        const row = doc.data();
+        return {
+          id: doc.id,
+          userId: String(row.uid || ''),
+          orderId: String(row.orderId || ''),
+          operation: String(row.operation || ''),
+          state: String(row.state || ''),
+          amountUsd: Number(row.amount || 0),
+          createdAt: String(row.createdAt || ''),
+          lastErrorAt: String(row.lastErrorAt || '')
         };
       }),
       totals: {

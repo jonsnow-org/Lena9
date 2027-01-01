@@ -407,6 +407,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
               <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">إيداعات معلّقة: {financeSummary.pendingDeposits}</span>
               <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">سحوبات معلّقة: {financeSummary.pendingPayouts}</span>
               <span className={`rounded-full px-3 py-1 ${financeSummary.partialPaymentsAwaitingReview > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>حالات دفع تحتاج مراجعة: {financeSummary.partialPaymentsAwaitingReview}</span>
+              <span className={`rounded-full px-3 py-1 ${(financeSummary.uncertainNowPaymentsAwaitingReview || 0) > 0 ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-300'}`}>طلبات NOWPayments غير محسومة: {financeSummary.uncertainNowPaymentsAwaitingReview || 0}</span>
             </div>
             {financeSummary.byMethod && Object.keys(financeSummary.byMethod).length > 0 && (
               <div className="border-t border-slate-800 pt-3">
@@ -434,6 +435,34 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                       <div className="mt-1">المطلوب: {Number(item.expectedAmountUsd || 0).toFixed(2)} USD · المدفوع حسب تقييم المزود: {Number(item.actuallyPaidAtFiatUsd || 0).toFixed(2)} USD</div>
                       <div className="mt-1 break-all">UID: {item.userId} · Order: {item.orderId}</div>
                       {item.reason && <div className="mt-1 text-rose-200">{item.reason}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!!financeSummary.uncertainNowPayments?.length && (
+              <div className="border-t border-amber-500/30 pt-3 space-y-2">
+                <div>
+                  <p className="text-[11px] font-black text-amber-300">طلبات NOWPayments قيد الإنشاء أو غير محسومة</p>
+                  <p className="mt-1 text-[10px] leading-5 text-amber-200/80">
+                    قد يكون المزوّد أنشأ الفاتورة أو عنوان الدفع رغم عدم وصول تأكيد إلى الخادم. افحص Order ID في لوحة NOWPayments أولاً؛ لا تنشئ عملية بديلة ولا تعتبر هذه السجلات إيداعاً أو رصيداً مستحقاً.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {financeSummary.uncertainNowPayments.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-[10px] text-slate-300">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="font-bold text-amber-200">
+                          {item.operation === 'invoice' ? 'فاتورة عملات رقمية' : item.operation === 'direct_payment' ? 'عنوان USDT مباشر' : 'عملية NOWPayments'}
+                          {' · '}
+                          {item.state === 'creating' ? 'قيد الإنشاء' : 'غير محسومة'}
+                        </span>
+                        <span className="font-mono text-slate-400">{Number(item.amountUsd || 0).toFixed(2)} USD</span>
+                      </div>
+                      <div className="mt-1 break-all">Order ID: {item.orderId} · UID: {item.userId}</div>
+                      <div className="mt-1 text-slate-400">بدأت: {item.createdAt || 'غير متاح'}{item.lastErrorAt ? ` · آخر خطأ: ${item.lastErrorAt}` : ''}</div>
+                      <div className="mt-1 break-all text-slate-500">معرّف سجل المطابقة: {item.id}</div>
                     </div>
                   ))}
                 </div>

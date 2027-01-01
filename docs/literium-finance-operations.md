@@ -96,6 +96,7 @@ NOWPayments' `actually_paid` is expressed in the selected crypto currency; it mu
 - Before calling NOWPayments, the server reserves a stable `order_id` and creates server-only records in `nowPaymentsIdempotency` and `nowPaymentsOrders`.
 - A repeat with the same key and same amount returns the stored invoice URL or payment address. Reusing that key for a different amount or operation is rejected.
 - If the NOWPayments request times out or the server cannot confirm the provider response, the request is marked `uncertain`. The server must not repeat the external create request for that key. The owner must reconcile the original order in the provider dashboard before authorizing another payment operation.
+- Admin Finance → reconciliation now shows both `creating` and `uncertain` reservation records (up to 100) with the stable Order ID, UID, operation, amount and timestamps. This is a read-only investigation queue: it does not retry, release, settle or credit anything. Verify the Order ID in NOWPayments before taking any separate, explicitly reviewed action.
 - NOWPayments' public invoice/payment API contract is not assumed to implement Stripe-style request idempotency. This is an application-level reservation and duplicate-call guard, not a claim that NOWPayments itself guarantees idempotent POST requests.
 - New webhook order IDs are resolved through the server-only `nowPaymentsOrders` registry, not by trusting a user ID parsed from provider input. Legacy `uid_timestamp` orders remain supported for already-issued invoices.
 - A wallet top-up is credited once per stable `order_id`, in addition to per-payment-ID webhook deduplication. This prevents a reused invoice with multiple payment IDs from crediting the same order multiple times. Extra payment IDs for an already-credited order are recorded for reconciliation without increasing the wallet again.
@@ -154,7 +155,7 @@ The admin summary currently queries the latest 500 ledger entries, up to 200 pen
 - `paymentReconciliation`: incomplete/partial provider payments, no wallet credit until settled.
 - `paymentHashClaims`: global unique claim for each credited TRON transaction hash.
 - `financeIdempotency`: server-only manual finance request key/payload digest → existing request ID.
-- `nowPaymentsIdempotency`: server-only invoice/direct-payment key, payload digest, cached response and uncertain/settled state.
+- `nowPaymentsIdempotency`: server-only invoice/direct-payment key, payload digest, cached response and uncertain/settled state; its `creating` / `uncertain` records are surfaced read-only in the admin reconciliation queue.
 - `nowPaymentsOrders`: server-only stable order ID → authenticated Literium UID, operation and expected USD amount.
 
 Client Firestore rules deny writes to ledger, audit, reconciliation, hash claims, idempotency markers, deposit requests and payout requests. Admin SDK transactions are the only write path.

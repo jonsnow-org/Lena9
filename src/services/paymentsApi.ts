@@ -35,6 +35,7 @@ export interface FinanceSummary {
   pendingDeposits: number;
   pendingPayouts: number;
   partialPaymentsAwaitingReview: number;
+  uncertainNowPaymentsAwaitingReview?: number;
   ledgerEntries: number;
   recentLedger?: LiteriumFinanceLedgerPreview[];
   partialPayments?: Array<{
@@ -49,6 +50,16 @@ export interface FinanceSummary {
     payCurrency: string;
     updatedAt: string;
     reason: string;
+  }>;
+  uncertainNowPayments?: Array<{
+    id: string;
+    userId: string;
+    orderId: string;
+    operation: string;
+    state: string;
+    amountUsd: number;
+    createdAt: string;
+    lastErrorAt: string;
   }>;
   totals: Record<string, number>;
   byMethod: Record<string, { count: number; amountUsd: number }>;
