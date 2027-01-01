@@ -1,6 +1,7 @@
 package studio.ai.literium.literium_app.ui.screens.article
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import studio.ai.literium.literium_app.ui.theme.Tw
 import studio.ai.literium.literium_app.ui.theme.isDark
 import studio.ai.literium.literium_app.ui.theme.twText
