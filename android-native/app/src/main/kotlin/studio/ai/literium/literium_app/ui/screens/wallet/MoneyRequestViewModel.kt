@@ -44,7 +44,8 @@ data class MoneyRequestUiState(
     val walletBalance: Double get() = user?.walletBalance ?: 0.0
     val canSubmit: Boolean get() = amount >= minAmount &&
         availableMethods.any { it.id == method } &&
-        (isDeposit || (amount <= availableBalance && isKycVerified)) && !isSubmitting
+        (if (isDeposit) reference.isNotBlank() else destination.isNotBlank() && amount <= availableBalance && isKycVerified) &&
+        !isSubmitting
 }
 
 /** Backs [MoneyRequestScreen] — parameterized by [Screen.MoneyRequest.of], one screen for both the
