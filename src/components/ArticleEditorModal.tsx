@@ -630,9 +630,9 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-400 flex items-center gap-1">
-            <span>{quotaStats?.plan === 'monthly' ? 'المتبقي خلال الاشتراك:' : 'المتبقي اليوم:'}</span>
+            <span>{currentUser?.id === 'guest' ? 'حصة الزائر:' : quotaStats?.plan === 'monthly' ? 'المتبقي خلال الاشتراك:' : 'المتبقي اليوم:'}</span>
             <span className="font-bold text-brand-300">
-              {quotaStats?.isUnlimited ? '∞ غير محدود' : `${quotaStats?.remaining ?? 10}/${quotaStats?.limit ?? 10}`}
+              {currentUser?.id === 'guest' ? 'تُحتسب عند الإرسال' : quotaStats?.isUnlimited ? '∞ غير محدود' : `${quotaStats?.remaining ?? 10}/${quotaStats?.limit ?? 10}`}
             </span>
           </div>
         </div>
