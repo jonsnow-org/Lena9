@@ -21,7 +21,6 @@ import {
   logOut,
   updateUserRoleInFirestore
 } from '../firebase';
-import { consumeAiUsage } from '../utils/aiQuota';
 import { sendPushNotification } from '../services/pushNotificationsApi';
 import { unlockArticle as requestArticleUnlock, reviewCampaign } from '../services/paymentsApi';
 import {
@@ -1048,24 +1047,11 @@ export function useContentAndSocialActions(params: {
     }
   };
 
-  // Consume AI Quota with automatic modal triggers
+  // Server-authoritative AI quota. The endpoint verifies Firebase identity and
+  // atomically consumes the allowance; the client only performs an auth preflight.
   const handleConsumeAiQuota = (): boolean => {
-    // الزائر بلا حساب حقيقي ليس له مستند Firestore دائم لتتبّع حصته محلياً
-    // هنا، فيُسمح له بالمرور دائماً على المستوى المحلي — الحارس الفعلي
-    // لحصته اليومية هو تحقّق الخادم في /api/ai/chat (مفتاحه معرّف الزائر
-    // الثابت guestIdentityUid لكل متصفح، وليس سلسلة "guest" المشتركة بين
-    // كل الزوار، التي كانت تُفرغ حصة الجميع بمجرد استخدام أول زائر لها).
     if (currentUser.id === 'guest') return true;
-    if (!requireAuth()) return false;
-    const { allowed, updatedQuota } = consumeAiUsage(currentUser.aiQuota);
-    if (!allowed) {
-      setIsSubscriptionOpen(true);
-      return false;
-    }
-    setUsers((prev) =>
-      prev.map((u) => (u.id === currentUser.id ? { ...u, aiQuota: updatedQuota } : u))
-    );
-    return true;
+    return requireAuth();
   };
 
   // Upgrade AI Subscription
