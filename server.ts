@@ -634,7 +634,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
         const savedQuota = currentUserData.aiQuota || {};
         const now = Date.now();
         const expiresAt = savedQuota.planExpiresAt ? new Date(savedQuota.planExpiresAt).getTime() : null;
-        let isSubscriber = !isOwner && !identity.isAnonymous && savedQuota.isSubscriber === true;
+        let isSubscriber = !isOwner && !isAnonymous && savedQuota.isSubscriber === true;
         let plan: 'none' | 'monthly' | 'annual' =
           isSubscriber && (savedQuota.plan === 'monthly' || savedQuota.plan === 'annual') ? savedQuota.plan : 'none';
         if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= now)) {
