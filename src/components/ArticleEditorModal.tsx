@@ -32,7 +32,7 @@ import {
   Search
 } from 'lucide-react';
 import { Article, ArticleCategory, User } from '../types';
-import { auth } from '../firebase';
+import { auth, getAiAuthorizationHeader } from '../firebase';
 import { VideoUrlInput, VideoEmbed } from './VideoEmbed';
 import { MediaUploadInput } from './MediaUploadInput';
 import { VideoPlayer } from './VideoPlayer';
@@ -256,7 +256,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/writing-assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await auth.currentUser?.getIdToken() || ''}` },
+        headers: { 'Content-Type': 'application/json', 'Authorization': await getAiAuthorizationHeader() },
         signal: controller.signal,
         body: JSON.stringify({
           action: actionType,
@@ -319,7 +319,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/seo-generator', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await auth.currentUser?.getIdToken() || ''}` },
+        headers: { 'Content-Type': 'application/json', 'Authorization': await getAiAuthorizationHeader() },
         body: JSON.stringify({
           title,
           content,
