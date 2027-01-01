@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Wallet,
   X,
@@ -34,6 +34,13 @@ import {
   PayoutAccountStatus
 } from '../services/paymentsApi';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import {
+  loadBrowserWalletPaymentDraft,
+  persistBrowserWalletPaymentDraft,
+  rotateWalletPaymentDraftKey,
+  updateWalletDepositAmount,
+  updateWalletWithdrawAmount
+} from '../utils/walletPaymentDraftStorage';
 
 interface WalletModalProps {
   isOpen: boolean;
@@ -101,31 +108,47 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   const [cardBridgeError, setCardBridgeError] = useState('');
   const [cardBridgeCopied, setCardBridgeCopied] = useState(false);
 
-  // Deposit state
-  const [depositAmount, setDepositAmount] = useState<number>(MIN_DEPOSIT_USD);
-  const [depositCheckoutIdempotencyKey, setDepositCheckoutIdempotencyKey] = useState(() => crypto.randomUUID());
-  const [cryptoInvoiceIdempotencyKey, setCryptoInvoiceIdempotencyKey] = useState(() => crypto.randomUUID());
-  const [cardBridgeIdempotencyKey, setCardBridgeIdempotencyKey] = useState(() => crypto.randomUUID());
+  // Payment idempotency keys survive a same-tab reload. Each key is bound to
+  // the signed-in user and its amount; changing an amount rotates only that rail.
+  const [paymentDraft, setPaymentDraft] = useState(() =>
+    loadBrowserWalletPaymentDraft(viewerId, MIN_DEPOSIT_USD, Math.min(balance, MIN_PAYOUT_USD))
+  );
+  const paymentDraftRef = useRef(paymentDraft);
+  const commitPaymentDraft = (next: typeof paymentDraft) => {
+    paymentDraftRef.current = next;
+    setPaymentDraft(next);
+    persistBrowserWalletPaymentDraft(next);
+  };
+  const depositAmount = paymentDraft.depositAmount;
+  const depositCheckoutIdempotencyKey = paymentDraft.stripeDepositKey;
+  const cryptoInvoiceIdempotencyKey = paymentDraft.cryptoInvoiceKey;
+  const cardBridgeIdempotencyKey = paymentDraft.cardBridgeKey;
+  const withdrawAmount = paymentDraft.withdrawAmount;
 
   const updateDepositAmount = (amount: number) => {
-    setDepositAmount(amount);
-    // A different amount is a different financial operation and must have fresh keys.
-    setDepositCheckoutIdempotencyKey(crypto.randomUUID());
-    setCryptoInvoiceIdempotencyKey(crypto.randomUUID());
-    setCardBridgeIdempotencyKey(crypto.randomUUID());
+    commitPaymentDraft(updateWalletDepositAmount(paymentDraftRef.current, amount));
     setCardBridgeAddress('');
     setCardBridgeError('');
+  };
+  const updateWithdrawAmount = (amount: number) => {
+    commitPaymentDraft(updateWalletWithdrawAmount(paymentDraftRef.current, amount));
   };
   const [depositSuccess, setDepositSuccess] = useState(false);
 
   // Withdraw state
-  const [withdrawAmount, setWithdrawAmount] = useState<number>(Math.min(balance, MIN_PAYOUT_USD));
   const [withdrawMethod, setWithdrawMethod] = useState<PaymentMethod>('usdt_crypto');
   const [withdrawAccount, setWithdrawAccount] = useState('');
   const [withdrawSuccess, setWithdrawSuccess] = useState(false);
   const [withdrawError, setWithdrawError] = useState('');
   const [pendingLargeWithdraw, setPendingLargeWithdraw] = useState(false);
-  const [automatedPayoutIdempotencyKey, setAutomatedPayoutIdempotencyKey] = useState(() => crypto.randomUUID());
+  const automatedPayoutIdempotencyKey = paymentDraft.automatedPayoutKey;
+
+  useEffect(() => {
+    const next = loadBrowserWalletPaymentDraft(viewerId, MIN_DEPOSIT_USD, Math.min(balance, MIN_PAYOUT_USD));
+    paymentDraftRef.current = next;
+    setPaymentDraft(next);
+    setCardBridgeAddress('');
+  }, [viewerId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -147,12 +170,19 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       setAutomatedError(`الحد الأدنى للإيداع ${MIN_DEPOSIT_USD}$.`);
       return;
     }
+    const requestAmount = Number(depositAmount);
+    const requestKey = depositCheckoutIdempotencyKey;
     setIsAutomatedBusy(true);
     try {
-      const { checkoutUrl } = await createDepositCheckout(Number(depositAmount), depositCheckoutIdempotencyKey);
+      const { checkoutUrl } = await createDepositCheckout(requestAmount, requestKey);
+      const current = paymentDraftRef.current;
+      if (current.depositAmount !== requestAmount || current.stripeDepositKey !== requestKey) {
+        setAutomatedError('تغيّر مبلغ الإيداع أثناء إنشاء الفاتورة؛ لم نفتح رابط المبلغ السابق.');
+        return;
+      }
       // Rotate only after the server confirms the checkout session was created.
-      // On an ambiguous network failure, retain the same key for a safe retry.
-      setDepositCheckoutIdempotencyKey(crypto.randomUUID());
+      // The next key is persisted before leaving this page.
+      commitPaymentDraft(rotateWalletPaymentDraftKey(current, 'stripeDeposit'));
       window.location.href = checkoutUrl;
     } catch (err: any) {
       setAutomatedError(err?.message || 'تعذر بدء عملية الدفع.');
@@ -166,11 +196,18 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       setCryptoError(`الحد الأدنى للإيداع ${MIN_DEPOSIT_USD}$.`);
       return;
     }
+    const requestAmount = Number(depositAmount);
+    const requestKey = cryptoInvoiceIdempotencyKey;
     setIsCryptoBusy(true);
     try {
-      const { checkoutUrl } = await createNowPaymentsInvoice(Number(depositAmount), cryptoInvoiceIdempotencyKey);
+      const { checkoutUrl } = await createNowPaymentsInvoice(requestAmount, requestKey);
+      const current = paymentDraftRef.current;
+      if (current.depositAmount !== requestAmount || current.cryptoInvoiceKey !== requestKey) {
+        setCryptoError('تغيّر مبلغ الإيداع أثناء إنشاء الفاتورة؛ لم نفتح رابط المبلغ السابق.');
+        return;
+      }
       // Rotate only after the server returns a confirmed invoice. Ambiguous failures keep the key.
-      setCryptoInvoiceIdempotencyKey(crypto.randomUUID());
+      commitPaymentDraft(rotateWalletPaymentDraftKey(current, 'cryptoInvoice'));
       window.location.href = checkoutUrl;
     } catch (err: any) {
       setCryptoError(err?.message || 'تعذر بدء عملية الدفع بالعملة الرقمية.');
@@ -185,9 +222,16 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       setCardBridgeError(`الحد الأدنى للإيداع ${MIN_DEPOSIT_USD}$.`);
       return;
     }
+    const requestAmount = Number(depositAmount);
+    const requestKey = cardBridgeIdempotencyKey;
     setIsCardBridgeBusy(true);
     try {
-      const result = await createNowPaymentsDirectPayment(Number(depositAmount), cardBridgeIdempotencyKey);
+      const result = await createNowPaymentsDirectPayment(requestAmount, requestKey);
+      const current = paymentDraftRef.current;
+      if (current.depositAmount !== requestAmount || current.cardBridgeKey !== requestKey) {
+        setCardBridgeError('تغيّر مبلغ الإيداع أثناء إنشاء العنوان؛ لم نعرض عنوان المبلغ السابق.');
+        return;
+      }
       setCardBridgeAddress(result.payAddress);
     } catch (err: any) {
       setCardBridgeError(err?.message || 'تعذر إنشاء عنوان استلام الدفع.');
@@ -244,7 +288,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
         setAutomatedError(result.message || 'طلب السحب قيد التحقق من مزود الدفع. بقي المبلغ محجوزاً لمنع تكرار التحويل؛ يمكنك إعادة التحقق لاحقاً.');
         return;
       }
-      setAutomatedPayoutIdempotencyKey(crypto.randomUUID());
+      commitPaymentDraft(rotateWalletPaymentDraftKey(paymentDraftRef.current, 'automatedPayout'));
       setWithdrawSuccess(true);
       try {
         confetti({ particleCount: 80, spread: 70 });
@@ -256,7 +300,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     } catch (err: any) {
       setAutomatedError(err?.message || 'تعذر تنفيذ عملية السحب.');
       if (err?.code === 'payout_failed' || err?.code === 'payout_previously_failed') {
-        setAutomatedPayoutIdempotencyKey(crypto.randomUUID());
+        commitPaymentDraft(rotateWalletPaymentDraftKey(paymentDraftRef.current, 'automatedPayout'));
       }
     } finally {
       setIsAutomatedBusy(false);
@@ -725,7 +769,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                         max={balance}
                         step="1"
                         value={withdrawAmount}
-                        onChange={(e) => { setWithdrawAmount(Number(e.target.value)); setAutomatedPayoutIdempotencyKey(crypto.randomUUID()); }}
+                        onChange={(e) => updateWithdrawAmount(Number(e.target.value))}
                         className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-hidden focus:border-teal-500"
                       />
                     </div>
