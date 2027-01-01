@@ -276,14 +276,23 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
     const payloadHash = createHash('sha256').update(JSON.stringify({
       kind, amount, method, reference, destination
     })).digest('hex');
-    const response = await db.runTransaction(async (tx): Promise<{ requestId: string; duplicate: boolean }> => {
+    const response = await db.runTransaction(async (tx): Promise<{ requestId: string; duplicate: boolean; status: string }> => {
       const markerSnap = await tx.get(markerRef);
       if (markerSnap.exists) {
         const marker = markerSnap.data() || {};
         if (marker.kind !== kind || marker.userId !== identity.uid ||
           (marker.payloadHash && marker.payloadHash !== payloadHash)
         ) throw new Error('idempotency_conflict');
-        return { requestId: String(marker.requestId), duplicate: true };
+        const existingRequestId = String(marker.requestId || '');
+        if (!existingRequestId) throw new Error('idempotency_request_missing');
+        const existingRef = db.collection(requestCollection).doc(existingRequestId);
+        const existingSnap = await tx.get(existingRef);
+        if (!existingSnap.exists) throw new Error('idempotency_request_missing');
+        return {
+          requestId: existingRequestId,
+          duplicate: true,
+          status: String(existingSnap.data()?.status || 'pending')
+        };
       }
 
       const userSnap = await tx.get(userRef);
@@ -327,10 +336,10 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
         isRead: false,
         createdAt
       });
-      return { requestId: requestRef.id, duplicate: false };
+      return { requestId: requestRef.id, duplicate: false, status: 'pending' };
     });
     if (!response) return res.status(500).json({ error: 'request_failed' });
-    return res.status(response.duplicate ? 200 : 201).json({ ...response, status: 'pending' });
+    return res.status(response.duplicate ? 200 : 201).json(response);
   } catch (error) {
     if (sendAuthError(res, error)) return;
     const message = error instanceof Error ? error.message : '';
@@ -825,6 +834,292 @@ async function financeSummary(_req: Request, res: Response) {
   }
 }
 
+
+type BalanceField = 'walletBalance' | 'availableBalance' | 'pendingEarnings' | 'lifetimeEarnings';
+
+const BALANCE_FIELDS = new Set<BalanceField>([
+  'walletBalance',
+  'availableBalance',
+  'pendingEarnings',
+  'lifetimeEarnings'
+]);
+
+async function adjustUserBalance(req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    const admin = await verifyAdminRequest(req.headers.authorization);
+    const userId = String(req.body?.userId || '').trim();
+    const field = String(req.body?.field || '') as BalanceField;
+    const rawDelta = Number(req.body?.amount);
+    const delta = Math.round(rawDelta * 100) / 100;
+    const reason = String(req.body?.reason || '').trim().slice(0, 500);
+    const idempotencyKey = cleanIdempotencyKey(req);
+
+    if (!userId || userId.length > 128 || !BALANCE_FIELDS.has(field)) {
+      return res.status(400).json({ error: 'invalid_balance_adjustment' });
+    }
+    if (!Number.isFinite(rawDelta) || Math.abs(rawDelta - delta) > 0.000001 ||
+      delta === 0 || Math.abs(delta) > 50000
+    ) {
+      return res.status(400).json({ error: 'invalid_adjustment_amount', message: 'يجب أن يكون التعديل بين -50,000 و50,000 دولار وبمنزلتين عشريتين، وألا يساوي صفراً.' });
+    }
+    if (!reason) {
+      return res.status(400).json({ error: 'adjustment_reason_required', message: 'أدخل سبباً واضحاً للتعديل المالي.' });
+    }
+    if (!idempotencyKey) {
+      return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب التعديل بأمان. أعد المحاولة.' });
+    }
+
+    const db = getAdminDb();
+    const digest = createHash('sha256').update(idempotencyKey).digest('hex');
+    const markerRef = db.collection('financeIdempotency').doc(`admin_adjust_${admin.uid}_${digest}`);
+    const userRef = db.collection('users').doc(userId);
+    const recordId = createHash('sha256').update(`${admin.uid}_${idempotencyKey}`).digest('hex');
+    const ledgerRef = db.collection('financeLedger').doc(`manual_adjustment_${recordId}`);
+    const auditRef = db.collection('financeAudit').doc(`manual_adjustment_${recordId}`);
+    const transactionRef = db.collection('transactions').doc(`manual_adjustment_${recordId}`);
+    const payloadHash = createHash('sha256').update(JSON.stringify({ userId, field, delta, reason })).digest('hex');
+    const now = new Date().toISOString();
+
+    const result = await db.runTransaction(async (tx) => {
+      const markerSnap = await tx.get(markerRef);
+      if (markerSnap.exists) {
+        const marker = markerSnap.data() || {};
+        if (marker.payloadHash !== payloadHash || marker.adminId !== admin.uid) {
+          throw new Error('idempotency_conflict');
+        }
+        return {
+          duplicate: true,
+          previousValue: Number(marker.previousValue || 0),
+          newValue: Number(marker.newValue || 0)
+        };
+      }
+
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new Error('user_not_found');
+      const userData = userSnap.data() || {};
+      const previousValue = Number(userData[field] || 0);
+      if (!Number.isFinite(previousValue) || previousValue < 0) throw new Error('invalid_existing_balance');
+      const newValue = Math.round((previousValue + delta) * 100) / 100;
+      if (!Number.isFinite(newValue) || newValue < 0) throw new Error('balance_cannot_be_negative');
+
+      tx.update(userRef, { [field]: newValue });
+      tx.create(transactionRef, {
+        userId,
+        type: 'manual_adjustment',
+        amount: delta,
+        currency: 'USD',
+        status: 'completed',
+        paymentMethod: 'تعديل يدوي من الإدارة',
+        referenceId: `ADJ-${recordId.slice(0, 16)}`,
+        description: `تعديل يدوي (${field}): ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}$ ← الرصيد الجديد ${newValue.toFixed(2)}$. السبب: ${reason}`,
+        field,
+        newValue,
+        reason,
+        adjustedBy: admin.uid,
+        createdAt: now
+      });
+      tx.create(ledgerRef, {
+        userId,
+        requestId: recordId,
+        kind: 'MANUAL_BALANCE_ADJUSTMENT',
+        amount: delta,
+        currency: 'USD',
+        direction: delta > 0 ? 'credit' : 'debit',
+        method: 'admin_manual_adjustment',
+        status: 'completed',
+        field,
+        previousValue,
+        newValue,
+        reason,
+        performedBy: admin.uid,
+        createdAt: now
+      });
+      tx.create(auditRef, {
+        userId,
+        requestId: recordId,
+        collection: 'users',
+        action: 'balance_adjusted',
+        field,
+        amount: delta,
+        previousValue,
+        newValue,
+        adminNote: reason,
+        performedBy: admin.uid,
+        createdAt: now
+      });
+      tx.create(markerRef, {
+        adminId: admin.uid,
+        userId,
+        field,
+        payloadHash,
+        previousValue,
+        newValue,
+        createdAt: now
+      });
+      tx.set(db.collection('notifications').doc(), {
+        userId,
+        type: 'system',
+        title: 'تم تحديث رصيد حسابك',
+        message: `تم تعديل ${field} بمقدار ${delta >= 0 ? '+' : ''}${delta.toFixed(2)}$. السبب: ${reason}`,
+        isRead: false,
+        createdAt: now
+      });
+      return { duplicate: false, previousValue, newValue };
+    });
+
+    return res.status(result.duplicate ? 200 : 201).json({ ok: true, ...result });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    const message = error instanceof Error ? error.message : '';
+    const codes: Record<string, { status: number; message: string }> = {
+      idempotency_conflict: { status: 409, message: 'مفتاح الطلب مستخدم لتعديل مالي مختلف.' },
+      user_not_found: { status: 404, message: 'المستخدم غير موجود.' },
+      invalid_existing_balance: { status: 409, message: 'قيمة الرصيد الحالية غير صالحة؛ أوقفنا التعديل للمراجعة.' },
+      balance_cannot_be_negative: { status: 409, message: 'لا يمكن أن يصبح الرصيد سالباً.' }
+    };
+    if (codes[message]) {
+      const code = codes[message];
+      return res.status(code.status).json({ error: message, message: code.message });
+    }
+    console.error('Admin balance adjustment failed:', message);
+    return res.status(500).json({ error: 'balance_adjustment_failed', message: 'تعذر حفظ التعديل المالي. لم يتم تغيير الرصيد.' });
+  }
+}
+
+async function releaseEarning(req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    const admin = await verifyAdminRequest(req.headers.authorization);
+    const earningId = String(req.body?.earningId || '').trim();
+    if (!earningId || earningId.length > 200) return res.status(400).json({ error: 'earning_id_required' });
+
+    const db = getAdminDb();
+    const earningRef = db.collection('earnings').doc(earningId);
+    const earningHash = createHash('sha256').update(earningId).digest('hex');
+    const markerRef = db.collection('financeIdempotency').doc(`earning_release_${earningHash}`);
+    const ledgerRef = db.collection('financeLedger').doc(`earning_release_${earningHash}`);
+    const auditRef = db.collection('financeAudit').doc(`earning_release_${earningHash}`);
+    const now = new Date().toISOString();
+
+    const result = await db.runTransaction(async (tx) => {
+      const markerSnap = await tx.get(markerRef);
+      if (markerSnap.exists) {
+        const marker = markerSnap.data() || {};
+        return {
+          duplicate: true,
+          userId: String(marker.userId || ''),
+          amount: Number(marker.amount || 0),
+          availableBalance: Number(marker.availableBalance || 0)
+        };
+      }
+
+      const earningSnap = await tx.get(earningRef);
+      if (!earningSnap.exists) throw new Error('earning_not_found');
+      const earning = earningSnap.data() || {};
+      if (earning.status === 'released') {
+        return {
+          duplicate: true,
+          userId: String(earning.userId || ''),
+          amount: Number(earning.amount || 0),
+          availableBalance: 0
+        };
+      }
+      if (!['pending_hold', 'pending'].includes(String(earning.status || ''))) {
+        throw new Error('earning_not_releasable');
+      }
+
+      const releasableAt = new Date(String(earning.releasableAt || '')).getTime();
+      if (!Number.isFinite(releasableAt) || releasableAt > Date.now()) {
+        throw new Error('earning_hold_active');
+      }
+
+      const userId = String(earning.userId || '');
+      const amountRaw = Number(earning.amount || 0);
+      const amount = Math.round(amountRaw * 100) / 100;
+      if (!userId || !Number.isFinite(amountRaw) || amount <= 0 ||
+        Math.abs(amountRaw - amount) > 0.000001
+      ) throw new Error('invalid_earning_record');
+
+      const userRef = db.collection('users').doc(userId);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new Error('earning_user_not_found');
+      const userData = userSnap.data() || {};
+      const pendingBefore = Number(userData.pendingEarnings || 0);
+      const availableBefore = Number(userData.availableBalance || 0);
+      if (!Number.isFinite(pendingBefore) || !Number.isFinite(availableBefore) ||
+        pendingBefore + 0.000001 < amount
+      ) throw new Error('pending_earnings_insufficient');
+
+      const pendingAfter = Math.round((pendingBefore - amount) * 100) / 100;
+      const availableAfter = Math.round((availableBefore + amount) * 100) / 100;
+
+      tx.update(userRef, { pendingEarnings: pendingAfter, availableBalance: availableAfter });
+      tx.update(earningRef, { status: 'released', releasedAt: now, releasedBy: admin.uid });
+      tx.create(ledgerRef, {
+        userId,
+        requestId: earningId,
+        kind: 'EARNING_HOLD_RELEASED',
+        amount,
+        currency: 'USD',
+        direction: 'transfer',
+        method: 'internal_wallet',
+        status: 'completed',
+        pendingBefore,
+        pendingAfter,
+        availableBefore,
+        availableAfter,
+        performedBy: admin.uid,
+        createdAt: now
+      });
+      tx.create(auditRef, {
+        userId,
+        requestId: earningId,
+        collection: 'earnings',
+        action: 'released',
+        amount,
+        performedBy: admin.uid,
+        createdAt: now
+      });
+      tx.create(markerRef, {
+        userId,
+        amount,
+        availableBalance: availableAfter,
+        performedBy: admin.uid,
+        createdAt: now
+      });
+      tx.set(db.collection('notifications').doc(), {
+        userId,
+        type: 'withdrawal',
+        title: 'أصبحت أرباحك متاحة للسحب',
+        message: `تم تحرير ${amount.toFixed(2)}$ من الأرباح المجمدة وإضافتها إلى رصيدك المتاح للسحب.`,
+        isRead: false,
+        createdAt: now
+      });
+      return { duplicate: false, userId, amount, availableBalance: availableAfter };
+    });
+
+    return res.status(result.duplicate ? 200 : 201).json({ ok: true, ...result });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    const message = error instanceof Error ? error.message : '';
+    const codes: Record<string, { status: number; message: string }> = {
+      earning_not_found: { status: 404, message: 'سجل الربح غير موجود.' },
+      earning_not_releasable: { status: 409, message: 'سجل الربح ليس في حالة تسمح بالتحرير.' },
+      earning_hold_active: { status: 409, message: 'لم تنتهِ فترة تجميد هذا الربح بعد.' },
+      invalid_earning_record: { status: 409, message: 'بيانات سجل الربح غير صالحة.' },
+      earning_user_not_found: { status: 404, message: 'صاحب الربح غير موجود.' },
+      pending_earnings_insufficient: { status: 409, message: 'الأرباح المجمدة في حساب المستخدم أقل من هذا السجل؛ أوقفنا التحرير للمطابقة.' }
+    };
+    if (codes[message]) {
+      const code = codes[message];
+      return res.status(code.status).json({ error: message, message: code.message });
+    }
+    console.error('Earning release failed:', message);
+    return res.status(500).json({ error: 'earning_release_failed', message: 'تعذر تحرير الربح. لم يتغير الرصيد.' });
+  }
+}
+
 export function registerFinanceRoutes(app: Express): void {
   app.get('/api/payments/methods', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -836,5 +1131,7 @@ export function registerFinanceRoutes(app: Express): void {
   app.post('/api/payments/manual/deposit/verify', verifyUserUsdtDeposit);
   app.post('/api/admin/finance/money-requests/review', reviewMoneyRequest);
   app.post('/api/admin/finance/subscription-request/review', reviewSubscriptionRequest);
+  app.post('/api/admin/finance/balance/adjust', adjustUserBalance);
+  app.post('/api/admin/finance/earnings/release', releaseEarning);
   app.get('/api/admin/finance/summary', financeSummary);
 }
