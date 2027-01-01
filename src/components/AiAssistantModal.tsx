@@ -191,6 +191,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                         : `مشترك Pro (متبقي ${quotaStats.remaining} استخدام شهري)`}
                     </span>
                   </>
+                ) : currentUser.id === 'guest' ? (
+                  <>
+                    <Zap className="w-3.5 h-3.5 text-teal-300" />
+                    <span className="text-slate-200 text-[11px]">
+                      حصة الزائر تُحتسب بأمان عند إرسال الطلب
+                    </span>
+                  </>
                 ) : (
                   <>
                     <Zap className="w-3.5 h-3.5 text-teal-300" />
