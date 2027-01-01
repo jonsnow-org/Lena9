@@ -94,6 +94,7 @@ class StripeProvider implements PaymentProvider {
     currency: string;
     successUrl: string;
     cancelUrl: string;
+    idempotencyKey: string;
   }): Promise<DepositCheckoutResult> {
     const stripe = this.getClient();
     const session = await stripe.checkout.sessions.create({
