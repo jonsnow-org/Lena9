@@ -469,18 +469,6 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
   // فـ$0.02 يبقي هامش ربح معقولاً دون رقم يبدو مبالغاً فيه لخصم مباشر من
   // محفظة حقيقية. كانت $0.05 سابقاً.
   const IMAGE_GENERATION_COST = 0.02;
-  // حصة المشتركين اليومية (خطط الذكاء الاصطناعي المدفوعة) — لا تزال في
-  // الذاكرة لأنها مكافأة إضافية فوق الحصة المجانية الأساسية، وميزة الاشتراك
-  // نفسها ليست موضع الشكوى الحالية.
-  const subscriberDailyImageQuotas = new Map<string, { usedToday: number; lastResetTime: number }>();
-
-  setInterval(() => {
-    const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-    for (const [uid, rec] of subscriberDailyImageQuotas) {
-      if (rec.lastResetTime < cutoff) subscriberDailyImageQuotas.delete(uid);
-    }
-  }, 6 * 60 * 60 * 1000);
-
   app.post('/api/ai/generate-image', async (req, res) => {
     if (!isAdminConfigured()) {
       return res.status(503).json({ error: 'not_configured', message: 'الخدمة غير مهيأة على الخادم حالياً.' });
@@ -520,56 +508,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       }
       const userData = userSnap.data() || {};
 
-      const serverAiQuota = userData.aiQuota || {};
-      const planNotExpired =
-        !serverAiQuota.planExpiresAt || new Date(serverAiQuota.planExpiresAt).getTime() > Date.now();
-      const isSubscriber = Boolean(serverAiQuota.isSubscriber) && planNotExpired;
-      const plan = isSubscriber ? serverAiQuota.plan : 'none';
-
-      // 2. Quota & Financial evaluation
-      // المستخدم غير المشترك: 3 صور مجانية مدى الحياة (محسوبة من مستند
-      // Firestore الدائم، وليس من ذاكرة السيرفر المؤقتة التي كانت تُصفَّر
-      // مع كل إعادة تشغيل للخادم فتمنح صوراً مجانية غير محدودة فعلياً).
-      const freeUsedTotal = Number(userData.freeImagesUsedTotal ?? 0);
-      let shouldCharge = false;
-      let willConsumeFreeLifetime = false;
-      let willConsumeSubscriberDaily = false;
-
-      if (!isOwner) {
-        if (isSubscriber) {
-          const now = Date.now();
-          let subQuota = subscriberDailyImageQuotas.get(uid);
-          if (!subQuota || now - subQuota.lastResetTime >= 24 * 60 * 60 * 1000) {
-            subQuota = { usedToday: 0, lastResetTime: now };
-            subscriberDailyImageQuotas.set(uid, subQuota);
-          }
-          const subscriberDailyLimit = plan === 'annual' ? 9999 : 10;
-          if (subQuota.usedToday < subscriberDailyLimit) {
-            willConsumeSubscriberDaily = true;
-          } else if (freeUsedTotal < FREE_LIFETIME_IMAGE_GENERATIONS) {
-            willConsumeFreeLifetime = true;
-          } else {
-            shouldCharge = true;
-          }
-        } else if (freeUsedTotal < FREE_LIFETIME_IMAGE_GENERATIONS) {
-          willConsumeFreeLifetime = true;
-        } else {
-          shouldCharge = true;
-        }
-      }
-
-      // Check balance if charge is required
-      if (shouldCharge) {
-        const currentBalance = Number(userData.walletBalance ?? 0);
-        if (currentBalance < IMAGE_GENERATION_COST) {
-          return res.status(402).json({
-            error: 'insufficient_balance',
-            message: `رصيدك الحالي ($${currentBalance.toFixed(2)}) غير كافٍ. تكلفة توليد الصورة هي $${IMAGE_GENERATION_COST.toFixed(2)}. يرجى شحن المحفظة للمتابعة.`,
-            requiredAmount: IMAGE_GENERATION_COST,
-            currentBalance
-          });
-        }
-      }
+      const freeUsedTotal = Math.max(0, Math.floor(Number(userData.freeImagesUsedTotal ?? 0) || 0));
 
       // 2. Generate Image with Gemini API
       const client = getGeminiClient();
@@ -675,67 +614,151 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
         });
       }
 
-      // 3. Finalize Quota Consumption & Financial Transaction — فقط عند نجاح
-      // توليد صورة ذكاء اصطناعي حقيقية.
-      let finalUserBalance: number | null = null;
+      // 3. Consume quota and settle any wallet charge atomically only after a
+      // real AI image exists. Daily subscriber usage is persisted in Firestore,
+      // not process memory, so restarts and concurrent requests cannot reset or
+      // overshoot the allowance.
+      const ownerQuery = isOwner
+        ? null
+        : await db.collection('users').where('email', '==', 'brnardtsho@gmail.com').limit(1).get();
+      const ownerDocRef = ownerQuery && !ownerQuery.empty ? ownerQuery.docs[0].ref : null;
+      const earningRef = db.collection('earnings').doc();
 
-      if (willConsumeSubscriberDaily) {
-        const subQuota = subscriberDailyImageQuotas.get(uid);
-        if (subQuota) subQuota.usedToday += 1;
-      } else if (willConsumeFreeLifetime) {
-        await userDocRef.update({ freeImagesUsedTotal: FieldValue.increment(1) });
-      } else if (shouldCharge) {
-        try {
-          const batch = db.batch();
-
-          // Deduct from User — من walletBalance (رصيد الإنفاق) فقط. كانت تُخصم
-          // أيضاً من availableBalance (أرباح الكاتب القابلة للسحب، مفهوم منفصل
-          // تماماً) رغم أن الفحص أعلاه يتحقق من walletBalance وحده الآن — أي
-          // إنفاق هنا كان يُنقص أرباحاً حقيقية غير متعلقة بالعملية إطلاقاً.
-          batch.update(userDocRef, {
-            walletBalance: FieldValue.increment(-IMAGE_GENERATION_COST)
-          });
-
-          // Credit Owner
-          const ownerQuery = await db.collection('users').where('email', '==', 'brnardtsho@gmail.com').limit(1).get();
-          if (!ownerQuery.empty) {
-            const ownerDocRef = ownerQuery.docs[0].ref;
-            batch.update(ownerDocRef, {
-              walletBalance: FieldValue.increment(IMAGE_GENERATION_COST),
-              availableBalance: FieldValue.increment(IMAGE_GENERATION_COST),
-              lifetimeEarnings: FieldValue.increment(IMAGE_GENERATION_COST),
-              totalEarnings: FieldValue.increment(IMAGE_GENERATION_COST)
-            });
-
-            // Record earning transaction
-            const earningRef = db.collection('earnings').doc();
-            batch.set(earningRef, {
-              userId: ownerDocRef.id,
-              amount: IMAGE_GENERATION_COST,
-              type: 'bonus',
-              source: `توليد صورة ذكاء اصطناعي من المستخدم (${normalizedEmail || uid})`,
-              createdAt: new Date().toISOString(),
-              status: 'credited'
-            });
-          }
-
-          await batch.commit();
-
-          const updatedUserSnap = await userDocRef.get();
-          finalUserBalance = updatedUserSnap.data()?.walletBalance ?? null;
-        } catch (dbErr) {
-          console.error('Failed to deduct image cost or credit owner in Firestore:', dbErr);
+      const settlement = await db.runTransaction(async (transaction) => {
+        const currentSnap = await transaction.get(userDocRef);
+        if (!currentSnap.exists) {
+          return { ok: false as const, reason: 'account_missing' as const, currentBalance: 0, freeUsed: 0, charged: false, newBalance: null as number | null };
         }
+
+        const currentUserData = currentSnap.data() || {};
+        const savedQuota = currentUserData.aiQuota || {};
+        const now = Date.now();
+        const expiresAt = savedQuota.planExpiresAt ? new Date(savedQuota.planExpiresAt).getTime() : null;
+        let isSubscriber = !isOwner && !identity.isAnonymous && savedQuota.isSubscriber === true;
+        let plan: 'none' | 'monthly' | 'annual' =
+          isSubscriber && (savedQuota.plan === 'monthly' || savedQuota.plan === 'annual') ? savedQuota.plan : 'none';
+        if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= now)) {
+          isSubscriber = false;
+          plan = 'none';
+        }
+
+        const imageQuota = currentUserData.aiImageQuota || {};
+        const parsedReset = new Date(imageQuota.lastResetTime || now).getTime();
+        let usedToday = Number.isFinite(Number(imageQuota.usedToday))
+          ? Math.max(0, Math.floor(Number(imageQuota.usedToday)))
+          : 0;
+        let lastResetTime = Number.isFinite(parsedReset) ? parsedReset : now;
+        if (now - lastResetTime >= 24 * 60 * 60 * 1000 || now < lastResetTime) {
+          usedToday = 0;
+          lastResetTime = now;
+        }
+
+        let freeUsed = Number.isFinite(Number(currentUserData.freeImagesUsedTotal))
+          ? Math.max(0, Math.floor(Number(currentUserData.freeImagesUsedTotal)))
+          : 0;
+        let consumeSubscriberDaily = false;
+        let consumeFreeLifetime = false;
+        let shouldCharge = false;
+
+        if (!isOwner) {
+          if (isSubscriber) {
+            const dailyLimit = plan === 'annual' ? 9999 : 10;
+            if (usedToday < dailyLimit) {
+              usedToday += 1;
+              consumeSubscriberDaily = true;
+            } else if (freeUsed < FREE_LIFETIME_IMAGE_GENERATIONS) {
+              freeUsed += 1;
+              consumeFreeLifetime = true;
+            } else {
+              shouldCharge = true;
+            }
+          } else if (freeUsed < FREE_LIFETIME_IMAGE_GENERATIONS) {
+            freeUsed += 1;
+            consumeFreeLifetime = true;
+          } else {
+            shouldCharge = true;
+          }
+        }
+
+        const currentBalanceValue = Number(currentUserData.walletBalance ?? 0);
+        const currentBalance = Number.isFinite(currentBalanceValue) ? currentBalanceValue : 0;
+        if (shouldCharge && currentBalance < IMAGE_GENERATION_COST) {
+          return { ok: false as const, reason: 'insufficient_balance' as const, currentBalance, freeUsed, charged: false, newBalance: null as number | null };
+        }
+
+        let ownerSnapshot: FirebaseFirestore.DocumentSnapshot | null = null;
+        if (shouldCharge) {
+          if (!ownerDocRef) {
+            return { ok: false as const, reason: 'revenue_account_unavailable' as const, currentBalance, freeUsed, charged: false, newBalance: null as number | null };
+          }
+          ownerSnapshot = await transaction.get(ownerDocRef);
+          if (!ownerSnapshot.exists) {
+            return { ok: false as const, reason: 'revenue_account_unavailable' as const, currentBalance, freeUsed, charged: false, newBalance: null as number | null };
+          }
+        }
+
+        const updates: Record<string, unknown> = {};
+        if (consumeSubscriberDaily) {
+          updates.aiImageQuota = {
+            usedToday,
+            lastResetTime: new Date(lastResetTime).toISOString()
+          };
+        }
+        if (consumeFreeLifetime) updates.freeImagesUsedTotal = freeUsed;
+        if (shouldCharge) updates.walletBalance = FieldValue.increment(-IMAGE_GENERATION_COST);
+        if (Object.keys(updates).length > 0) transaction.update(userDocRef, updates);
+
+        if (shouldCharge && ownerDocRef && ownerSnapshot?.exists) {
+          transaction.update(ownerDocRef, {
+            walletBalance: FieldValue.increment(IMAGE_GENERATION_COST),
+            availableBalance: FieldValue.increment(IMAGE_GENERATION_COST),
+            lifetimeEarnings: FieldValue.increment(IMAGE_GENERATION_COST),
+            totalEarnings: FieldValue.increment(IMAGE_GENERATION_COST)
+          });
+          transaction.set(earningRef, {
+            userId: ownerDocRef.id,
+            amount: IMAGE_GENERATION_COST,
+            type: 'bonus',
+            source: `توليد صورة ذكاء اصطناعي من المستخدم (${normalizedEmail || uid})`,
+            createdAt: new Date().toISOString(),
+            status: 'credited'
+          });
+        }
+
+        return {
+          ok: true as const,
+          reason: 'settled' as const,
+          currentBalance,
+          freeUsed,
+          charged: shouldCharge,
+          newBalance: shouldCharge ? currentBalance - IMAGE_GENERATION_COST : null
+        };
+      });
+
+      if (!settlement.ok) {
+        if (settlement.reason === 'insufficient_balance') {
+          return res.status(402).json({
+            error: 'insufficient_balance',
+            message: `رصيدك الحالي ($${settlement.currentBalance.toFixed(2)}) غير كافٍ. تكلفة توليد الصورة هي $${IMAGE_GENERATION_COST.toFixed(2)}. يرجى شحن المحفظة للمتابعة.`,
+            requiredAmount: IMAGE_GENERATION_COST,
+            currentBalance: settlement.currentBalance
+          });
+        }
+        return res.status(503).json({
+          error: 'revenue_account_unavailable',
+          message: 'تعذر التحقق من حساب تسوية رسوم التوليد. لم يتم خصم أي مبلغ؛ حاول لاحقاً.'
+        });
       }
 
-      const newFreeUsedTotal = willConsumeFreeLifetime ? freeUsedTotal + 1 : freeUsedTotal;
+      const finalUserBalance = settlement.newBalance;
+      const newFreeUsedTotal = settlement.freeUsed;
 
       res.json({
         success: true,
         imageUrl: generatedImageUrl,
         isAiGenerated: true,
-        charged: shouldCharge,
-        cost: shouldCharge ? IMAGE_GENERATION_COST : 0,
+        charged: settlement.charged,
+        cost: settlement.charged ? IMAGE_GENERATION_COST : 0,
         remainingFreeUses: Math.max(0, FREE_LIFETIME_IMAGE_GENERATIONS - newFreeUsedTotal),
         newBalance: finalUserBalance
       });
