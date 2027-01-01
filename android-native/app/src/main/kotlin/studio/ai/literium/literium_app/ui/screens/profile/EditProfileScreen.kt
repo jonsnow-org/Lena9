@@ -138,7 +138,7 @@ fun EditProfileScreen(navController: NavController, viewModel: EditProfileViewMo
                         Field("اسم الخدمة", state.newServiceTitle, viewModel::onNewServiceTitleChange, dark)
                         Field("وصف الخدمة", state.newServiceDescription, viewModel::onNewServiceDescriptionChange, dark)
                         Field("التخصص (اختياري)", state.newServiceCategory, viewModel::onNewServiceCategoryChange, dark)
-                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tw.teal600).twClickable(enabled = state.creatorServices.size < 8) { viewModel.addCreatorService() }.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tw.teal600).twClickable { if (state.creatorServices.size < 8) viewModel.addCreatorService() }.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                             Text(if (state.creatorServices.size >= 8) "بلغت الحد الأقصى للخدمات" else "إضافة الخدمة", style = twText(11, FontWeight.Bold, 16), color = Tw.white)
                         }
                     }
