@@ -487,13 +487,13 @@ export const WriterProfileView: React.FC<WriterProfileViewProps> = ({
                     {service.category && <div className="mt-1 text-[10px] font-bold text-teal-700 dark:text-teal-300">{service.category}</div>}
                     <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-300">{service.description}</p>
                     <div className="mt-3 flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-teal-700 dark:text-teal-300">{service.priceType === 'quote' ? 'السعر بالاتفاق' : Number(service.price || 0).toFixed(2) + ' USD'}</span>
-                      <a href="https://t.me/Saragptbotbot?start=work" target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-teal-700">اطلب الخدمة</a>
+                      <span className="text-xs font-extrabold text-teal-700 dark:text-teal-300">{service.priceType === 'quote' ? 'السعر بالاتفاق' : 'سعر استرشادي: ' + Number(service.price || 0).toFixed(2) + ' USD'}</span>
+                      <a href="https://t.me/Saragptbotbot?start=work" target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-teal-700">افتح سوق المهنيين</a>
                     </div>
                   </div>
                 ))}
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400">في سوق المهنيين ابحث باسم الكاتب أو تخصص الخدمة. الاتفاق والحجز يتمان داخل Jobs &amp; Store.</p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">بعد فتح قسم العمل اختر «عن مهني» وابحث باسم الكاتب أو تخصصه. السعر المعروض استرشادي، ولا يُنشأ طلب حجز باسم الكاتب تلقائياً حتى يربط حسابه في Jobs بحساب Literium.</p>
             </section>
           )}
           <AdTickerBar slotId="writer_about" campaigns={campaigns} viewerId={currentUserId} externalPriority minHeightPx={56} />

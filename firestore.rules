@@ -92,6 +92,7 @@ service cloud.firestore {
       allow update: if isAdmin() || (
         isOwner(userId)
         && (request.resource.data.role == resource.data.role || isSelfAssignableRole(request.resource.data.role))
+        && (!('creatorServices' in request.resource.data) || (resource.data.role == 'writer' && request.resource.data.creatorServices is list && request.resource.data.creatorServices.size() <= 8))
         && noChangeTo([
              'uid', 'email', 'createdAt',
              'walletBalance', 'balance', 'wallet',
