@@ -75,4 +75,4 @@ jobs:
           sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
       - name: Compile native Android app
         working-directory: android-native
-        run: gradle :app:compileDebugKotlin --no-daemon
+        run: gradle :app:compileDebugKotlin --no-daemon -x :app:processDebugGoogleServices
