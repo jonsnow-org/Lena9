@@ -1,14 +1,12 @@
 name: Deploy web app to Cloud Run
 
-# مسار نشر ثانٍ مستقل تماماً عن AI Studio — يبني صورة الحاوية من الكود
-# الحقيقي في هذا المستودع وينشرها مباشرة على Cloud Run تحت مشروع
-# "literium" الحقيقي الذي تملكه وتراه في حسابك. لا يعتمد على أي حالة
-# داخلية لـ AI Studio ولا مزامنة GitHub الهشة.
+# ينشر نسخة مستقلة إضافية من واجهة الويب وخادم server.ts على Cloud Run.
+# AI Studio Build هو الإصدار الأساسي المنشور ويستخدم Cloud Run مُداراً منه؛
+# هذه الخدمة literium-web خدمة منفصلة يمكن اعتمادها كنسخة احتياطية إضافية
+# بعد التحقق من تطابق الإعدادات والأسرار واختبارات التشغيل.
 #
-# ⚠️ معطَّل التشغيل التلقائي عمداً: الموقع الفعلي يعمل عبر Render، وهذا
-# المسار لم يُستخدم قط (أسرار GCP غير مُعدّة)، فكان يفشل في كل دفعة إلى
-# main ويرسل بريد فشل تلقائي بلا فائدة. الملف مُبقًى فقط لإمكانية
-# استخدامه يدوياً لاحقاً إن احتجنا Cloud Run فعلاً.
+# التشغيل يدوي فقط كي لا ننشئ موارد أو استهلاكاً سحابياً دون مراجعة مسبقة.
+# إعدادات scale-to-zero وسقف التوسع تقلل التكلفة لكنها لا تضمن صفراً من الفاتورة.
 
 on:
   workflow_dispatch: {}
@@ -42,6 +40,23 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Validate required app secrets before creating resources
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          BOTS_CRON_SECRET: ${{ secrets.BOTS_CRON_SECRET }}
+        run: |
+          missing=()
+          for name in GEMINI_API_KEY WEB_APP_URL FIREBASE_SERVICE_ACCOUNT_JSON BOTS_CRON_SECRET; do
+            value="${!name}"
+            if [ -z "$value" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf 'Missing required GitHub secrets: %s\\n' "${missing[*]}"
+            exit 1
+          fi
 
       - name: Ensure Artifact Registry repo exists
         run: |
@@ -119,10 +134,45 @@ jobs:
             --platform=managed \
             --allow-unauthenticated \
             --port=8080 \
+            --cpu=1 \
+            --memory=1Gi \
+            --concurrency=10 \
+            --min=0 \
+            --max=2 \
+            --cpu-throttling \
+            --no-cpu-boost \
+            --timeout=300s \
             --env-vars-file=cloudrun-env.yaml
 
-      - name: Show live URL
+      - name: Smoke test deployed web and API
         run: |
-          gcloud run services describe "$SERVICE_NAME" \
+          url="$(gcloud run services describe "$SERVICE_NAME" \
             --project="$GCP_PROJECT_ID" --region="$GCP_REGION" \
-            --format='value(status.url)'
+            --format='value(status.url)')"
+          if [ -z "$url" ]; then
+            echo "::error::Cloud Run did not return a service URL"
+            exit 1
+          fi
+
+          healthy=false
+          for attempt in 1 2 3 4 5 6; do
+            api_status="$(curl -sS -o /tmp/cloudrun-health.json -w "%{http_code}" --max-time 40 "$url/api/health" || echo "000")"
+            web_status="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 40 "$url/" || echo "000")"
+            echo "Attempt $attempt: API HTTP $api_status, web HTTP $web_status"
+            if [ "$api_status" = "200" ] && grep -q '"status"[[:space:]]*:[[:space:]]*"ok"' /tmp/cloudrun-health.json 2>/dev/null && [ "$web_status" = "200" ]; then
+              healthy=true
+              break
+            fi
+            sleep 10
+          done
+
+          if [ "$healthy" != "true" ]; then
+            cat /tmp/cloudrun-health.json || true
+            echo "::error::Cloud Run deployed but the web/API smoke test failed"
+            exit 1
+          fi
+          echo "Verified Cloud Run standby: $url"
+
+      - name: Remove temporary runtime environment file
+        if: always()
+        run: rm -f cloudrun-env.yaml
