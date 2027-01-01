@@ -69,13 +69,12 @@ fun AiAssistantScreen(
 
     val user = currentUser
     val stats = user?.let { viewModel.quotaStats(it) }
-    val outOfQuota = stats?.let { !it.isUnlimited && it.remaining <= 0 } ?: true
+    val outOfQuota = stats?.let { !it.isUnlimited && it.remaining <= 0 } ?: false
     val shell = RoundedCornerShape(24.dp)
     val line = if (dark) Tw.slate800 else Tw.slate200
     val teal = Color(0xFF14B8A6)
 
     fun send(text: String) {
-        if (user == null) { navController.navigate(Screen.Login.route); return }
         if (text.isBlank() || isLoading) return
         viewModel.sendMessage(text); input = ""
     }
