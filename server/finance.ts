@@ -375,8 +375,8 @@ async function finalizeDeposit(
     if (request.status !== 'pending') { result = { ok: false, reason: 'request_not_pending' }; return; }
 
     const userId = String(request.userId || '');
-    const amount = Number(request.amount || 0);
-    if (!userId || !Number.isFinite(amount) || amount <= 0) { result = { ok: false, reason: 'invalid_request' }; return; }
+    const requestedAmount = Number(request.amount || 0);
+    if (!userId || !Number.isFinite(requestedAmount) || requestedAmount <= 0) { result = { ok: false, reason: 'invalid_request' }; return; }
     const userRef = db.collection('users').doc(userId);
     const ledgerRef = db.collection('financeLedger').doc(`deposit_${requestId}`);
     const userSnap = await tx.get(userRef);
@@ -403,32 +403,45 @@ async function finalizeDeposit(
     if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
     if (ledgerSnap.exists) { result = { ok: false, reason: 'ledger_conflict' }; return; }
 
-    tx.update(userRef, { walletBalance: FieldValue.increment(amount) });
+    // For USDT-TRC20, credit the confirmed on-chain amount, not merely the
+    // requested amount. This preserves any verified overpayment for the user
+    // and records the requested/actual difference in the immutable ledger.
+    const creditAmount = request.method === 'usdt_crypto' && verification
+      ? Math.round(verification.amount * 1_000_000) / 1_000_000
+      : requestedAmount;
+    if (!Number.isFinite(creditAmount) || creditAmount < requestedAmount) {
+      result = { ok: false, reason: 'verified_amount_below_request' }; return;
+    }
+
+    tx.update(userRef, { walletBalance: FieldValue.increment(creditAmount) });
     tx.update(requestRef, {
       status: 'approved',
       reviewedAt: now,
       reviewedBy,
       ...(request.method === 'usdt_crypto' && verification ? {
         chainVerified: true,
-        verifiedAmount: verifiedUsdtAmount,
+        verifiedAmount: creditAmount,
+        overpaymentAmount: Math.max(0, Number((creditAmount - requestedAmount).toFixed(6))),
         verifiedAt: now,
         providerRef: String(request.reference || '').trim().toLowerCase().replace(/^0x/, ''),
         chainBlockTimeMs: verifiedUsdtBlockTimeMs
       } : {})
     });
     tx.create(ledgerRef, {
-      userId, requestId, kind: 'DEPOSIT_CREDIT', amount, currency: 'USD',
+      userId, requestId, kind: 'DEPOSIT_CREDIT', amount: creditAmount, requestedAmount, 
+      overpaymentAmount: Math.max(0, Number((creditAmount - requestedAmount).toFixed(6))),
+      currency: 'USD',
       direction: 'credit', method: String(request.method || ''), status: 'completed',
       providerRef: request.method === 'usdt_crypto' ? String(request.reference || '').trim() : String(request.reference || ''),
       source, performedBy: reviewedBy, createdAt: now
     });
     tx.create(auditRef, {
       userId, requestId, collection: 'depositRequests', action: 'approved',
-      amount, method: request.method, performedBy: reviewedBy, createdAt: now
+      amount: creditAmount, requestedAmount, method: request.method, performedBy: reviewedBy, createdAt: now
     });
     tx.set(db.collection('notifications').doc(), {
       userId, type: 'system', title: '💰 تم اعتماد إيداعك وإضافة الرصيد',
-      message: `تم التحقق من إيداع ${amount.toFixed(2)}$ وإضافته إلى محفظتك.`,
+      message: `تم التحقق من إيداع ${creditAmount.toFixed(2)}$ وإضافته إلى محفظتك.`,
       isRead: false, createdAt: now
     });
     result = { ok: true, duplicate: false };
