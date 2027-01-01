@@ -75,9 +75,9 @@ fun AiAssistantScreen(
     val teal = Color(0xFF14B8A6)
 
     fun send(text: String) {
-        val u = user ?: run { navController.navigate(Screen.Login.route); return }
+        if (user == null) { navController.navigate(Screen.Login.route); return }
         if (text.isBlank() || isLoading) return
-        viewModel.sendMessage(text, u); input = ""
+        viewModel.sendMessage(text); input = ""
     }
 
     Box(Modifier.fillMaxSize().padding(8.dp)) {
