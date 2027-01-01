@@ -149,6 +149,7 @@ class WalletViewModel(
 
     fun automatedStripeDeposit() {
         val amount = _state.value.depositAmount
+        val idempotencyKey = _state.value.stripeDepositIdempotencyKey
         if (amount < PayoutRules.MIN_DEPOSIT_USD) {
             _state.value = _state.value.copy(stripeDepositError = "الحد الأدنى للإيداع ${PayoutRules.MIN_DEPOSIT_USD.toInt()}$.")
             return
@@ -158,11 +159,15 @@ class WalletViewModel(
             try {
                 val result = NetworkModule.api.createDepositCheckout(
                     NetworkModule.authorizationHeader(),
-                    _state.value.stripeDepositIdempotencyKey,
+                    idempotencyKey,
                     AmountRequest(amount)
                 )
-                _state.value = _state.value.copy(stripeDepositIdempotencyKey = UUID.randomUUID().toString())
-                _openUrl.emit(result.checkoutUrl)
+                if (_state.value.stripeDepositIdempotencyKey == idempotencyKey) {
+                    _state.value = _state.value.copy(stripeDepositIdempotencyKey = UUID.randomUUID().toString())
+                    _openUrl.emit(result.checkoutUrl)
+                } else {
+                    _state.value = _state.value.copy(stripeDepositError = "تغيّر مبلغ الإيداع أثناء إنشاء الفاتورة؛ لم نفتح رابط المبلغ السابق.")
+                }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(stripeDepositError = e.message ?: "تعذر بدء عملية الدفع.")
             } finally {
@@ -173,6 +178,7 @@ class WalletViewModel(
 
     fun automatedCryptoDeposit() {
         val amount = _state.value.depositAmount
+        val idempotencyKey = _state.value.cryptoDepositIdempotencyKey
         if (amount < PayoutRules.MIN_DEPOSIT_USD) {
             _state.value = _state.value.copy(cryptoDepositError = "الحد الأدنى للإيداع ${PayoutRules.MIN_DEPOSIT_USD.toInt()}$.")
             return
@@ -180,15 +186,18 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isCryptoDepositBusy = true, cryptoDepositError = null)
             try {
-                val idempotencyKey = _state.value.cryptoDepositIdempotencyKey
                 val result = NetworkModule.api.createNowPaymentsInvoice(
                     NetworkModule.authorizationHeader(), idempotencyKey, AmountRequest(amount)
                 )
                 val url = result.checkoutUrl
-                if (url != null) {
+                if (url != null && _state.value.cryptoDepositIdempotencyKey == idempotencyKey) {
                     _state.value = _state.value.copy(cryptoDepositIdempotencyKey = UUID.randomUUID().toString())
                     _openUrl.emit(url)
-                } else throw IllegalStateException("لم يتم إنشاء رابط الدفع.")
+                } else if (url == null) {
+                    throw IllegalStateException("لم يتم إنشاء رابط الدفع.")
+                } else {
+                    _state.value = _state.value.copy(cryptoDepositError = "تغيّر مبلغ الإيداع أثناء إنشاء الفاتورة؛ لم نفتح رابط المبلغ السابق.")
+                }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(cryptoDepositError = e.message ?: "تعذر بدء عملية الدفع بالعملة الرقمية.")
             } finally {
@@ -200,6 +209,7 @@ class WalletViewModel(
     /** Generates the real USDT-TRC20 receiving address for the Guardarian card-bridge flow (spec §6.5). */
     fun generateCardBridgeAddress() {
         val amount = _state.value.depositAmount
+        val idempotencyKey = _state.value.cardBridgeIdempotencyKey
         if (amount < PayoutRules.MIN_DEPOSIT_USD) {
             _state.value = _state.value.copy(cardBridgeError = "الحد الأدنى للإيداع ${PayoutRules.MIN_DEPOSIT_USD.toInt()}$.")
             return
@@ -207,11 +217,14 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isCardBridgeBusy = true, cardBridgeError = null)
             try {
-                val idempotencyKey = _state.value.cardBridgeIdempotencyKey
                 val result = NetworkModule.api.createNowPaymentsDirectPayment(
                     NetworkModule.authorizationHeader(), idempotencyKey, AmountRequest(amount)
                 )
-                _state.value = _state.value.copy(cardBridgeAddress = result.payAddress)
+                if (_state.value.cardBridgeIdempotencyKey == idempotencyKey) {
+                    _state.value = _state.value.copy(cardBridgeAddress = result.payAddress)
+                } else {
+                    _state.value = _state.value.copy(cardBridgeError = "تغيّر مبلغ الإيداع أثناء إنشاء العنوان؛ لم نعرض عنوان المبلغ السابق.")
+                }
             } catch (e: Exception) {
                 _state.value = _state.value.copy(cardBridgeError = e.message ?: "تعذر إنشاء عنوان استلام الدفع.")
             } finally {
