@@ -181,6 +181,89 @@ data class AnalyticsSummaryResponse(
 // ---- Payments: status ----
 
 @Serializable
+data class ConfiguredPaymentMethod(
+    val id: String = "",
+    val label: String = "",
+    val kind: String = "manual",
+    val instructions: String? = null,
+    val address: String? = null,
+    val url: String? = null,
+    val network: String? = null
+)
+
+@Serializable
+data class PaymentMethodGroup(
+    val manual: List<ConfiguredPaymentMethod> = emptyList(),
+    val automated: List<ConfiguredPaymentMethod> = emptyList()
+)
+
+@Serializable
+data class PaymentMinimums(
+    val depositUsd: Double = 20.0,
+    val payoutUsd: Double = 50.0
+)
+
+@Serializable
+data class PaymentMethodsResponse(
+    val deposit: PaymentMethodGroup = PaymentMethodGroup(),
+    val payout: PaymentMethodGroup = PaymentMethodGroup(),
+    val minimums: PaymentMinimums = PaymentMinimums(),
+    val currency: String = "USD"
+)
+
+@Serializable
+data class ManualDepositRequestBody(
+    val amount: Double,
+    val method: String,
+    val reference: String,
+    val idempotencyKey: String
+)
+
+@Serializable
+data class ManualPayoutRequestBody(
+    val amount: Double,
+    val method: String,
+    val destination: String,
+    val idempotencyKey: String
+)
+
+@Serializable
+data class ManualMoneyRequestResponse(
+    val requestId: String = "",
+    val duplicate: Boolean = false,
+    val status: String = ""
+)
+
+@Serializable
+data class VerifyManualDepositBody(val requestId: String)
+
+@Serializable
+data class VerifyManualDepositResponse(
+    val ok: Boolean = false,
+    val status: String = "",
+    val duplicate: Boolean = false,
+    val message: String? = null
+)
+
+@Serializable
+data class AdminMoneyRequestReviewBody(
+    val collectionName: String,
+    val requestId: String,
+    val status: String,
+    val adminNote: String? = null,
+    val providerRef: String? = null
+)
+
+@Serializable
+data class AdminFinanceSummaryResponse(
+    val pendingDeposits: Int = 0,
+    val pendingPayouts: Int = 0,
+    val partialPaymentsAwaitingReview: Int = 0,
+    val ledgerEntries: Int = 0,
+    val totals: Map<String, Double> = emptyMap()
+)
+
+@Serializable
 data class PaymentsStatusResponse(
     val automated: Boolean = false,
     val provider: String? = null,
