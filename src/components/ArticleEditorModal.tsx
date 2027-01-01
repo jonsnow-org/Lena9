@@ -533,6 +533,17 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           </div>
         )}
 
+        <section className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-5 py-3 space-y-2">
+          <div className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">أدوات Sham AI المساندة — افتحها في نافذة مستقلة</div>
+          <div className="flex flex-wrap gap-2">
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/writing-assistant" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">مساعد الكتابة العربي</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/text-analyzer" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">تلخيص وتحليل النصوص</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/image-optimizer" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">ضغط وتحسين الصور</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/logo-generator" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">الشعارات النصية</a>
+          </div>
+          <p className="text-[10px] leading-5 text-slate-500 dark:text-slate-400">هذه الأدوات مستقلة ومجانية في Sham AI. لا تُرسل مسودة مقالك إليها تلقائياً؛ انسخ فقط النص الذي ترغب بمعالجته.</p>
+        </section>
+
         {/* AI Writing Suite Toolbar Bar */}
         <div className="px-5 py-2.5 bg-gradient-to-r from-brand-950/40 via-brand-950/30 to-slate-900 border-b border-brand-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 text-brand-300 font-bold">

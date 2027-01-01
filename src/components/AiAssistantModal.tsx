@@ -49,8 +49,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   currentUser,
   onOpenAuth,
   onOpenSubscription,
-  onConsumeAiQuota,
-  guestIdentityUid
+  onConsumeAiQuota
 }) => {
   const [messages, setMessages] = useState<Message[]>([
     {
