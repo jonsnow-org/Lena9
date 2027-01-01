@@ -18,7 +18,12 @@ import { User, AdCampaign } from '../../types';
 import { evaluateAdEventBatch, calculateEventCost } from '../../utils/fraudFilters';
 import { REVENUE_SHARES } from '../../constants/revenueShares';
 import { SLOT_CONFIG, AdSlotId } from '../AdSlot';
-import { fetchFinanceSummary, type FinanceSummary } from '../../services/paymentsApi';
+import {
+  fetchFinanceSummary,
+  fetchPaymentMethods,
+  type FinanceSummary,
+  type PaymentMethodsResponse
+} from '../../services/paymentsApi';
 
 interface AdminFinanceTabProps {
   users: User[];
@@ -81,6 +86,9 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
   const [financeSummary, setFinanceSummary] = useState<FinanceSummary | null>(null);
   const [financeSummaryError, setFinanceSummaryError] = useState('');
   const [financeSummaryLoading, setFinanceSummaryLoading] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsResponse | null>(null);
+  const [paymentMethodsError, setPaymentMethodsError] = useState('');
+  const [paymentMethodsLoading, setPaymentMethodsLoading] = useState(false);
 
   const refreshFinanceSummary = useCallback(async () => {
     setFinanceSummaryLoading(true);
@@ -97,6 +105,22 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
   useEffect(() => {
     void refreshFinanceSummary();
   }, [refreshFinanceSummary]);
+
+  const refreshPaymentMethods = useCallback(async () => {
+    setPaymentMethodsLoading(true);
+    setPaymentMethodsError('');
+    try {
+      setPaymentMethods(await fetchPaymentMethods());
+    } catch (error: any) {
+      setPaymentMethodsError(error?.message || 'تعذر تحميل إعدادات طرق الدفع.');
+    } finally {
+      setPaymentMethodsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPaymentMethods();
+  }, [refreshPaymentMethods]);
 
   // Releasable calculations
   const now = Date.now();
@@ -273,6 +297,69 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
           <li className="list-disc">راجع سجل أرباح الكاتب ومعدل النقرات قبل تحويل أي مبلغ سحب خارجي.</li>
           <li className="list-disc">يتم تسجيل كل تعديل رصيد أو اعتماد مالي في سجل التدقيق الدائم.</li>
         </ul>
+      </div>
+
+      {/* Payment-method registry: exposes configured channels only, never provider credentials. */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-black text-white">طرق الدفع المفعّلة فعلياً</h4>
+            <p className="text-[11px] text-slate-400 mt-1">هذه القائمة مصدرها إعدادات الخادم؛ لا تظهر أي وسيلة غير مكتملة الإعداد.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshPaymentMethods()}
+            disabled={paymentMethodsLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${paymentMethodsLoading ? 'animate-spin' : ''}`} />
+            تحديث الطرق
+          </button>
+        </div>
+        {paymentMethodsError && <p className="text-xs text-rose-300">{paymentMethodsError}</p>}
+        {paymentMethods ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {([
+              { title: 'الإيداع', group: paymentMethods.deposit },
+              { title: 'السحب', group: paymentMethods.payout }
+            ] as Array<{ title: string; group: PaymentMethodsResponse['deposit'] }>).map(({ title, group }) => (
+              <div key={title} className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-white">{title}</span>
+                  <span className="text-[10px] text-slate-400">
+                    الحد الأدنى: ${(title === 'الإيداع' ? paymentMethods.minimums.depositUsd : paymentMethods.minimums.payoutUsd).toFixed(2)}
+                  </span>
+                </div>
+                {[...group.manual, ...group.automated].length === 0 ? (
+                  <p className="text-[11px] text-slate-500">لا توجد وسيلة مفعّلة حالياً.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {group.manual.map((method) => (
+                      <div key={`${title}-manual-${method.id}`} className="rounded-lg bg-slate-900 border border-slate-800 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-200">{method.label}</span>
+                          <span className="text-[9px] rounded-full bg-amber-500/10 text-amber-300 px-2 py-0.5">مراجعة يدوية</span>
+                        </div>
+                        {method.network && <p className="text-[10px] text-slate-400 mt-1">الشبكة: {method.network}</p>}
+                        {method.address && <p className="text-[10px] text-slate-300 font-mono mt-1 break-all">العنوان: {method.address}</p>}
+                        {method.instructions && <p className="text-[10px] text-slate-400 mt-1 whitespace-pre-wrap break-words">{method.instructions}</p>}
+                        {method.url && <a href={method.url} target="_blank" rel="noreferrer" className="text-[10px] text-sky-300 underline mt-1 inline-block">فتح رابط المزود</a>}
+                      </div>
+                    ))}
+                    {group.automated.map((method) => (
+                      <div key={`${title}-gateway-${method.id}`} className="rounded-lg bg-slate-900 border border-emerald-500/20 p-2 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-200">{method.label}</span>
+                        <span className="text-[9px] rounded-full bg-emerald-500/10 text-emerald-300 px-2 py-0.5">بوابة آلية</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          !paymentMethodsLoading && !paymentMethodsError && <p className="text-xs text-slate-500">لم يتم تحميل إعدادات طرق الدفع بعد.</p>
+        )}
       </div>
 
       {/* Server-authoritative ledger and payment reconciliation */}
