@@ -1,4 +1,4 @@
-import { auth, ensureGuestIdentity } from '../firebase';
+import { getAiAuthorizationHeader } from '../firebase';
 import { User } from '../types';
 
 export interface GenerateImageParams {
@@ -28,31 +28,12 @@ export async function requestAiImageGeneration(
   const { prompt, style = 'oil_painting', aspectRatio = '16:9', user } = params;
 
   try {
-    // Image generation is available to visitors too. Create the same anonymous
-    // Firebase identity used by other guest features before requesting a token;
-    // never fall back to an unauthenticated request or client-supplied user ID.
-    if (!auth.currentUser) {
-      const guestUid = await ensureGuestIdentity();
-      if (!guestUid || !auth.currentUser) {
-        return {
-          success: false,
-          error: 'auth_required',
-          message: 'تعذر إنشاء جلسة زائر آمنة. أعد المحاولة أو سجّل الدخول.'
-        };
-      }
-    }
-    const token = await auth.currentUser.getIdToken();
-    if (!token) {
-      return {
-        success: false,
-        error: 'auth_required',
-        message: 'تعذر التحقق من جلسة المستخدم. سجّل الدخول ثم أعد المحاولة.'
-      };
-    }
-
+    // The shared helper creates/uses an anonymous Firebase session for
+    // visitors and always returns a verified bearer token.
+    const authorization = await getAiAuthorizationHeader();
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`
+      Authorization: authorization
     };
 
     // ملاحظة: لا يُرسَل userId/userEmail بعد الآن — السيرفر يشتق هوية
