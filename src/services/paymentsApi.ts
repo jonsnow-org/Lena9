@@ -165,6 +165,49 @@ export async function reviewSubscriptionPurchaseRequest(input: {
   return data;
 }
 
+export type AdminBalanceField =
+  | 'walletBalance'
+  | 'availableBalance'
+  | 'pendingEarnings'
+  | 'lifetimeEarnings';
+
+export async function adjustUserBalance(input: {
+  userId: string;
+  field: AdminBalanceField;
+  amount: number;
+  reason: string;
+  idempotencyKey?: string;
+}): Promise<{ ok: boolean; duplicate: boolean; previousValue: number; newValue: number }> {
+  const headers = await authHeaders();
+  const idempotencyKey = input.idempotencyKey || newPaymentIdempotencyKey();
+  const res = await fetch('/api/admin/finance/balance/adjust', {
+    method: 'POST',
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ ...input, idempotencyKey })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || data?.error || 'تعذر تنفيذ تعديل الرصيد.');
+  return data;
+}
+
+export async function releaseEarning(earningId: string): Promise<{
+  ok: boolean;
+  duplicate: boolean;
+  userId: string;
+  amount: number;
+  availableBalance: number;
+}> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/finance/earnings/release', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ earningId })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || data?.error || 'تعذر تحرير الربح.');
+  return data;
+}
+
 export async function fetchFinanceSummary(): Promise<FinanceSummary> {
   const headers = await authHeaders();
   const res = await fetch('/api/admin/finance/summary', { headers, cache: 'no-store' });
