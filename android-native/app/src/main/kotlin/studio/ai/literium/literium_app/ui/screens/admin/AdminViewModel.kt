@@ -504,15 +504,23 @@ class AdminViewModel(
     }
 
     fun releaseEarning(earning: EarningRecord) {
-        val user = users.value.find { it.id == earning.userId } ?: return
+        if (earning.id.isBlank() ||
+            earning.status !in listOf("pending_hold", "pending") ||
+            !processingRequestIds.add("earning_release_${earning.id}")
+        ) return
         viewModelScope.launch {
-            val result = walletRepository.adminReleaseEarnings(
-                userId = earning.userId,
-                currentPending = user.pendingEarnings ?: 0.0,
-                currentAvailable = user.availableBalance ?: 0.0,
-                amountToRelease = earning.amount
-            )
-            if (result.isSuccess) walletRepository.markEarningReleased(earning.id)
+            _financeActionError.value = null
+            try {
+                api.releaseEarning(
+                    NetworkModule.authorizationHeader(),
+                    AdminEarningReleaseBody(earningId = earning.id)
+                )
+                refreshFinanceSummary()
+            } catch (e: Exception) {
+                _financeActionError.value = e.message ?: "تعذر تحرير الربح؛ لم يتغير الرصيد."
+            } finally {
+                processingRequestIds.remove("earning_release_${earning.id}")
+            }
         }
     }
 
