@@ -94,6 +94,7 @@ NOWPayments' `actually_paid` is expressed in the selected crypto currency; it mu
 - `failed`, `expired`, `refunded` and `cancelled` are recorded without a wallet credit.
 - `finished` is the settlement-complete signal. If the provider supplies `actually_paid_at_fiat` and it is below the requested USD amount, the payment is held for review and no credit is made.
 - Duplicate finished IPNs are ignored by the provider payment ID. The reconciliation record, event marker and finance ledger can therefore be examined without a second credit.
+- For direct USDT-TRC20 deposits, the wallet is credited with the verified on-chain USDT amount (rounded to six decimals), not only the requested amount. Any excess is preserved for the user and recorded as `overpaymentAmount` alongside `requestedAmount` in the request and immutable ledger. A transaction hash is claimed only after all settlement preconditions pass, so a failed validation cannot strand a valid TXID.
 
 **NOWPayments merchant-dashboard requirement:** leave underpaid transfers in the provider's Partially Paid state for review; do not configure the provider to force-complete or mark an underpayment as Finished. If the provider does not return a fiat valuation, the server cannot independently infer the USD value from a crypto-unit amount and therefore relies on the provider's final settled status. Review underpayment cases in Literium's Finance panel before granting any exception.
 
