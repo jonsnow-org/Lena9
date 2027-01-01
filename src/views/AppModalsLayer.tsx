@@ -346,6 +346,7 @@ export function AppModalsLayer(props: {
         transactions={transactions}
         onDeposit={handleDeposit}
         onWithdraw={handleWithdraw}
+        onOpenMoneyRequest={setMoneyModalMode}
         userRole={currentUser.role}
         isKycVerified={currentUser.isKycVerified || currentUser.kycDetails?.status === 'verified'}
         onOpenKyc={() => {
