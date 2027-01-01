@@ -240,8 +240,8 @@ private fun ReleasableSection(vm: AdminViewModel, releasable: List<EarningRecord
 @Composable
 private fun LockedSalesSection(vm: AdminViewModel, requests: List<PurchaseRequest>, users: List<User>) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SectionTitle("طلبات شراء ومبيعات المقالات الحصرية (${requests.size})")
-        if (requests.isEmpty()) AdmEmpty("لا توجد طلبات شراء مقالات حالياً.")
+        SectionTitle("طلبات شراء المقالات واشتراكات الذكاء الاصطناعي (${requests.size})")
+        if (requests.isEmpty()) AdmEmpty("لا توجد طلبات شراء أو اشتراكات معلّقة حالياً.")
         else requests.forEach { req ->
             val buyer = users.find { it.id == req.buyerId || it.id == req.userId }
             val writer = users.find { it.id == req.writerId }

@@ -5,7 +5,6 @@ import {
   Check,
   Zap,
   ShieldCheck,
-  CreditCard,
   Wallet as WalletIcon,
   Copy,
   CheckCircle2,
@@ -533,11 +532,31 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                       USDT (TRON)
                     </span>
                     <span className="text-[10px] text-slate-500">
-                      دفع فوري
+                      مراجعة يدوية
                     </span>
                   </button>
 
-                  {/* لا توجد بوابة دفع آلية للاشتراكات، لذلك لا نعرض خيارات بطاقة/PayPal غير فعّالة. */}
+                  {/* USDT BEP20 */}
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('usdt_bep20')}
+                    className="p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-start"
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-black text-emerald-500">₮</span>
+                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
+                        BEP20
+                      </span>
+                    </div>
+                    <span className="block text-xs font-bold text-slate-900 dark:text-white">
+                      USDT (BNB Chain)
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      مراجعة يدوية
+                    </span>
+                  </button>
+
+
                 </div>
               </div>
 
@@ -567,7 +586,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                     <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                       <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
                       <span>
-                        رصيد محفظتك غير كافٍ. يرجى اختيار الدفع بـ USDT أو البطاقة المصرفية لإتمام الاشتراك.
+                        رصيد محفظتك غير كافٍ. يرجى شحن المحفظة أو اختيار التحويل عبر USDT.
                       </span>
                     </div>
                   )}
@@ -581,7 +600,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                       أرسل مبلغ <strong className="text-teal-600">{currentPlan.price} USDT</strong> إلى العنوان:
                     </span>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-black">
-                      شبكة TRON (TRC20)
+                      {paymentMethod === 'usdt_bep20' ? 'شبكة BNB Smart Chain (BEP20)' : 'شبكة TRON (TRC20)'}
                     </span>
                   </div>
 
@@ -602,7 +621,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 
                   <div>
                     <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      معرف المعاملة (TxID / Hash) بعد التحويل لتأكيد الاشتراك الفوري:
+                      معرف المعاملة (TxID / Hash) بعد التحويل للتحقق اليدوي من الدفع:
                     </label>
                     <input
                       type="text"

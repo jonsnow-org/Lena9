@@ -495,13 +495,13 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h4 className="font-black text-white text-sm">
-              طلبات شراء ومبيعات المقالات الحصرية ({purchaseRequests.length})
+              طلبات شراء المقالات واشتراكات الذكاء الاصطناعي ({purchaseRequests.length})
             </h4>
           </div>
 
           {purchaseRequests.length === 0 ? (
             <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center text-sm text-slate-400">
-              لا توجد طلبات شراء مقالات حالياً.
+              لا توجد طلبات شراء أو اشتراكات معلّقة حالياً.
             </div>
           ) : (
             <div className="space-y-3">
