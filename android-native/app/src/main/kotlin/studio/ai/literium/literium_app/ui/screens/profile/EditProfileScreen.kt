@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
+import studio.ai.literium.literium_app.data.model.UserRole
 import studio.ai.literium.literium_app.ui.theme.Lu
 import studio.ai.literium.literium_app.ui.theme.LuIcon
 import studio.ai.literium.literium_app.ui.theme.Tw
