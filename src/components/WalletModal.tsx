@@ -103,6 +103,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
 
   // Deposit state
   const [depositAmount, setDepositAmount] = useState<number>(MIN_DEPOSIT_USD);
+  const [depositCheckoutIdempotencyKey, setDepositCheckoutIdempotencyKey] = useState(() => crypto.randomUUID());
   const [depositSuccess, setDepositSuccess] = useState(false);
 
   // Withdraw state
@@ -136,7 +137,10 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
     setIsAutomatedBusy(true);
     try {
-      const { checkoutUrl } = await createDepositCheckout(Number(depositAmount));
+      const { checkoutUrl } = await createDepositCheckout(Number(depositAmount), depositCheckoutIdempotencyKey);
+      // Rotate only after the server confirms the checkout session was created.
+      // On an ambiguous network failure, retain the same key for a safe retry.
+      setDepositCheckoutIdempotencyKey(crypto.randomUUID());
       window.location.href = checkoutUrl;
     } catch (err: any) {
       setAutomatedError(err?.message || 'تعذر بدء عملية الدفع.');
