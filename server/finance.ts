@@ -193,7 +193,7 @@ function configuredPayoutMethods(): FinanceMethod[] {
 }
 
 export function getLiteriumPaymentMethods() {
-  const stripeReady = activeProvider.isConfigured() && isAdminConfigured();
+  const stripeReady = activeProvider.isConfigured() && !!process.env.STRIPE_WEBHOOK_SECRET && isAdminConfigured();
   const cryptoReady = isNowPaymentsConfigured() && isNowPaymentsIpnConfigured() && isAdminConfigured();
   const deposits = configuredDepositMethods();
   const payouts = configuredPayoutMethods();
