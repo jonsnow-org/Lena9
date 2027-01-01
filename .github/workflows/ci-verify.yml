@@ -3,7 +3,7 @@ name: CI Verify
 # Full OneCore + Literium web + Android validation for the primary-host release PR.
 on:
   push:
-    branches: [kilo/ivory-engine-kc6, release/literium-ai-studio-primary]
+    branches: [main, kilo/ivory-engine-kc6, release/literium-ai-studio-primary]
   pull_request:
     branches: [main]
   schedule:
