@@ -104,7 +104,7 @@ export async function verifyAdminRequest(
   const userSnap = await getAdminDb().collection('users').doc(identity.uid).get();
   const userData = userSnap.exists ? userSnap.data() || {} : {};
   const profileEmail = String(userData.email || identity.email || '').trim().toLowerCase();
-  const ownerEmail = String(process.env.LITERIUM_OWNER_EMAIL || 'brnardtsho@gmail.com').trim().toLowerCase();
+  const ownerEmail = String(process.env.LITERIUM_OWNER_EMAIL || '').trim().toLowerCase();
   const isAdmin = userData.role === 'admin' || (!!ownerEmail && profileEmail === ownerEmail);
   if (!isAdmin) throw new Error('admin_required');
   return { uid: identity.uid, email: identity.email };
