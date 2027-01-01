@@ -40,6 +40,8 @@ data class WalletUiState(
     // Deposit tab
     val depositAmount: Double = PayoutRules.MIN_DEPOSIT_USD,
     val stripeDepositIdempotencyKey: String = UUID.randomUUID().toString(),
+    val cryptoDepositIdempotencyKey: String = UUID.randomUUID().toString(),
+    val cardBridgeIdempotencyKey: String = UUID.randomUUID().toString(),
     val isStripeDepositBusy: Boolean = false,
     val stripeDepositError: String? = null,
     val isCryptoDepositBusy: Boolean = false,
@@ -137,7 +139,11 @@ class WalletViewModel(
     fun onDepositAmountChange(amount: Double) {
         _state.value = _state.value.copy(
             depositAmount = amount,
-            stripeDepositIdempotencyKey = UUID.randomUUID().toString()
+            stripeDepositIdempotencyKey = UUID.randomUUID().toString(),
+            cryptoDepositIdempotencyKey = UUID.randomUUID().toString(),
+            cardBridgeIdempotencyKey = UUID.randomUUID().toString(),
+            cardBridgeAddress = "",
+            cardBridgeError = null
         )
     }
 
@@ -174,9 +180,15 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isCryptoDepositBusy = true, cryptoDepositError = null)
             try {
-                val result = NetworkModule.api.createNowPaymentsInvoice(NetworkModule.authorizationHeader(), AmountRequest(amount))
+                val idempotencyKey = _state.value.cryptoDepositIdempotencyKey
+                val result = NetworkModule.api.createNowPaymentsInvoice(
+                    NetworkModule.authorizationHeader(), idempotencyKey, AmountRequest(amount)
+                )
                 val url = result.checkoutUrl
-                if (url != null) _openUrl.emit(url) else throw IllegalStateException("لم يتم إنشاء رابط الدفع.")
+                if (url != null) {
+                    _state.value = _state.value.copy(cryptoDepositIdempotencyKey = UUID.randomUUID().toString())
+                    _openUrl.emit(url)
+                } else throw IllegalStateException("لم يتم إنشاء رابط الدفع.")
             } catch (e: Exception) {
                 _state.value = _state.value.copy(cryptoDepositError = e.message ?: "تعذر بدء عملية الدفع بالعملة الرقمية.")
             } finally {
@@ -195,7 +207,10 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isCardBridgeBusy = true, cardBridgeError = null)
             try {
-                val result = NetworkModule.api.createNowPaymentsDirectPayment(NetworkModule.authorizationHeader(), AmountRequest(amount))
+                val idempotencyKey = _state.value.cardBridgeIdempotencyKey
+                val result = NetworkModule.api.createNowPaymentsDirectPayment(
+                    NetworkModule.authorizationHeader(), idempotencyKey, AmountRequest(amount)
+                )
                 _state.value = _state.value.copy(cardBridgeAddress = result.payAddress)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(cardBridgeError = e.message ?: "تعذر إنشاء عنوان استلام الدفع.")
@@ -206,7 +221,10 @@ class WalletViewModel(
     }
 
     fun resetCardBridgeAddress() {
-        _state.value = _state.value.copy(cardBridgeAddress = "")
+        _state.value = _state.value.copy(
+            cardBridgeAddress = "",
+            cardBridgeIdempotencyKey = UUID.randomUUID().toString()
+        )
     }
 
     fun openGuardarian() {
@@ -292,7 +310,7 @@ class WalletViewModel(
         }
     }
 
-    /** Manual (always-available) withdrawal request — a plain client Firestore write per [WalletRepository]. */
+    /** Manual withdrawal is submitted to the server finance API; it reserves and audits the balance atomically. */
     fun submitManualWithdraw() {
         val s = _state.value
         val user = s.user ?: return
