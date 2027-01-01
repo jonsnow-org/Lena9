@@ -348,6 +348,8 @@ async function finalizeDeposit(
   const now = new Date().toISOString();
   const auditRef = db.collection('financeAudit').doc();
   let result: { ok: boolean; duplicate?: boolean; reason?: string } = { ok: false };
+  let verifiedUsdtAmount: number | null = null;
+  let verifiedUsdtBlockTimeMs: number | null = null;
 
   await db.runTransaction(async (tx) => {
     const requestSnap = await tx.get(requestRef);
@@ -370,6 +372,8 @@ async function finalizeDeposit(
       if (!verification || verification.status !== 'verified' || !TX_HASH.test(hash)) {
         result = { ok: false, reason: 'chain_verification_required' }; return;
       }
+      verifiedUsdtAmount = verification.amount;
+      verifiedUsdtBlockTimeMs = verification.blockTimeMs || null;
       hashClaimRef = db.collection('paymentHashClaims').doc(hash);
       const claimSnap = await tx.get(hashClaimRef);
       if (claimSnap.exists && String(claimSnap.data()?.requestId || '') !== requestId) {
@@ -390,10 +394,10 @@ async function finalizeDeposit(
       reviewedBy,
       ...(request.method === 'usdt_crypto' && verification ? {
         chainVerified: true,
-        verifiedAmount: verification.amount,
+        verifiedAmount: verifiedUsdtAmount,
         verifiedAt: now,
         providerRef: String(request.reference || '').trim().toLowerCase().replace(/^0x/, ''),
-        chainBlockTimeMs: verification.blockTimeMs || null
+        chainBlockTimeMs: verifiedUsdtBlockTimeMs
       } : {})
     });
     tx.create(ledgerRef, {
