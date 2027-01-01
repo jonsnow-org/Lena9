@@ -134,9 +134,16 @@ def save_v3_checkpoint_atomic(
     best_loss: float,
     data_mode: str = "sft_tool_alignment",
     config: Dict[str, Any] | None = None,
+    extra: Dict[str, Any] | None = None,
 ) -> None:
-    """Atomically save a checkpoint compatible with run_kaggle_v3_training.py."""
-    payload = {
+    """Atomically save a checkpoint compatible with run_kaggle_v3_training.py.
+
+    ``extra`` fields (for example ``stage`` or ``best_val_loss``) are stored at
+    the top level so a resumed round can read them back.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload: Dict[str, Any] = {
         "step": step,
         "global_step": step,
         "data_mode": data_mode,
@@ -147,6 +154,8 @@ def save_v3_checkpoint_atomic(
         "rng_state": {"torch": torch.get_rng_state().cpu()},
         "config": config or {},
     }
+    if extra:
+        payload.update(extra)
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, tmp)
     tmp.replace(path)

@@ -86,3 +86,24 @@ def test_held_out_pairs_stay_held_out_and_are_never_upsampled_into_training():
         assert "does not fit" in str(exc)
     else:
         raise AssertionError("a checkpoint that does not fit was accepted")
+
+
+def test_cpt_checkpoint_helper_matches_the_canonical_writer(tmp_path: Path):
+    from run_v3_cpt_kaggle import save_cpt_checkpoint
+    from run_v3_sft_kaggle import OneCoreV3Config, OneCoreV3Model
+
+    config = OneCoreV3Config(architecture_version="onecore-v3-test-fixture", width=32,
+                             unique_blocks=1, recurrent_cycles=1, attention_heads=4,
+                             text_vocab_size=400, vision_codebook_size=8, audio_codebook_size=8,
+                             motion_codebook_size=8, tldm_latent_slots=2)
+    model = OneCoreV3Model(config)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
+    target = tmp_path / "cpt.pt"
+    save_cpt_checkpoint(model, optimizer, config, target, step=60421, best_val_loss=2.5)
+    payload = torch.load(target, weights_only=False)
+    assert payload["global_step"] == 60421
+    assert payload["step"] == 60421
+    assert payload["stage"] == "cpt"
+    assert payload["best_val_loss"] == 2.5
+    assert payload["config"]["architecture_version"] == "onecore-v3-test-fixture"
+    assert "model_state_dict" in payload and "optimizer_state_dict" in payload

@@ -200,6 +200,13 @@ def iter_owner_owned_train_texts(
                     ) from exc
                 if not isinstance(row, dict):
                     raise ValueError(f"Expected JSON object in {file_path}:{line_num}.")
+                # Honour an explicit per-row ownership label. Rows without a
+                # label come from the legacy open-data manifest, which declares
+                # ownership only at manifest level; they stay accepted so an
+                # existing training corpus rebuilds byte-identically.
+                if "source_class" in row and row.get("source_class") != OWNER_OWNED_SOURCE_CLASS:
+                    rows_skipped_non_owner += 1
+                    continue
                 text = _extract_row_text(row, family)
                 if not text:
                     rows_skipped_empty += 1

@@ -2151,7 +2151,7 @@ class Adam:
         return {"name": self.name, "status": "processed_untrained_model", "vetoed": False,
                 "agents": agents, "retrieved_memory": recalled, "event_id": event["id"],
                 "cognitive_domains": {key: value.detach().cpu() for key, value in domains.items()},
-                "tool_result": tool_result, "pyramid_chunk_count": len(self.memory.pyramid.chunks) if hasattr(self.memory, "pyramid") and hasattr(self.memory.pyramid, "chunks") else 0, "latent_planning_available": False,
+                "tool_result": tool_result, "pyramid_chunk_count": len(self.pyramid.latents) if self.pyramid is not None else 0, "latent_planning_available": False,
                 "reason": "Adam has not been trained and independently evaluated; do not use random latent heads as decisions",
                 "quality_certified": self.quality_certified}
 

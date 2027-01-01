@@ -208,6 +208,31 @@ def encode_doc(text: str, tokenizer: Any, max_seq_len: int) -> list[int]:
     return ids
 
 
+def save_cpt_checkpoint(
+    model: Any,
+    optimizer: torch.optim.Optimizer,
+    config: Any,
+    output_path: str | Path,
+    step: int,
+    best_val_loss: float,
+) -> None:
+    """Write the CPT checkpoint with the canonical SFT-compatible writer."""
+    save_v3_checkpoint_atomic(
+        Path(output_path),
+        model,
+        optimizer,
+        step=int(step),
+        best_loss=float(best_val_loss),
+        data_mode="cpt",
+        config=config.to_dict() if hasattr(config, "to_dict") else (config or {}),
+        extra={
+            "stage": "cpt",
+            "architecture_version": ARCHITECTURE_VERSION,
+            "best_val_loss": float(best_val_loss),
+        },
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Isolated OneCore V3 Continued Pretraining (CPT)")
     parser.add_argument("--max-runtime-hours", type=float, default=11.0)
@@ -260,8 +285,20 @@ def main() -> int:
     train_docs = docs[val_size:]
 
     start_step = int(payload.get("global_step") or payload.get("step") or 60000)
-    best_val_loss = float(payload.get("best_val_loss") or float("inf")) if is_resuming_cpt else float("inf")
+    raw_best = payload.get("best_val_loss", payload.get("best_loss"))
+    best_val_loss = (
+        float(raw_best)
+        if is_resuming_cpt and isinstance(raw_best, (int, float)) and not isinstance(raw_best, bool)
+        and math.isfinite(float(raw_best))
+        else float("inf")
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.05)
+    if is_resuming_cpt and isinstance(payload.get("optimizer_state_dict"), dict):
+        try:
+            optimizer.load_state_dict(payload["optimizer_state_dict"])
+            print(f"[cpt ckpt] restored optimizer state (step={start_step})", flush=True)
+        except (ValueError, KeyError) as exc:
+            print(f"[cpt ckpt][warn] optimizer state could not be restored: {exc}", flush=True)
 
     def eval_loss() -> float:
         model.eval()
@@ -353,31 +390,13 @@ def main() -> int:
                 print(f"[cpt eval {step}] val_loss={vl:.6f} best={best_val_loss:.6f}", flush=True)
                 if vl < best_val_loss:
                     best_val_loss = vl
-                    save_v3_checkpoint_atomic(
-                        model=model,
-                        config=config,
-                        output_path=Path(args.output_best),
-                        global_step=step,
-                        extra={"best_val_loss": best_val_loss, "stage": "cpt", "architecture_version": ARCHITECTURE_VERSION},
-                    )
+                    save_cpt_checkpoint(model, optimizer, config, args.output_best, step, best_val_loss)
                     print(f"[cpt best] saved {args.output_best} at step={step} val_loss={vl:.6f}", flush=True)
 
             if step % args.save_every == 0:
-                save_v3_checkpoint_atomic(
-                    model=model,
-                    config=config,
-                    output_path=Path(args.output_ckpt),
-                    global_step=step,
-                    extra={"best_val_loss": best_val_loss, "stage": "cpt", "architecture_version": ARCHITECTURE_VERSION},
-                )
+                save_cpt_checkpoint(model, optimizer, config, args.output_ckpt, step, best_val_loss)
 
-    save_v3_checkpoint_atomic(
-        model=model,
-        config=config,
-        output_path=Path(args.output_ckpt),
-        global_step=step,
-        extra={"best_val_loss": best_val_loss, "stage": "cpt", "architecture_version": ARCHITECTURE_VERSION},
-    )
+    save_cpt_checkpoint(model, optimizer, config, args.output_ckpt, step, best_val_loss)
     if not Path(args.output_best).exists():
         shutil.copy2(args.output_ckpt, args.output_best)
 

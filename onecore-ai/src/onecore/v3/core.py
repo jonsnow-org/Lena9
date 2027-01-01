@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import math
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+if TYPE_CHECKING:
+    from .config import V3Config
 
 # Special-token offsets in the model's single vocabulary.
 BOS, EOS, PAD = 0, 1, 2

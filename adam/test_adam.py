@@ -643,6 +643,38 @@ def test_remote_media_paths_are_fetched_and_streaming_sets_are_not_decoded(tmp_p
         assert _local_media({"path": "hf://datasets/x/a.mp4", "bytes": None})["bytes"] == b"clip"
 
 
+def test_tokenizer_skips_explicit_non_owner_rows(tmp_path):
+    import json
+    from tokenizer import iter_owner_owned_train_texts
+
+    path = tmp_path / "text.jsonl"
+    rows = [
+        {"id": "owner-1", "source_class": "owner_owned", "text": "owner text"},
+        {"id": "other-1", "source_class": "external", "text": "external text"},
+        {"id": "legacy-1", "text": "legacy unlabeled text"},
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    texts, records = iter_owner_owned_train_texts([
+        {"family": "text", "relative_path": "text.jsonl", "path": path,
+         "sha256": "0" * 64, "declared_rows": 3}
+    ])
+    assert texts == ["owner text", "legacy unlabeled text"]
+    assert records[0]["rows_used"] == 2
+    assert records[0]["rows_skipped_non_owner"] == 1
+
+
+def test_preflight_uses_the_real_config_dimensions_and_parameter_count(tmp_path):
+    from preflight import run_preflight
+
+    report = run_preflight(tmp_path / "missing.json", tmp_path / "missing-tok.json",
+                           tmp_path / "preflight.json")
+    assert report["config"]["width"] == 1024
+    assert report["config"]["layers"] == 10
+    assert report["config"]["analytic_param_count"] == 307_585_856
+    assert report["config"]["matches_canonical_param_count"] is True
+    assert report["training_started"] is False
+
+
 def test_duplicate_ids_keep_the_row_that_matches_the_file_on_disk(tmp_path):
     """Two dataset rows with one id overwrite one asset: the kept row's digest must be the file's."""
     from prepare_open_data import _save_tensor_asset, _unique_by_id

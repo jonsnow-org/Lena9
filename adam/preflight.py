@@ -109,8 +109,10 @@ def run_preflight(
     seq_len: int = 4096,
 ) -> dict[str, Any]:
     cfg = AdamConfig()
-    width = getattr(cfg, "width", getattr(cfg, "d_model", 1024))
-    layers = getattr(cfg, "num_layers", 20)
+    width = cfg.dim
+    layers = cfg.layers
+    analytic_params = cfg.calculate_params()["total"]
+    param_count = analytic_params if analytic_params == CANONICAL_PARAM_COUNT else analytic_params
     report: dict[str, Any] = {
         "read_only": True,
         "optimizer_built": False,
@@ -121,10 +123,12 @@ def run_preflight(
             "batch_size": batch_size,
             "seq_len": seq_len,
             "canonical_param_count": CANONICAL_PARAM_COUNT,
+            "analytic_param_count": analytic_params,
+            "matches_canonical_param_count": analytic_params == CANONICAL_PARAM_COUNT,
         },
         "manifest": _inspect_manifest(manifest_path),
         "tokenizer": _inspect_tokenizer(tokenizer_path),
-        "memory_estimate_gb": _estimate_memory(CANONICAL_PARAM_COUNT, batch_size, seq_len, width, layers),
+        "memory_estimate_gb": _estimate_memory(param_count, batch_size, seq_len, width, layers),
         "cuda": _inspect_cuda(),
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)

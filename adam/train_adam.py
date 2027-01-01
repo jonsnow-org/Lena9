@@ -182,6 +182,9 @@ def _extract_lineage_dict(
     base_lineage.update(
         {
             "model": "Adam",
+            "run_id": getattr(trainer, "run_id", None),
+            "session": getattr(trainer, "session", None),
+            "parent_checkpoint_sha256": getattr(trainer, "parent_checkpoint_sha256", None),
             "manifest_path": str(manifest_path),
             "manifest_sha256": manifest_sha256,
             "tokenizer_path": str(tokenizer_path),
@@ -204,12 +207,16 @@ def _held_out(trainer: Any, loader_class: Any, manifest: Any, tokenizer: Any, cf
     def read() -> dict[str, float] | None:
         if batches < 1 or not hasattr(trainer, "evaluate"):
             return None
+        loader = None
         try:
             loader = loader_class(manifest, tokenizer, cfg, split="validation", shuffle=False)
             return trainer.evaluate(loader, batches)
         except Exception as exc:  # noqa: BLE001
             print(f"[ADAM][VALIDATION] skipped: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
             return None
+        finally:
+            if loader is not None and hasattr(loader, "close"):
+                loader.close()
     return read
 
 
@@ -269,7 +276,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     trainer_kwargs = _filter_kwargs_for_callable(AdamJointTrainer, trainer_candidates)
     trainer = AdamJointTrainer(**trainer_kwargs)
 
-    start_step: int | None = getattr(trainer, "step", None)
+    def _trainer_step() -> int | None:
+        for attr in ("global_step", "step"):
+            value = getattr(trainer, attr, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        return None
+
+    start_step: int | None = _trainer_step()
     if resumed_from is not None and hasattr(trainer, "resume"):
         try:
             load_result = trainer.resume(resumed_from, loader)
@@ -280,10 +294,14 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 raise
             print(f"[ADAM][RESUME] {exc}: loading the weights only", flush=True)
             load_result = {"step": trainer.load_weights_only(resumed_from)}
-        if isinstance(load_result, dict) and "step" in load_result:
-            start_step = int(load_result["step"])
-        else:
-            start_step = getattr(trainer, "step", _extract_step_number(resumed_from))
+        reported = None
+        if isinstance(load_result, dict):
+            for key in ("global_step", "step"):
+                value = load_result.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    reported = value
+                    break
+        start_step = reported if reported is not None else (_trainer_step() if _trainer_step() is not None else _extract_step_number(resumed_from))
 
     validation = _held_out(trainer, AdamMultiFamilyLoader, manifest, tokenizer, cfg, int(args.eval_batches))
     report_validation = {"before": validation()}
@@ -310,7 +328,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     report_validation["after"] = validation()
     print(f"[ADAM][VALIDATION] {json.dumps(report_validation)}", flush=True)
 
-    final_step: int | None = getattr(trainer, "step", None)
+    final_step: int | None = _trainer_step()
     if final_step is None and isinstance(train_metrics, dict) and "step" in train_metrics:
         final_step = int(train_metrics["step"])
 
@@ -321,7 +339,10 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             checkpoint_path = Path(saved)
     if checkpoint_path is None or not checkpoint_path.is_file():
         checkpoint_path = find_latest_checkpoint(checkpoint_dir)
-
+    if final_step is None and checkpoint_path is not None:
+        step_from_name = _extract_step_number(checkpoint_path)
+        if step_from_name >= 0:
+            final_step = step_from_name
     checkpoint_sha256 = (
         sha256_file(checkpoint_path) if checkpoint_path is not None and checkpoint_path.is_file() else None
     )
