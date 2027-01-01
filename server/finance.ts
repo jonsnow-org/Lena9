@@ -10,6 +10,7 @@ import {
 } from './firebaseAdmin';
 import { activeProvider } from './paymentProvider';
 import { isNowPaymentsConfigured, isNowPaymentsIpnConfigured } from './nowPayments';
+import { applySubscriptionUpgrade, SUBSCRIPTION_PLANS } from '../src/utils/aiQuota';
 
 type FinanceMethod = {
   id: string;
@@ -615,6 +616,136 @@ async function verifyUserUsdtDeposit(req: Request, res: Response) {
   }
 }
 
+async function reviewSubscriptionRequest(req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    const admin = await verifyAdminRequest(req.headers.authorization);
+    const requestId = String(req.body?.requestId || '').trim();
+    const status = String(req.body?.status || '');
+    const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
+    if (!requestId || !['approved', 'rejected'].includes(status)) {
+      return res.status(400).json({ error: 'invalid_subscription_review' });
+    }
+
+    const db = getAdminDb();
+    const requestRef = db.collection('purchaseRequests').doc(requestId);
+    const now = new Date().toISOString();
+    let result: { ok: boolean; duplicate?: boolean; reason?: string } = { ok: false };
+
+    await db.runTransaction(async (tx) => {
+      const requestSnap = await tx.get(requestRef);
+      if (!requestSnap.exists) { result = { ok: false, reason: 'request_not_found' }; return; }
+      const request = requestSnap.data() || {};
+      const articleId = String(request.articleId || '');
+      if (!articleId.startsWith('subscription_')) {
+        result = { ok: false, reason: 'not_a_subscription_request' };
+        return;
+      }
+      const currentStatus = String(request.status || 'pending');
+      if (currentStatus === status) { result = { ok: true, duplicate: true }; return; }
+      if (currentStatus !== 'pending') { result = { ok: false, reason: 'invalid_status_transition' }; return; }
+
+      const planId = articleId.includes('_annual_') ? 'annual' : articleId.includes('_monthly_') ? 'monthly' : '';
+      const plan = SUBSCRIPTION_PLANS.find((item) => item.id === planId);
+      if (!plan) { result = { ok: false, reason: 'unknown_subscription_plan' }; return; }
+
+      const buyerId = String(request.buyerId || request.userId || '');
+      const amount = Number(request.amount || 0);
+      if (!buyerId || !Number.isFinite(amount) || Math.abs(amount - plan.price) > 0.001) {
+        result = { ok: false, reason: 'subscription_price_mismatch' };
+        return;
+      }
+      const userRef = db.collection('users').doc(buyerId);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
+      const userData = userSnap.data() || {};
+      const isWalletPayment = String(request.articleTitle || '').includes('محفظة');
+      const paymentReference = String(request.paymentReference || '').trim().slice(0, 160);
+
+      if (status === 'approved') {
+        if (!isWalletPayment && !paymentReference) {
+          result = { ok: false, reason: 'subscription_payment_proof_required' };
+          return;
+        }
+
+        if (isWalletPayment) {
+          const walletBalance = Number(userData.walletBalance || 0);
+          if (!Number.isFinite(walletBalance) || walletBalance < amount) {
+            result = { ok: false, reason: 'insufficient_wallet_balance' };
+            return;
+          }
+          tx.update(userRef, { walletBalance: FieldValue.increment(-amount) });
+          tx.create(db.collection('financeLedger').doc(`subscription_${requestId}`), {
+            userId: buyerId,
+            requestId,
+            kind: 'SUBSCRIPTION_PURCHASE_DEBIT',
+            amount,
+            currency: 'USD',
+            direction: 'debit',
+            method: 'literium_wallet',
+            status: 'completed',
+            performedBy: admin.uid,
+            createdAt: now
+          });
+        }
+
+        const quota = applySubscriptionUpgrade(userData.aiQuota as any, planId as 'monthly' | 'annual');
+        tx.update(userRef, { aiQuota: quota });
+      }
+
+      tx.update(requestRef, {
+        status,
+        reviewedAt: now,
+        reviewedBy: admin.uid,
+        ...(adminNote ? { adminNote } : {}),
+        ...(status === 'approved' ? { paymentReviewed: true, paymentReviewedAt: now } : {})
+      });
+      tx.create(db.collection('financeAudit').doc(), {
+        userId: buyerId,
+        requestId,
+        collection: 'purchaseRequests',
+        action: status,
+        amount,
+        method: isWalletPayment ? 'literium_wallet' : String(request.articleTitle || 'external_manual'),
+        paymentReference: paymentReference || null,
+        performedBy: admin.uid,
+        adminNote,
+        createdAt: now
+      });
+      tx.set(db.collection('notifications').doc(), {
+        userId: buyerId,
+        type: 'system',
+        title: status === 'approved' ? '👑 تم تفعيل اشتراك الذكاء الاصطناعي' : '❌ تم رفض طلب الاشتراك',
+        message: status === 'approved'
+          ? `تم اعتماد ${plan.name} وتحديث حصة الذكاء الاصطناعي. رقم الطلب: ${requestId}`
+          : adminNote || 'تم رفض طلب الاشتراك بعد مراجعته من إدارة المنصة.',
+        isRead: false,
+        createdAt: now
+      });
+      result = { ok: true, duplicate: false };
+    });
+
+    if (!result.ok) {
+      const statusCode = result.reason === 'request_not_found' ? 404 :
+        result.reason === 'not_a_subscription_request' || result.reason === 'unknown_subscription_plan' ? 400 :
+        result.reason === 'user_not_found' ? 404 : 409;
+      const messages: Record<string, string> = {
+        insufficient_wallet_balance: 'رصيد المحفظة غير كافٍ؛ لم يتم خصم أي مبلغ ولم يتم تفعيل الاشتراك.',
+        subscription_payment_proof_required: 'لا يوجد إثبات دفع خارجي للطلب. لا يمكن اعتماده قبل تسجيل مرجع التحويل.',
+        subscription_price_mismatch: 'سعر الطلب لا يطابق سعر الباقة المعتمد على الخادم.',
+        invalid_status_transition: 'تمت معالجة هذا الطلب مسبقاً ولا يمكن تغيير حالته من هذا المسار.'
+      };
+      return res.status(statusCode).json({ error: result.reason || 'subscription_review_failed', message: messages[result.reason || ''] || 'تعذر مراجعة طلب الاشتراك.' });
+    }
+
+    return res.json({ ok: true, duplicate: !!result.duplicate, status });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    console.error('Subscription finance review failed:', error instanceof Error ? error.message : error);
+    return res.status(500).json({ error: 'subscription_review_failed', message: 'تعذر اعتماد الاشتراك؛ لم تُنفذ أي عملية مالية خارج المعاملة.' });
+  }
+}
+
 async function financeSummary(_req: Request, res: Response) {
   if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
   try {
@@ -699,5 +830,6 @@ export function registerFinanceRoutes(app: Express): void {
   app.post('/api/payments/manual/payout-request', (req, res) => createMoneyRequest(req, res, 'payout'));
   app.post('/api/payments/manual/deposit/verify', verifyUserUsdtDeposit);
   app.post('/api/admin/finance/money-requests/review', reviewMoneyRequest);
+  app.post('/api/admin/finance/subscription-request/review', reviewSubscriptionRequest);
   app.get('/api/admin/finance/summary', financeSummary);
 }
