@@ -49,6 +49,7 @@ interface WalletModalProps {
   transactions: Transaction[];
   onDeposit: (amount: number, method: PaymentMethod, ref: string) => void;
   onWithdraw: (amount: number, method: PaymentMethod, accountDetail: string) => void;
+  onOpenMoneyRequest: (mode: 'deposit' | 'payout') => void;
   userRole: 'reader' | 'writer' | 'advertiser' | 'admin';
   isKycVerified?: boolean;
   onOpenKyc?: () => void;
@@ -69,6 +70,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   transactions,
   onDeposit,
   onWithdraw,
+  onOpenMoneyRequest,
   userRole,
   isKycVerified = false,
   onOpenKyc,
@@ -585,7 +587,16 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                   )}
                 </>
               )}
-            </form>
+            <div className="mt-5 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+              <div className="font-bold text-xs text-slate-800 dark:text-slate-200">طرق الإيداع اليدوي</div>
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                افتح الطلب لعرض القنوات التي أعدتها إدارة ليتيريوم فعلياً، مثل USDT-TRC20 أو التحويل البنكي وروابط الدفع اليدوية. لا ترسل الأموال إلى أي عنوان غير معروض في الطلب.
+              </p>
+              <button type="button" onClick={() => onOpenMoneyRequest('deposit')} className="w-full py-3 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-extrabold text-sm">
+                فتح طلب إيداع يدوي
+              </button>
+            </div>
+          </form>
           )}
 
           {/* Withdraw Tab */}
@@ -676,98 +687,36 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                     </div>
                   )}
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-2">
-                      {paymentStatus?.automated ? `أو أرسل طلب سحب يدوي بطريقة أخرى — الحد الأدنى ${MIN_PAYOUT_USD}$:` : 'طريقة استلام الأرباح:'}
-                    </label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {[
-                        { id: 'usdt_crypto' as PaymentMethod, label: 'USDT TRC20 / BEP20', desc: 'تحويل محفظة رقمية فوري' },
-                        { id: 'bank_wire' as PaymentMethod, label: 'تحويل بنكي IBAN', desc: 'حسابك البنكي المحلي' },
-                        { id: 'paypal' as PaymentMethod, label: 'حساب PayPal', desc: 'تحويل إلى البريد الإلكتروني' },
-                        { id: 'payoneer' as PaymentMethod, label: 'حساب Payoneer', desc: 'حساب بايونير العالمي' }
-                      ].map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setWithdrawMethod(m.id)}
-                          className={`p-3 rounded-2xl border text-start transition-all ${
-                            withdrawMethod === m.id
-                              ? 'bg-teal-50 dark:bg-teal-950/60 border-teal-600 text-teal-900 dark:text-teal-200 ring-2 ring-teal-500/20'
-                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          <span className="block text-xs font-bold">{m.label}</span>
-                          <span className="block text-[10px] text-slate-400">{m.desc}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-2">
-                      مبلغ السحب (المتاح: {balance.toFixed(2)}$، الحد الأدنى {MIN_PAYOUT_USD}$):
-                    </label>
-                    <input
-                      type="number"
-                      min={MIN_PAYOUT_USD}
-                      max={balance}
-                      step="1"
-                      value={withdrawAmount}
-                      onChange={(e) => {
-                        setWithdrawAmount(Number(e.target.value));
-                        setPendingLargeWithdraw(false);
-                      }}
-                      className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-hidden focus:border-teal-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-2">
-                      {withdrawMethod === 'usdt_crypto'
-                        ? 'عنوان محفظة USDT (TRC20 / BEP20)'
-                        : withdrawMethod === 'bank_wire'
-                        ? 'رقم الآيبان البنكي الكامل (IBAN) واسم البنك'
-                        : 'البريد الإلكتروني المسجل في الحساب'}
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={withdrawAccount}
-                      onChange={(e) => setWithdrawAccount(e.target.value)}
-                      placeholder={
-                        withdrawMethod === 'usdt_crypto'
-                          ? 'TEv9xKq... أو 0x71C...'
-                          : withdrawMethod === 'bank_wire'
-                          ? 'SA0380000...'
-                          : 'user@example.com'
-                      }
-                      className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-hidden focus:border-teal-500"
-                    />
-                  </div>
-
-                  {pendingLargeWithdraw && (
-                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs text-amber-900 dark:text-amber-200 space-y-2">
-                      <p className="font-bold">
-                        هذا مبلغ كبير (≥ {LARGE_WITHDRAW_CONFIRM_THRESHOLD}$). تأكد من صحة بيانات الاستلام قبل المتابعة.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setPendingLargeWithdraw(false)}
-                        className="text-amber-700 dark:text-amber-300 underline font-bold"
-                      >
-                        إلغاء والتعديل
-                      </button>
+                  {paymentStatus?.automated && payoutAccountStatus?.payoutsEnabled && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-900 dark:text-slate-200 mb-2">
+                        مبلغ السحب الآلي (المتاح: {balance.toFixed(2)}$، الحد الأدنى {MIN_PAYOUT_USD}$):
+                      </label>
+                      <input
+                        type="number"
+                        min={MIN_PAYOUT_USD}
+                        max={balance}
+                        step="1"
+                        value={withdrawAmount}
+                        onChange={(e) => setWithdrawAmount(Number(e.target.value))}
+                        className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-hidden focus:border-teal-500"
+                      />
                     </div>
                   )}
-
-                  <button
-                    type="submit"
-                    disabled={balance < MIN_PAYOUT_USD}
-                    className="w-full py-3.5 rounded-2xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white font-extrabold text-sm shadow-md transition-all disabled:opacity-50"
-                  >
-                    {pendingLargeWithdraw ? `تأكيد نهائي: سحب ${withdrawAmount}$` : `تأكيد طلب سحب ${withdrawAmount}$`}
-                  </button>
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <div className="font-bold text-xs text-slate-800 dark:text-slate-200">طرق السحب اليدوي المفعّلة</div>
+                    <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                      تظهر في نافذة الطلب فقط طرق الاستلام التي أعدتها إدارة ليتيريوم فعلياً. سيُحجز المبلغ من رصيدك المتاح عند تسجيل الطلب، ويُعاد تلقائياً عند رفضه.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onOpenMoneyRequest('payout')}
+                      disabled={balance < MIN_PAYOUT_USD}
+                      className="w-full py-3 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white font-extrabold text-sm disabled:opacity-50"
+                    >
+                      فتح طلب سحب يدوي
+                    </button>
+                  </div>
                 </>
               )}
               </form>
