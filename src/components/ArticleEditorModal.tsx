@@ -32,7 +32,7 @@ import {
   Search
 } from 'lucide-react';
 import { Article, ArticleCategory, User } from '../types';
-import { auth, getAiAuthorizationHeader } from '../firebase';
+import { getAiAuthorizationHeader } from '../firebase';
 import { VideoUrlInput, VideoEmbed } from './VideoEmbed';
 import { MediaUploadInput } from './MediaUploadInput';
 import { VideoPlayer } from './VideoPlayer';
