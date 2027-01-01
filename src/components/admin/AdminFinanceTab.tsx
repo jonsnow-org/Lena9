@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   DollarSign,
   ArrowDownToLine,
@@ -18,6 +18,7 @@ import { User, AdCampaign } from '../../types';
 import { evaluateAdEventBatch, calculateEventCost } from '../../utils/fraudFilters';
 import { REVENUE_SHARES } from '../../constants/revenueShares';
 import { SLOT_CONFIG, AdSlotId } from '../AdSlot';
+import { fetchFinanceSummary, type FinanceSummary } from '../../services/paymentsApi';
 
 interface AdminFinanceTabProps {
   users: User[];
@@ -77,6 +78,25 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'paid' | 'rejected'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [financeSummary, setFinanceSummary] = useState<FinanceSummary | null>(null);
+  const [financeSummaryError, setFinanceSummaryError] = useState('');
+  const [financeSummaryLoading, setFinanceSummaryLoading] = useState(false);
+
+  const refreshFinanceSummary = useCallback(async () => {
+    setFinanceSummaryLoading(true);
+    setFinanceSummaryError('');
+    try {
+      setFinanceSummary(await fetchFinanceSummary());
+    } catch (error: any) {
+      setFinanceSummaryError(error?.message || 'تعذر تحميل دفتر العمليات المالية.');
+    } finally {
+      setFinanceSummaryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFinanceSummary();
+  }, [refreshFinanceSummary]);
 
   // Releasable calculations
   const now = Date.now();
@@ -253,6 +273,67 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
           <li className="list-disc">راجع سجل أرباح الكاتب ومعدل النقرات قبل تحويل أي مبلغ سحب خارجي.</li>
           <li className="list-disc">يتم تسجيل كل تعديل رصيد أو اعتماد مالي في سجل التدقيق الدائم.</li>
         </ul>
+      </div>
+
+      {/* Server-authoritative ledger and payment reconciliation */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-black text-white">دفتر التسوية المالية</h4>
+            <p className="text-[11px] text-slate-400 mt-1">حركات الإيداع والحجز والاسترداد والتسوية الموثقة من الخادم.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshFinanceSummary()}
+            disabled={financeSummaryLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${financeSummaryLoading ? 'animate-spin' : ''}`} />
+            تحديث
+          </button>
+        </div>
+        {financeSummaryError && <p className="text-xs text-rose-300">{financeSummaryError}</p>}
+        {financeSummary ? (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">إيداعات معتمدة</p>
+                <p className="mt-1 font-black font-mono text-emerald-300">{Number(financeSummary.totals.depositCreditsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">أرصدة محجوزة للسحب</p>
+                <p className="mt-1 font-black font-mono text-amber-300">{Number(financeSummary.totals.payoutReservationsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">مبالغ أعيدت للمستخدمين</p>
+                <p className="mt-1 font-black font-mono text-sky-300">{Number(financeSummary.totals.payoutRefundsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">حركات الدفتر</p>
+                <p className="mt-1 font-black font-mono text-white">{financeSummary.ledgerEntries}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 text-[11px]">
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">إيداعات معلّقة: {financeSummary.pendingDeposits}</span>
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">سحوبات معلّقة: {financeSummary.pendingPayouts}</span>
+              <span className={`rounded-full px-3 py-1 ${financeSummary.partialPaymentsAwaitingReview > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>دفعات ناقصة للمراجعة: {financeSummary.partialPaymentsAwaitingReview}</span>
+            </div>
+            {financeSummary.byMethod && Object.keys(financeSummary.byMethod).length > 0 && (
+              <div className="border-t border-slate-800 pt-3">
+                <p className="text-[10px] font-bold text-slate-400 mb-2">الحركات حسب وسيلة الدفع (آخر 500 حركة)</p>
+                <div className="flex flex-wrap gap-2">
+                  {Object.entries(financeSummary.byMethod).map(([method, summary]) => (
+                    <span key={method} className="rounded-lg bg-slate-950 px-2.5 py-1.5 text-[10px] text-slate-300">
+                      {method}: {summary.count} • {Number(summary.amountUsd || 0).toFixed(2)}$
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          !financeSummaryLoading && !financeSummaryError && <p className="text-xs text-slate-500">لا توجد بيانات تسوية متاحة بعد.</p>
+        )}
       </div>
 
       {/* 1. PAYOUT REQUESTS */}
