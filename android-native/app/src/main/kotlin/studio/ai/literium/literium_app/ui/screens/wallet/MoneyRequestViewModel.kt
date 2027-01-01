@@ -98,10 +98,17 @@ class MoneyRequestViewModel(
         }
     }
 
-    fun onAmountChange(amount: Double) { _state.value = _state.value.copy(amount = amount) }
-    fun onMethodChange(method: String) { _state.value = _state.value.copy(method = method) }
-    fun onReferenceChange(v: String) { _state.value = _state.value.copy(reference = v) }
-    fun onDestinationChange(v: String) { _state.value = _state.value.copy(destination = v) }
+    private fun changedPayload(update: MoneyRequestUiState.() -> MoneyRequestUiState) {
+        _state.value = _state.value.update().copy(
+            idempotencyKey = UUID.randomUUID().toString(),
+            error = null
+        )
+    }
+
+    fun onAmountChange(amount: Double) = changedPayload { copy(amount = amount) }
+    fun onMethodChange(method: String) = changedPayload { copy(method = method) }
+    fun onReferenceChange(v: String) = changedPayload { copy(reference = v) }
+    fun onDestinationChange(v: String) = changedPayload { copy(destination = v) }
 
     fun submit() {
         val s = _state.value
