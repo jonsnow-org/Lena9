@@ -121,6 +121,12 @@ interface LiteriumApiService {
         @Header("Authorization") authorization: String
     ): AdminFinanceSummaryResponse
 
+    @POST("/api/admin/finance/subscription-request/review")
+    suspend fun reviewSubscriptionRequest(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminSubscriptionReviewBody
+    ): ManualMoneyRequestResponse
+
     @GET("/api/payments/status")
     suspend fun paymentsStatus(): PaymentsStatusResponse
 
