@@ -2,7 +2,9 @@ name: CI Verify
 
 on:
   push:
-    branches: [kilo/ivory-engine-kc6]
+    branches: [kilo/ivory-engine-kc6, release/literium-ai-studio-primary]
+  pull_request:
+    branches: [main]
   schedule:
     - cron: '0 */6 * * *'
 
