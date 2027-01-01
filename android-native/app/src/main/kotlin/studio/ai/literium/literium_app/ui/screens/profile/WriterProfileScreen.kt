@@ -285,7 +285,7 @@ fun WriterProfileScreen(navController: NavController, userId: String) {
                                     Text(service.title, style = twText(12, FontWeight.Bold, 18), color = if (dark) Tw.white else Tw.slate900)
                                     Text(service.description, style = twText(10, FontWeight.Normal, 16), color = if (dark) Tw.slate300 else Tw.slate600)
                                     service.category?.takeIf { it.isNotBlank() }?.let { Text(it, style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600) }
-                                    if (service.priceType == "fixed" && (service.price ?: 0.0) > 0) {
+                                    if (service.priceType == "fixed") {
                                         Text("سعر استرشادي: " + "$" + "%.2f".format(service.price), style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600)
                                     } else {
                                         Text("السعر بعد الاتفاق", style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600)
