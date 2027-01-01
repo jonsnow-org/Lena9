@@ -6,6 +6,7 @@ on:
     branches: [main, kilo/ivory-engine-kc6, release/literium-ai-studio-primary]
   pull_request:
     branches: [main]
+  workflow_dispatch:
   schedule:
     - cron: '0 */6 * * *'
 
