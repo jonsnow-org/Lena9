@@ -71,9 +71,10 @@ import studio.ai.literium.literium_app.ui.theme.LiteriumTheme
 import studio.ai.literium.literium_app.ui.ads.StartIoAds
 import studio.ai.literium.literium_app.ui.ads.StartIoBannerView
 
+// Primary Google AI Studio web release first; Render remains the independent backup.
 private val HOSTS = arrayOf(
-    "literium-wjct.onrender.com",
-    "literium.ai.studio"
+    "literium.ai.studio",
+    "literium-wjct.onrender.com"
 )
 
 private const val REAL_APP_TITLE_MARKER = "LITERIUM"

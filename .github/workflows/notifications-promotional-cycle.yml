@@ -5,9 +5,8 @@ name: Promotional Notifications Cycle
 # (server.ts) هو من يقرر فعلياً من يستحق إشعاراً ومتى (عتبة الغياب، التقييد
 # اليومي، تفضيلات المستخدم)، هذا السير مجرد نبضة تستدعيه لا أكثر.
 #
-# ملاحظة: نفس درس سير health-check.yml — الجدولة عبر schedule: تعمل فقط
-# من الفرع الافتراضي (main) في GitHub، فلا بد من دمج هذا الملف في main
-# قبل أن تبدأ الجدولة تعمل فعلياً.
+# تُرسل النبضة إلى خادم AI Studio الأساسي فقط. لا نشغّل الدورة على Render
+# بالتوازي حتى لا تتكرر الإشعارات للمستخدمين.
 
 on:
   workflow_dispatch:
@@ -24,7 +23,7 @@ jobs:
           status=$(curl -sS -o /tmp/body.txt -w "%{http_code}" --max-time 120 \
             -X POST \
             -H "x-notifications-cron-secret: ${{ secrets.NOTIFICATIONS_CRON_SECRET || secrets.BOTS_CRON_SECRET }}" \
-            https://literium-wjct.onrender.com/api/notifications/promotional-cycle || echo "000")
+            https://literium.ai.studio/api/notifications/promotional-cycle || echo "000")
           echo "HTTP $status"
           cat /tmp/body.txt || true
           if [ "$status" != "200" ]; then

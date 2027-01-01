@@ -3,6 +3,9 @@ package studio.ai.literium.literium_app.ui.screens.feed
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -30,6 +33,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +82,7 @@ fun FeedScreen(
     var tweetSearchOpen by remember { mutableStateOf(false) }
     var tweetQuery by remember { mutableStateOf("") }
     val dark = isDark
+    val context = LocalContext.current
 
     Box(Modifier.fillMaxSize()) {
         PullToRefreshBox(isRefreshing = state.isRefreshing, onRefresh = viewModel::refresh, modifier = Modifier.fillMaxSize()) {
@@ -88,6 +94,33 @@ fun FeedScreen(
                 item { HomeFeedModeSwitcher(mode = state.mode, onModeChange = viewModel::setMode) }
 
                 if (state.mode == FeedMode.BLOG) {
+                    item {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF0F766E))
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://ttbik-gate.jonsnowx1r.workers.dev/business-services")))
+                                    }
+                                }
+                                .padding(16.dp)
+                        ) {
+                            Text("🏢 خدمات الأعمال من شام AI", style = cairo(15, FontWeight.ExtraBold, 22), color = Color.White)
+                            Text(
+                                "إدارة المتاجر، تنظيف بيانات الشركات، الموردون والشحن، الترجمة التجارية والتدريب العملي.",
+                                Modifier.padding(top = 5.dp),
+                                style = cairo(12, FontWeight.Normal, 19),
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                            Text(
+                                "اكتشف الخدمات واطلب عرضاً من مختص ←",
+                                Modifier.padding(top = 9.dp),
+                                style = cairo(11, FontWeight.Bold, 16),
+                                color = Color(0xFFCCFBF1)
+                            )
+                        }
+                    }
                     val searching = state.searchQuery.isNotBlank()
                     val shown = state.searchedArticles
                     val allCategory = state.selectedCategory == "all"
