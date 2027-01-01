@@ -101,6 +101,8 @@ NOWPayments' `actually_paid` is expressed in the selected crypto currency; it mu
 - A wallet top-up is credited once per stable `order_id`, in addition to per-payment-ID webhook deduplication. This prevents a reused invoice with multiple payment IDs from crediting the same order multiple times. Extra payment IDs for an already-credited order are recorded for reconciliation without increasing the wallet again.
 - Once the order has been credited, its idempotency record becomes `settled`; replaying the old key returns a safe conflict rather than a fresh payment URL.
 
+- An additional `finished` payment with a different provider payment ID for an already-credited order is stored with reconciliation status `duplicate_payment_for_order`. It is shown next to underpayments in the web and native owner finance panels, is not credited a second time, and must be reconciled against the merchant's actual receipt/refund status before any manual adjustment. The displayed reconciliation count includes both underpayments and duplicate-order receipts.
+
 
 
 - `partially_paid`, `confirming`, `confirmed` and `sending` are stored in `paymentReconciliation` and do not credit the wallet.
@@ -111,7 +113,7 @@ NOWPayments' `actually_paid` is expressed in the selected crypto currency; it mu
 
 **NOWPayments merchant-dashboard requirement:** leave underpaid transfers in the provider's Partially Paid state for review; do not configure the provider to force-complete or mark an underpayment as Finished. If the provider does not return a fiat valuation, the server cannot independently infer the USD value from a crypto-unit amount and therefore relies on the provider's final settled status. Review underpayment cases in Literium's Finance panel before granting any exception.
 
-Partial payment cases are displayed in the web and native finance dashboards with payment ID, order ID, user ID, expected USD, provider fiat valuation and crypto currency. They remain excluded from wallet balances until resolved. No automated credit or arbitrary conversion is applied.
+Underpayment and duplicate-order cases are displayed in the web and native finance dashboards with payment ID, order ID, user ID, expected USD, provider fiat valuation and crypto currency. They remain excluded from wallet balances until resolved. No automated credit or arbitrary conversion is applied.
 
 ## 7. AI subscriptions
 
