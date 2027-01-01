@@ -13,6 +13,32 @@ export interface PaymentStatus {
   reason?: string;
 }
 
+export interface ConfiguredPaymentMethod {
+  id: string;
+  label: string;
+  kind: 'manual' | 'gateway';
+  instructions?: string;
+  address?: string;
+  url?: string;
+  network?: string;
+}
+
+export interface PaymentMethodsResponse {
+  deposit: { manual: ConfiguredPaymentMethod[]; automated: ConfiguredPaymentMethod[] };
+  payout: { manual: ConfiguredPaymentMethod[]; automated: ConfiguredPaymentMethod[] };
+  minimums: { depositUsd: number; payoutUsd: number };
+  currency: 'USD';
+}
+
+export interface FinanceSummary {
+  pendingDeposits: number;
+  pendingPayouts: number;
+  partialPaymentsAwaitingReview: number;
+  ledgerEntries: number;
+  totals: Record<string, number>;
+  byMethod: Record<string, { count: number; amountUsd: number }>;
+}
+
 export interface PayoutAccountStatus {
   connected: boolean;
   payoutsEnabled: boolean;
@@ -24,6 +50,86 @@ async function authHeaders(): Promise<Record<string, string>> {
   if (!user) throw new Error('يجب تسجيل الدخول أولاً.');
   const token = await user.getIdToken();
   return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+}
+
+export async function fetchPaymentMethods(): Promise<PaymentMethodsResponse> {
+  const res = await fetch('/api/payments/methods', { cache: 'no-store' });
+  if (!res.ok) throw new Error('تعذر تحميل طرق الدفع المتاحة.');
+  return res.json();
+}
+
+function newPaymentIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `lit_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
+
+export async function createManualDepositRequest(input: {
+  amount: number; method: string; reference: string; idempotencyKey?: string;
+}): Promise<{ requestId: string; duplicate: boolean; status: string }> {
+  const headers = await authHeaders();
+  const idempotencyKey = input.idempotencyKey || newPaymentIdempotencyKey();
+  const res = await fetch('/api/payments/manual/deposit-request', {
+    method: 'POST',
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ ...input, idempotencyKey })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || 'تعذر تسجيل طلب الإيداع.');
+  return data;
+}
+
+export async function createManualPayoutRequest(input: {
+  amount: number; method: string; destination: string; idempotencyKey?: string;
+}): Promise<{ requestId: string; duplicate: boolean; status: string }> {
+  const headers = await authHeaders();
+  const idempotencyKey = input.idempotencyKey || newPaymentIdempotencyKey();
+  const res = await fetch('/api/payments/manual/payout-request', {
+    method: 'POST',
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ ...input, idempotencyKey })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || 'تعذر تسجيل طلب السحب.');
+  return data;
+}
+
+export async function verifyManualUsdtDeposit(requestId: string): Promise<{ ok: boolean; status: string; duplicate?: boolean; message?: string }> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/payments/manual/deposit/verify', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ requestId })
+  });
+  const data = await res.json();
+  if (res.status === 202) return data;
+  if (!res.ok) throw new Error(data?.message || 'تعذر التحقق من معاملة USDT.');
+  return data;
+}
+
+export async function reviewManualMoneyRequest(input: {
+  collectionName: 'depositRequests' | 'payoutRequests';
+  requestId: string;
+  status: 'approved' | 'rejected' | 'paid';
+  adminNote?: string;
+  providerRef?: string;
+}): Promise<{ ok: boolean; duplicate?: boolean; status: string }> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/finance/money-requests/review', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || data?.error || 'تعذر معالجة الطلب المالي.');
+  return data;
+}
+
+export async function fetchFinanceSummary(): Promise<FinanceSummary> {
+  const headers = await authHeaders();
+  const res = await fetch('/api/admin/finance/summary', { headers, cache: 'no-store' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.message || 'تعذر تحميل ملخص الخزينة.');
+  return data;
 }
 
 export async function fetchPaymentStatus(): Promise<PaymentStatus> {
