@@ -158,6 +158,30 @@ fun FinanceTab(
                         style = twText(11, FontWeight.Bold, 17),
                         color = Adm.rose300
                     )
+                    summary.partialPayments.forEach { item ->
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(Adm.rose500.copy(alpha = 0.08f))
+                                .border(1.dp, Adm.rose500.copy(alpha = 0.25f), RoundedCornerShape(12.dp)).padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("${item.payCurrency} · ${item.status} · ${item.providerRef}", style = twText(10, FontWeight.Bold, 15), color = Adm.rose300)
+                            Text("المطلوب: ${Adm.usd(item.expectedAmountUsd)} · القيمة المقومة التي أبلغ عنها المزود: ${Adm.usd(item.actuallyPaidAtFiatUsd)}", style = twText(10, FontWeight.Normal, 15), color = Tw.slate300)
+                            Text("UID: ${item.userId} · Order: ${item.orderId}", style = twText(9, FontWeight.Normal, 14), color = Tw.slate400)
+                        }
+                    }
+                }
+                if (summary.recentLedger.isNotEmpty()) {
+                    Text("آخر حركات دفتر الخزينة", style = twText(11, FontWeight.Black, 15), color = Tw.slate300)
+                    summary.recentLedger.take(8).forEach { entry ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.kind, style = twText(9, FontWeight.Bold, 13), color = Tw.slate300)
+                                Text("${entry.method} · ${entry.userId.take(12)}", style = twText(8, FontWeight.Normal, 12), color = Tw.slate500)
+                            }
+                            Text(Adm.usd(entry.amount), style = twText(10, FontWeight.Bold, 14), color = if (entry.kind == "DEPOSIT_CREDIT" || entry.kind == "PAYOUT_RESERVATION_REFUND") Adm.emerald400 else Adm.amber400)
+                        }
+                    }
                 }
             }
         }
