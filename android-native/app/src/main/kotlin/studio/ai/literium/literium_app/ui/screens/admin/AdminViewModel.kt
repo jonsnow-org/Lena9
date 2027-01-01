@@ -44,6 +44,7 @@ import studio.ai.literium.literium_app.data.remote.AdminMoneyRequestReviewBody
 import studio.ai.literium.literium_app.data.remote.AdminSubscriptionReviewBody
 import studio.ai.literium.literium_app.data.remote.AdminFinanceSummaryResponse
 import studio.ai.literium.literium_app.data.remote.AdminEarningReleaseBody
+import studio.ai.literium.literium_app.data.remote.AdminBalanceAdjustmentBody
 import studio.ai.literium.literium_app.data.remote.CampaignReviewRequest
 import studio.ai.literium.literium_app.data.remote.KycDocumentResponse
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
@@ -60,6 +61,7 @@ import studio.ai.literium.literium_app.data.repository.WalletRepository
 import studio.ai.literium.literium_app.util.CreatorEligibility
 import studio.ai.literium.literium_app.util.RevenueShares
 import java.time.Instant
+import java.util.UUID
 
 /** Port of `App.tsx`'s `AD_EVENTS_BATCH_SIZE` — used only by [AdminViewModel.processExternalAdRevenue]. */
 private const val EXTERNAL_AD_EVENTS_BATCH_SIZE = 100
@@ -132,6 +134,8 @@ class AdminViewModel(
      * web's `useRef<Set>` check happening in the same synchronous tick as the click handler.
      */
     private val processingRequestIds = mutableSetOf<String>()
+    // Reuse an idempotency key when an admin retries the same adjustment after a timeout.
+    private val balanceAdjustmentKeys = mutableMapOf<String, String>()
     private val _financeActionError = MutableStateFlow<String?>(null)
     val financeActionError: StateFlow<String?> = _financeActionError.asStateFlow()
     private val _financeSummary = MutableStateFlow<AdminFinanceSummaryResponse?>(null)
@@ -320,24 +324,32 @@ class AdminViewModel(
     // ---- Balance adjustment ----
 
     fun adjustBalance(user: User, field: String, delta: Double, reason: String) {
-        val admin = currentUserId ?: return
+        val allowedFields = setOf("walletBalance", "availableBalance", "pendingEarnings", "lifetimeEarnings")
+        if (field !in allowedFields || delta == 0.0 || delta.isNaN() || delta.isInfinite() || reason.isBlank()) {
+            _financeActionError.value = "بيانات تعديل الرصيد غير صالحة؛ أدخل سبباً ومبلغاً صحيحاً."
+            return
+        }
+        val fingerprint = listOf(user.id, field, "%.2f".format(delta), reason.trim()).joinToString("|")
+        val key = balanceAdjustmentKeys.getOrPut(fingerprint) { UUID.randomUUID().toString() }
         viewModelScope.launch {
-            val current = when (field) {
-                "walletBalance" -> user.walletBalance ?: 0.0
-                "availableBalance" -> user.availableBalance ?: 0.0
-                "pendingEarnings" -> user.pendingEarnings ?: 0.0
-                "lifetimeEarnings" -> user.lifetimeEarnings ?: 0.0
-                else -> 0.0
-            }
-            val newValue = Math.round((current + delta) * 100.0) / 100.0
-            val result = walletRepository.adminAdjustUserBalance(user.id, mapOf(field to newValue))
-            if (result.isSuccess) {
-                walletRepository.logManualBalanceAdjustment(
-                    ManualBalanceAdjustment(
-                        userId = user.id, amount = delta, field = field,
-                        newValue = newValue, reason = reason, adjustedBy = admin
+            _financeActionError.value = null
+            try {
+                api.adjustUserBalance(
+                    NetworkModule.authorizationHeader(),
+                    key,
+                    AdminBalanceAdjustmentBody(
+                        userId = user.id,
+                        field = field,
+                        amount = delta,
+                        reason = reason.trim(),
+                        idempotencyKey = key
                     )
                 )
+                balanceAdjustmentKeys.remove(fingerprint)
+                refreshFinanceSummary()
+            } catch (e: Exception) {
+                // Keep the same key so a retry of this exact operation cannot be posted twice.
+                _financeActionError.value = e.message ?: "تعذر حفظ تعديل الرصيد؛ لم يتغير أي رصيد."
             }
         }
     }
