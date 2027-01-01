@@ -17,9 +17,7 @@ import studio.ai.literium.literium_app.data.repository.WalletRepository
 enum class SubscriptionPaymentMethod(val label: String) {
     WALLET("محفظة ليتيريوم"),
     USDT_TRC20("USDT (TRC20)"),
-    USDT_BEP20("USDT (BEP20)"),
-    CARD("Stripe / بطاقة ائتمانية"),
-    PAYPAL("PayPal")
+    USDT_BEP20("USDT (BEP20)")
 }
 
 data class SubscriptionUiState(
@@ -27,6 +25,7 @@ data class SubscriptionUiState(
     val user: User? = null,
     val selectedPlanId: String = "annual",
     val paymentMethod: SubscriptionPaymentMethod = SubscriptionPaymentMethod.WALLET,
+    val paymentReference: String = "",
     val isSubmitting: Boolean = false,
     val error: String? = null,
     val successReferenceId: String? = null
@@ -78,7 +77,11 @@ class SubscriptionViewModel(
     }
 
     fun selectPaymentMethod(method: SubscriptionPaymentMethod) {
-        _state.value = _state.value.copy(paymentMethod = method)
+        _state.value = _state.value.copy(paymentMethod = method, paymentReference = "")
+    }
+
+    fun setPaymentReference(value: String) {
+        _state.value = _state.value.copy(paymentReference = value.take(160), error = null)
     }
 
     fun confirmPurchase() {
@@ -94,6 +97,11 @@ class SubscriptionViewModel(
             return
         }
 
+        if (s.paymentMethod != SubscriptionPaymentMethod.WALLET && s.paymentReference.isBlank()) {
+            _state.value = s.copy(error = "أدخل رقم المعاملة أو مرجع التحويل حتى تتمكن الإدارة من التحقق.")
+            return
+        }
+
         viewModelScope.launch {
             _state.value = _state.value.copy(isSubmitting = true, error = null)
             val articleId = "subscription_${plan.id}_${System.currentTimeMillis()}"
@@ -103,13 +111,15 @@ class SubscriptionViewModel(
                 articleId = articleId,
                 articleTitle = "اشتراك المساعد الذكي ($periodLabel) عبر ${s.paymentMethod.label}",
                 writerId = "",
-                price = plan.price
+                price = plan.price,
+                paymentReference = s.paymentReference.trim().takeIf { it.isNotBlank() }
             )
             result.fold(
-                onSuccess = {
+                onSuccess = { requestId ->
                     _state.value = _state.value.copy(
                         isSubmitting = false,
-                        successReferenceId = "SUB-${System.currentTimeMillis().toString().takeLast(6)}"
+                        successReferenceId = requestId,
+                        paymentReference = ""
                     )
                 },
                 onFailure = { e ->
@@ -120,7 +130,7 @@ class SubscriptionViewModel(
     }
 
     fun reset() {
-        _state.value = _state.value.copy(successReferenceId = null, error = null)
+        _state.value = _state.value.copy(successReferenceId = null, error = null, paymentReference = "")
     }
 
     fun clearError() {

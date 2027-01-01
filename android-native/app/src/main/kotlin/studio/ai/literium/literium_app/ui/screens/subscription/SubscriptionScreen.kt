@@ -41,6 +41,7 @@ import studio.ai.literium.literium_app.ui.theme.TwLoading
 import studio.ai.literium.literium_app.ui.theme.isDark
 import studio.ai.literium.literium_app.ui.theme.twClickable
 import studio.ai.literium.literium_app.ui.theme.twText
+import studio.ai.literium.literium_app.ui.theme.OutlinedTextField
 
 private val Mono = FontFamily.Monospace
 
@@ -154,7 +155,7 @@ fun SubscriptionScreen(navController: NavController, viewModel: SubscriptionView
                             Text("ملخص الطلب: ${plan.name}", Modifier.weight(1f), style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.white else Tw.slate900)
                             Text("${plan.price}$", style = twText(20, FontWeight.Black, 28), color = if (dark) Tw.teal300 else Tw.teal700)
                         }
-                        Text("اختر طريقة الدفع المعتمدة:", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
+                        Text("اختر محفظة التطبيق أو شبكة التحويل. طلبات الاشتراك تُراجع يدوياً ولا توجد معالجة بطاقة مباشرة هنا.", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
                         SubscriptionPaymentMethod.values().toList().chunked(2).forEach { row ->
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 row.forEach { m ->
@@ -173,6 +174,28 @@ fun SubscriptionScreen(navController: NavController, viewModel: SubscriptionView
                                 Box(Modifier.fillMaxWidth().height(1.dp).background(line))
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text("الرصيد المتبقي بعد الخصم:", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate200 else Tw.slate800); Text("${"%.2f".format(state.walletBalance - plan.price)}$", style = twText(12, FontWeight.Black, 16).copy(fontFamily = Mono), color = if (state.hasEnoughWalletBalance) Tw.emerald600 else Tw.rose500) }
                                 if (!state.hasEnoughWalletBalance) Text("رصيد محفظتك غير كافٍ. يرجى اختيار طريقة دفع أخرى لإتمام الاشتراك.", style = twText(11, FontWeight.Bold, 16), color = Tw.rose500)
+                            }
+                        }
+                        if (state.paymentMethod != SubscriptionPaymentMethod.WALLET) {
+                            Column(
+                                Modifier.fillMaxWidth().clip(sm)
+                                    .background(if (dark) Tw.slate800.copy(alpha = 0.60f) else Tw.slate50)
+                                    .border(1.dp, if (dark) Tw.slate700 else Tw.slate200, sm).padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    "لا تدخل بيانات البطاقة أو رمز CVC. بعد التحويل عبر الشبكة المحددة، أدخل رقم المعاملة فقط ليظهر للإدارة عند مراجعة طلبك.",
+                                    style = twText(11, FontWeight.Normal, 18),
+                                    color = if (dark) Tw.amber300 else Tw.amber700
+                                )
+                                OutlinedTextField(
+                                    value = state.paymentReference,
+                                    onValueChange = viewModel::setPaymentReference,
+                                    label = { Text("مرجع الدفع / TxID") },
+                                    placeholder = { Text("أدخل رقم المعاملة فقط") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true
+                                )
                             }
                         }
                         val busy = state.isSubmitting

@@ -245,7 +245,8 @@ private fun LockedSalesSection(vm: AdminViewModel, requests: List<PurchaseReques
         else requests.forEach { req ->
             val buyer = users.find { it.id == req.buyerId || it.id == req.userId }
             val writer = users.find { it.id == req.writerId }
-            val writerShare = req.amount * RevenueShares.LOCKED_ARTICLES.writer
+            val isSubscription = req.articleId.startsWith("subscription_")
+            val writerShare = if (isSubscription) 0.0 else req.amount * RevenueShares.LOCKED_ARTICLES.writer
             AdmCard {
                 when (req.status) {
                     "pending" -> StatusPill("بانتظار الاعتماد", Adm.amber500, Tw.slate950)
@@ -253,9 +254,16 @@ private fun LockedSalesSection(vm: AdminViewModel, requests: List<PurchaseReques
                     else -> StatusPill("مرفوض ✗", Adm.rose500, Color.White)
                 }
                 Text(req.articleTitle ?: req.articleId, style = twText(14, FontWeight.Bold, 20), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("المشتري: ${buyer?.fullName ?: req.buyerId} • الكاتب: ${writer?.fullName ?: req.writerId}", style = twText(12, FontWeight.Normal, 16), color = Tw.slate400)
+                Text(
+                    if (isSubscription) "المشتري: ${buyer?.fullName ?: req.buyerId} • اشتراك الذكاء الاصطناعي"
+                    else "المشتري: ${buyer?.fullName ?: req.buyerId} • الكاتب: ${writer?.fullName ?: req.writerId}",
+                    style = twText(12, FontWeight.Normal, 16), color = Tw.slate400
+                )
+                req.paymentReference?.takeIf { it.isNotBlank() }?.let { reference ->
+                    Text("مرجع الدفع: $reference", style = twText(12, FontWeight.Bold, 18), color = Tw.slate300)
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    AmountBlock(req.amount, "حصة الكاتب 85%: ${Adm.usd(writerShare)}", Adm.amber400)
+                    AmountBlock(req.amount, if (isSubscription) "اشتراك منصة — لا توجد حصة كاتب" else "حصة الكاتب 85%: ${Adm.usd(writerShare)}", Adm.amber400)
                     if (req.status == "pending") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AdmButton("اعتماد", { vm.reviewPurchaseRequest(req.id, "approved") }, Adm.emerald600)

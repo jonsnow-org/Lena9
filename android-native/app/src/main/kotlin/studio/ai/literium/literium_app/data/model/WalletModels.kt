@@ -124,6 +124,7 @@ data class PurchaseRequest(
     var buyerId: String = "",
     var articleId: String = "",
     var articleTitle: String? = null,
+    var paymentReference: String? = null,
     var writerId: String = "",
     var amount: Double = 0.0,
     var status: String = MoneyRequestStatus.PENDING,

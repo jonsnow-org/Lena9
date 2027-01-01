@@ -185,13 +185,14 @@ class WalletRepository(
     // ---- Locked-article purchase requests (legacy manual path — the live path is the instant
     // server-authoritative POST /api/articles/unlock; see LiteriumApiService.unlockArticle). ----
 
-    suspend fun createPurchaseRequest(buyerId: String, articleId: String, articleTitle: String?, writerId: String, price: Double): Result<String> = safeCall {
+    suspend fun createPurchaseRequest(buyerId: String, articleId: String, articleTitle: String?, writerId: String, price: Double, paymentReference: String? = null): Result<String> = safeCall {
         val payload = mutableMapOf<String, Any>(
             "userId" to buyerId, "buyerId" to buyerId, "articleId" to articleId,
             "writerId" to writerId, "amount" to price, "status" to "pending",
             "createdAt" to Instant.now().toString()
         )
         articleTitle?.let { payload["articleTitle"] = it }
+        paymentReference?.trim()?.takeIf { it.isNotBlank() }?.let { payload["paymentReference"] = it.take(160) }
         purchaseRequestsCol.add(payload).await().id
     }
 
