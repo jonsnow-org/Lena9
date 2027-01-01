@@ -255,12 +255,43 @@ data class AdminMoneyRequestReviewBody(
 )
 
 @Serializable
+data class FinanceLedgerRow(
+    val id: String = "",
+    val kind: String = "",
+    val userId: String = "",
+    val requestId: String = "",
+    val amount: Double = 0.0,
+    val currency: String = "USD",
+    val method: String = "",
+    val providerRef: String = "",
+    val status: String = "",
+    val createdAt: String = ""
+)
+
+@Serializable
+data class PartialPaymentCase(
+    val id: String = "",
+    val userId: String = "",
+    val providerRef: String = "",
+    val orderId: String = "",
+    val status: String = "",
+    val expectedAmountUsd: Double = 0.0,
+    val actuallyPaidAtFiatUsd: Double = 0.0,
+    val actuallyPaidCrypto: Double = 0.0,
+    val payCurrency: String = "",
+    val updatedAt: String = "",
+    val reason: String = ""
+)
+
+@Serializable
 data class AdminFinanceSummaryResponse(
     val pendingDeposits: Int = 0,
     val pendingPayouts: Int = 0,
     val partialPaymentsAwaitingReview: Int = 0,
     val ledgerEntries: Int = 0,
-    val totals: Map<String, Double> = emptyMap()
+    val totals: Map<String, Double> = emptyMap(),
+    val recentLedger: List<FinanceLedgerRow> = emptyList(),
+    val partialPayments: List<PartialPaymentCase> = emptyList()
 )
 
 @Serializable
