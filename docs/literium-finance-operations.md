@@ -90,6 +90,19 @@ Payout request status transitions, balance reservation/refund and ledger writes 
 
 NOWPayments' `actually_paid` is expressed in the selected crypto currency; it must not be treated as a USD wallet amount.
 
+### Request idempotency and order ownership
+
+- Each invoice and direct-payment request carries a client `Idempotency-Key`. The server hashes it together with the authenticated Literium UID and operation type; the original key is never stored.
+- Before calling NOWPayments, the server reserves a stable `order_id` and creates server-only records in `nowPaymentsIdempotency` and `nowPaymentsOrders`.
+- A repeat with the same key and same amount returns the stored invoice URL or payment address. Reusing that key for a different amount or operation is rejected.
+- If the NOWPayments request times out or the server cannot confirm the provider response, the request is marked `uncertain`. The server must not repeat the external create request for that key. The owner must reconcile the original order in the provider dashboard before authorizing another payment operation.
+- NOWPayments' public invoice/payment API contract is not assumed to implement Stripe-style request idempotency. This is an application-level reservation and duplicate-call guard, not a claim that NOWPayments itself guarantees idempotent POST requests.
+- New webhook order IDs are resolved through the server-only `nowPaymentsOrders` registry, not by trusting a user ID parsed from provider input. Legacy `uid_timestamp` orders remain supported for already-issued invoices.
+- A wallet top-up is credited once per stable `order_id`, in addition to per-payment-ID webhook deduplication. This prevents a reused invoice with multiple payment IDs from crediting the same order multiple times. Extra payment IDs for an already-credited order are recorded for reconciliation without increasing the wallet again.
+- Once the order has been credited, its idempotency record becomes `settled`; replaying the old key returns a safe conflict rather than a fresh payment URL.
+
+
+
 - `partially_paid`, `confirming`, `confirmed` and `sending` are stored in `paymentReconciliation` and do not credit the wallet.
 - `failed`, `expired`, `refunded` and `cancelled` are recorded without a wallet credit.
 - `finished` is the settlement-complete signal. If the provider supplies `actually_paid_at_fiat` and it is below the requested USD amount, the payment is held for review and no credit is made.
@@ -138,7 +151,9 @@ The admin summary currently queries the latest 500 ledger entries, up to 200 pen
 - `paymentWebhookEvents`: provider event/payment idempotency markers.
 - `paymentReconciliation`: incomplete/partial provider payments, no wallet credit until settled.
 - `paymentHashClaims`: global unique claim for each credited TRON transaction hash.
-- `financeIdempotency`: server-only request key/payload digest → existing request ID.
+- `financeIdempotency`: server-only manual finance request key/payload digest → existing request ID.
+- `nowPaymentsIdempotency`: server-only invoice/direct-payment key, payload digest, cached response and uncertain/settled state.
+- `nowPaymentsOrders`: server-only stable order ID → authenticated Literium UID, operation and expected USD amount.
 
 Client Firestore rules deny writes to ledger, audit, reconciliation, hash claims, idempotency markers, deposit requests and payout requests. Admin SDK transactions are the only write path.
 
