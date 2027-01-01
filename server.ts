@@ -40,6 +40,7 @@ import { isEligibleForMonetization } from './src/utils/creatorEligibility';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from './src/constants/revenueShares';
 import { MIN_DEPOSIT_USD, MIN_PAYOUT_USD } from './src/constants/payoutRules';
 import type { User, Article } from './src/types';
+import { createHash } from 'crypto';
 
 dotenv.config();
 
@@ -2709,13 +2710,23 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
         return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
 
+      const clientIdempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
+      if (!/^[A-Za-z0-9._:-]{16,128}$/.test(clientIdempotencyKey)) {
+        return res.status(400).json({
+          error: 'idempotency_key_required',
+          message: 'تعذر تحديد عملية الدفع بأمان. أعد المحاولة من زر الدفع.'
+        });
+      }
+
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+      const providerIdempotencyKey = `wallet_deposit_${createHash('sha256').update(`${uid}:${clientIdempotencyKey}`).digest('hex')}`;
       const result = await activeProvider.createDepositCheckout({
         uid,
         amount,
         currency: 'usd',
         successUrl: `${baseUrl}/?payment=success`,
-        cancelUrl: `${baseUrl}/?payment=cancelled`
+        cancelUrl: `${baseUrl}/?payment=cancelled`,
+        idempotencyKey: providerIdempotencyKey
       });
       res.json(result);
     } catch (err: any) {
