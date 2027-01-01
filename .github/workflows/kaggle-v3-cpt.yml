@@ -1,0 +1,219 @@
+name: Kaggle OneCore V3 CPT
+
+on:
+  workflow_dispatch:
+    inputs:
+      lr:
+        description: 'CPT learning rate (low to preserve 60K base)'
+        required: false
+        default: '1e-5'
+      max_per_source:
+        description: 'Max clean deduplicated docs per HF source'
+        required: false
+        default: '25000'
+      max_runtime_hours:
+        description: 'Max runtime hours before clean checkpoint exit'
+        required: false
+        default: '11.0'
+
+jobs:
+  push-cpt-kernel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Kaggle CLI
+        run: pip install -q kaggle
+
+      - name: Configure Kaggle credentials
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "Missing KAGGLE_USERNAME or KAGGLE_KEY secret." >&2
+            exit 1
+          fi
+          case "$KAGGLE_KEY" in
+            KGAT_*)
+              export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+              unset KAGGLE_KEY
+              echo "KAGGLE_API_TOKEN=$KAGGLE_API_TOKEN" >> "$GITHUB_ENV"
+              ;;
+            *)
+              mkdir -p ~/.kaggle
+              printf '{"username":"%s","key":"%s"}\n' "$KAGGLE_USERNAME" "$KAGGLE_KEY" > ~/.kaggle/kaggle.json
+              chmod 600 ~/.kaggle/kaggle.json
+              ;;
+          esac
+          kaggle --version
+
+      - name: Push isolated CPT kernel (GPU T4 x2 -> TPU v5e-8 -> CPU fallback)
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          CPT_LR: ${{ inputs.lr || '1e-5' }}
+          MAX_PER_SOURCE: ${{ inputs.max_per_source || '25000' }}
+          MAX_RUNTIME_HOURS: ${{ inputs.max_runtime_hours || '11.0' }}
+        run: |
+          set -euo pipefail
+          KERNEL_ID="${KAGGLE_USERNAME}/onecore-v3-cpt"
+          STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+          echo "Current CPT status: $STATUS"
+          if echo "$STATUS" | grep -iqE "RUNNING|QUEUED"; then
+            echo "CPT kernel already active; skipping duplicate push."
+            exit 0
+          fi
+          KERNEL_EXISTS=false
+          if ! echo "$STATUS" | grep -iqE "404|not found|does not exist"; then
+            KERNEL_EXISTS=true
+          fi
+          export KERNEL_EXISTS
+          mkdir -p cpt_work
+          python3 - << 'EOF'
+          import json, os
+          from pathlib import Path
+          user = os.environ["KAGGLE_USERNAME"]
+          lr = os.environ.get("CPT_LR", "1e-5")
+          max_per_source = os.environ.get("MAX_PER_SOURCE", "25000")
+          max_runtime_hours = os.environ.get("MAX_RUNTIME_HOURS", "11.0")
+          kernel_exists = os.environ.get("KERNEL_EXISTS", "false").lower() == "true"
+          code = f'''import subprocess, sys
+          from pathlib import Path
+          if not Path("Lena9").exists():
+              subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/jonsnow-org/Lena9.git"])
+          subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "tokenizers", "datasets"])
+          subprocess.check_call([
+              sys.executable,
+              "Lena9/onecore-ai/post60k/run_v3_cpt_kaggle.py",
+              "--lr", "{lr}",
+              "--max-per-source", "{max_per_source}",
+              "--max-runtime-hours", "{max_runtime_hours}",
+              "--output-ckpt", "/kaggle/working/onecore_v3_cpt_checkpoint.pt",
+              "--output-best", "/kaggle/working/onecore_v3_cpt_best.pt",
+              "--output-report", "/kaggle/working/onecore_v3_cpt_report.json",
+          ])
+          '''
+          nb = {
+              "cells": [{
+                  "cell_type": "code",
+                  "execution_count": None,
+                  "metadata": {},
+                  "outputs": [],
+                  "source": [line + "\n" for line in code.splitlines()],
+              }],
+              "metadata": {
+                  "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+                  "language_info": {"name": "python", "version": "3.11"},
+              },
+              "nbformat": 4,
+              "nbformat_minor": 4,
+          }
+          Path("cpt_work/onecore-v3-cpt.ipynb").write_text(json.dumps(nb, indent=2), encoding="utf-8")
+          kernel_sources = [f"{user}/onecore-v3-training"]
+          if kernel_exists:
+              kernel_sources.append(f"{user}/onecore-v3-cpt")
+          meta = {
+              "id": f"{user}/onecore-v3-cpt",
+              "title": "OneCore-V3-CPT",
+              "code_file": "onecore-v3-cpt.ipynb",
+              "language": "python",
+              "kernel_type": "notebook",
+              "is_private": True,
+              "enable_gpu": True,
+              "machine_shape": "NvidiaTeslaT4",
+              "enable_internet": True,
+              "dataset_sources": [f"{user}/onecore-v3-tokenizer"],
+              "kernel_sources": kernel_sources,
+              "competition_sources": [],
+              "model_sources": [],
+          }
+          Path("cpt_work/kernel-metadata.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+          EOF
+
+          PUSH_RC=0
+          PUSH_OUT=$(kaggle kernels push -p cpt_work 2>&1) || PUSH_RC=$?
+          echo "GPU push (rc=$PUSH_RC): $PUSH_OUT"
+          gpu_ok=false
+          LAST_STATUS=""
+          if [ "$PUSH_RC" -eq 0 ] && ! echo "$PUSH_OUT" | grep -iqE "error|quota|failed|refused"; then
+            for i in $(seq 1 6); do
+              sleep 30
+              LAST_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+              echo "CPT GPU status ($((i*30))s): $LAST_STATUS"
+              if echo "$LAST_STATUS" | grep -iqE "running|complete"; then
+                gpu_ok=true
+                break
+              fi
+              if echo "$LAST_STATUS" | grep -iqE "error|failed|cancel"; then
+                gpu_ok=false
+                break
+              fi
+            done
+          fi
+          if [ "$gpu_ok" = false ] && echo "$LAST_STATUS" | grep -iqE "queued|running"; then
+            echo "CPT GPU kernel is still QUEUED/RUNNING ($LAST_STATUS). Keeping GPU job intact."
+            exit 0
+          fi
+          tpu_ok=false
+          if [ "$gpu_ok" = false ]; then
+            echo "GPU did not start running (status=$LAST_STATUS). Trying TPU v5e-8 (TpuV5E8) before CPU fallback..."
+            python3 - << 'EOF'
+          import json
+          from pathlib import Path
+          p = Path("cpt_work/kernel-metadata.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d["enable_gpu"] = False
+          d["enable_tpu"] = True
+          d["machine_shape"] = "TpuV5E8"
+          d["docker_image_pinning_type"] = "latest"
+          d.pop("docker_image", None)
+          for k in ("accelerator", "isGpuEnabled", "is_gpu_enabled"):
+              d.pop(k, None)
+          p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+          EOF
+            TPU_PUSH_RC=0
+            TPU_PUSH_OUT=$(kaggle kernels push -p cpt_work 2>&1) || TPU_PUSH_RC=$?
+            echo "TPU push (rc=$TPU_PUSH_RC): $TPU_PUSH_OUT"
+            TPU_LAST_STATUS=""
+            if [ "$TPU_PUSH_RC" -eq 0 ] && ! echo "$TPU_PUSH_OUT" | grep -iqE "error|quota|failed|refused|cancel"; then
+              for i in $(seq 1 6); do
+                sleep 30
+                TPU_LAST_STATUS=$(kaggle kernels status "$KERNEL_ID" 2>&1 || true)
+                echo "CPT TPU status ($((i*30))s): $TPU_LAST_STATUS"
+                if echo "$TPU_LAST_STATUS" | grep -iqE "running|complete"; then
+                  tpu_ok=true
+                  break
+                fi
+                if echo "$TPU_LAST_STATUS" | grep -iqE "error|failed|refused|cancel"; then
+                  tpu_ok=false
+                  break
+                fi
+              done
+            fi
+            if [ "$tpu_ok" = false ] && echo "$TPU_LAST_STATUS" | grep -iqE "queued|running"; then
+              echo "CPT TPU kernel is still QUEUED/RUNNING ($TPU_LAST_STATUS). Keeping TPU job intact."
+              exit 0
+            fi
+            if [ "$tpu_ok" = true ]; then
+              echo "CPT TPU v5e-8 kernel started/completed successfully."
+              exit 0
+            fi
+            echo "TPU did not start running (status=$TPU_LAST_STATUS). Falling back to CPU automatically..."
+            python3 - << 'EOF'
+          import json
+          from pathlib import Path
+          p = Path("cpt_work/kernel-metadata.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d["enable_gpu"] = False
+          d["enable_tpu"] = False
+          for k in ("accelerator", "machine_shape", "isGpuEnabled", "is_gpu_enabled"):
+              d.pop(k, None)
+          p.write_text(json.dumps(d, indent=2), encoding="utf-8")
+          EOF
+            kaggle kernels push -p cpt_work
+          fi
