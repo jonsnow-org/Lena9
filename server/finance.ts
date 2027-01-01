@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import type { DocumentReference } from 'firebase-admin/firestore';
 import { createHash } from 'crypto';
 import {
   FieldValue,
@@ -271,15 +272,12 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
     const markerRef = db.collection('financeIdempotency').doc(idempotencyDocId(identity.uid, idempotencyKey));
     const userRef = db.collection('users').doc(identity.uid);
     const createdAt = new Date().toISOString();
-    let response: { requestId: string; duplicate: boolean } | null = null;
-
-    await db.runTransaction(async (tx) => {
+    const response = await db.runTransaction(async (tx): Promise<{ requestId: string; duplicate: boolean }> => {
       const markerSnap = await tx.get(markerRef);
       if (markerSnap.exists) {
         const marker = markerSnap.data() || {};
         if (marker.kind !== kind || marker.userId !== identity.uid) throw new Error('idempotency_conflict');
-        response = { requestId: String(marker.requestId), duplicate: true };
-        return;
+        return { requestId: String(marker.requestId), duplicate: true };
       }
 
       const userSnap = await tx.get(userRef);
@@ -323,9 +321,8 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
         isRead: false,
         createdAt
       });
-      response = { requestId: requestRef.id, duplicate: false };
+      return { requestId: requestRef.id, duplicate: false };
     });
-
     if (!response) return res.status(500).json({ error: 'request_failed' });
     return res.status(response.duplicate ? 200 : 201).json({ ...response, status: 'pending' });
   } catch (error) {
@@ -367,7 +364,7 @@ async function finalizeDeposit(
     const userSnap = await tx.get(userRef);
     const ledgerSnap = await tx.get(ledgerRef);
 
-    let hashClaimRef: FirebaseFirestore.DocumentReference | null = null;
+    let hashClaimRef: DocumentReference | null = null;
     if (request.method === 'usdt_crypto') {
       const hash = String(request.reference || '').trim().toLowerCase().replace(/^0x/, '');
       if (!verification || verification.status !== 'verified' || !TX_HASH.test(hash)) {
