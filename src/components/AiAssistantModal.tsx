@@ -76,7 +76,6 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const userRole = currentUser?.role || 'reader';
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
-  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : true;
 
   const handleSend = async (customPrompt?: string) => {
     if (!currentUser) {
@@ -84,20 +83,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       return;
     }
 
-    if (isOutOfQuota) {
-      onOpenSubscription();
-      return;
-    }
-
     const textToSend = customPrompt || inputText;
     if (!textToSend.trim() || isLoading) return;
 
-    // Deduct quota locally and verify
-    const allowed = onConsumeAiQuota();
-    if (!allowed) {
-      onOpenSubscription();
-      return;
-    }
+    // The server verifies identity and consumes quota atomically.
+    if (!onConsumeAiQuota()) return;
 
     const userMsg: Message = {
       id: `usr_${Date.now()}`,
@@ -118,14 +108,20 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       });
 
       const data = await res.json();
-      if (!res.ok && data.error === 'quota_exceeded') {
-        const errorMsg: Message = {
+      if (!res.ok) {
+        const errorText = data.message || (data.error === 'quota_exceeded'
+          ? 'استنفدت الحصة المتاحة في باقتك الحالية.'
+          : data.error === 'auth_required'
+            ? 'انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مجدداً.'
+            : 'تعذر تنفيذ الطلب الذكي حالياً.');
+        setMessages((prev) => [...prev, {
           id: `ai_${Date.now()}`,
           sender: 'ai',
-          text: '⚠️ لقد استنفدت حد الاستخدام المجاني المخصص لك لليوم (10 استخدامات). يرجى الترقية إلى إحدى باقات Pro للاستمرار في المحادثة غير المحدودة.',
+          text: `⚠️ ${errorText}`,
           timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
-        };
-        setMessages((prev) => [...prev, errorMsg]);
+        }]);
+        if (data.error === 'quota_exceeded') onOpenSubscription();
+        if (data.error === 'auth_required') onOpenAuth();
         return;
       }
 
@@ -137,15 +133,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       };
       setMessages((prev) => [...prev, aiReply]);
     } catch {
-      const fallbackMsg: Message = {
+      const errorMsg: Message = {
         id: `ai_${Date.now()}`,
         sender: 'ai',
-        text: WRITER_MONETIZATION_ENABLED
-          ? `يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد بربح ${REVENUE_SHARES.IN_ARTICLE_ADS.WRITER_PERCENT}% من الإعلانات و${REVENUE_SHARES.LOCKED_ARTICLES.WRITER_PERCENT}% من المقالات المقفولة، أو إطلاق حملة إعلانية كمعلن.`
-          : 'يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد، أو إطلاق حملة إعلانية كمعلن.',
+        text: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. لم تُسجّل نتيجة ناجحة لهذا الطلب؛ تحقق من الاتصال وحاول مجدداً.',
         timestamp: 'الآن'
       };
-      setMessages((prev) => [...prev, fallbackMsg]);
+      setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsLoading(false);
     }
