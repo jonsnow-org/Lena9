@@ -273,11 +273,16 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
     const markerRef = db.collection('financeIdempotency').doc(idempotencyDocId(identity.uid, idempotencyKey));
     const userRef = db.collection('users').doc(identity.uid);
     const createdAt = new Date().toISOString();
+    const payloadHash = createHash('sha256').update(JSON.stringify({
+      kind, amount, method, reference, destination
+    })).digest('hex');
     const response = await db.runTransaction(async (tx): Promise<{ requestId: string; duplicate: boolean }> => {
       const markerSnap = await tx.get(markerRef);
       if (markerSnap.exists) {
         const marker = markerSnap.data() || {};
-        if (marker.kind !== kind || marker.userId !== identity.uid) throw new Error('idempotency_conflict');
+        if (marker.kind !== kind || marker.userId !== identity.uid ||
+          (marker.payloadHash && marker.payloadHash !== payloadHash)
+        ) throw new Error('idempotency_conflict');
         return { requestId: String(marker.requestId), duplicate: true };
       }
 
@@ -311,7 +316,7 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
       }
 
       tx.create(requestRef, requestData);
-      tx.create(markerRef, { userId: identity.uid, kind, requestId: requestRef.id, createdAt });
+      tx.create(markerRef, { userId: identity.uid, kind, requestId: requestRef.id, payloadHash, createdAt });
       tx.set(db.collection('notifications').doc(), {
         userId: identity.uid,
         type: kind === 'deposit' ? 'system' : 'withdrawal',
