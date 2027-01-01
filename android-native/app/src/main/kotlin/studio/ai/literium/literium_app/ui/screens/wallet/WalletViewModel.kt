@@ -39,6 +39,7 @@ data class WalletUiState(
 
     // Deposit tab
     val depositAmount: Double = PayoutRules.MIN_DEPOSIT_USD,
+    val stripeDepositIdempotencyKey: String = UUID.randomUUID().toString(),
     val isStripeDepositBusy: Boolean = false,
     val stripeDepositError: String? = null,
     val isCryptoDepositBusy: Boolean = false,
@@ -134,7 +135,10 @@ class WalletViewModel(
     // ---- Deposit tab ----
 
     fun onDepositAmountChange(amount: Double) {
-        _state.value = _state.value.copy(depositAmount = amount)
+        _state.value = _state.value.copy(
+            depositAmount = amount,
+            stripeDepositIdempotencyKey = UUID.randomUUID().toString()
+        )
     }
 
     fun automatedStripeDeposit() {
@@ -146,7 +150,12 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isStripeDepositBusy = true, stripeDepositError = null)
             try {
-                val result = NetworkModule.api.createDepositCheckout(NetworkModule.authorizationHeader(), AmountRequest(amount))
+                val result = NetworkModule.api.createDepositCheckout(
+                    NetworkModule.authorizationHeader(),
+                    _state.value.stripeDepositIdempotencyKey,
+                    AmountRequest(amount)
+                )
+                _state.value = _state.value.copy(stripeDepositIdempotencyKey = UUID.randomUUID().toString())
                 _openUrl.emit(result.checkoutUrl)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(stripeDepositError = e.message ?: "تعذر بدء عملية الدفع.")
