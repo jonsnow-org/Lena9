@@ -3,8 +3,11 @@ package studio.ai.literium.literium_app.data.remote
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.tasks.await
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
@@ -12,17 +15,89 @@ import studio.ai.literium.literium_app.AppErrorLog
 import studio.ai.literium.literium_app.LiteriumApplication
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Singleton Retrofit/OkHttp wiring for [LiteriumApiService].
  *
- * يبقى BASE_URL مُثبَّتاً على Render لأن server.ts (AI، دفع، بوتات) لا يعمل
- * على AI Studio (استضافة ثابتة فقط). WebView في MainActivity يتولّى الانتقال
- * بين المضيفين للواجهة — أما استدعاءات API فتعمل فقط حين يكون Render متاحاً.
+ * ترتيب الخوادم مطابق لإصدار الإنتاج:
+ * 1) Google AI Studio Build — literium.ai.studio (خادم الويب الأصلي والأساسي).
+ * 2) Render — نسخة احتياطية مستقلة من server.ts.
+ *
+ * يسمح التحويل التلقائي بإعادة المحاولة على الخادم الآخر لطلبات القراءة الآمنة
+ * فقط (GET/HEAD/OPTIONS). لا نعيد إرسال POST أو أي طلب يغيّر البيانات لأن انقطاع
+ * الاتصال قد يحدث بعد أن يكون الخادم قد نفّذ العملية بالفعل؛ إعادة الإرسال قد
+ * تكرر دفعة أو استهلاك حصة أو رفع ملف. يبقى الخادم الاحتياطي نشطاً لبقية الجلسة
+ * بعد نجاح طلب قراءة عليه، ويعود التطبيق إلى AI Studio عند إعادة تشغيله.
  */
 object NetworkModule {
 
-    const val BASE_URL = "https://literium-wjct.onrender.com"
+    private const val PRIMARY_BASE_URL = "https://literium.ai.studio/"
+    private const val BACKUP_BASE_URL = "https://literium-wjct.onrender.com/"
+
+    const val BASE_URL = PRIMARY_BASE_URL
+
+    private val activeBaseUrl = AtomicReference(PRIMARY_BASE_URL)
+    private val readOnlyMethods = setOf("GET", "HEAD", "OPTIONS")
+    private val unavailableHttpCodes = setOf(500, 502, 503, 504)
+
+    private fun alternateBaseUrl(current: String): String =
+        if (current == PRIMARY_BASE_URL) BACKUP_BASE_URL else PRIMARY_BASE_URL
+
+    private fun requestForBase(request: Request, baseUrl: String): Request {
+        val target = baseUrl.toHttpUrl()
+        val routedUrl = request.url.newBuilder()
+            .scheme(target.scheme)
+            .host(target.host)
+            .port(target.port)
+            .build()
+        return request.newBuilder().url(routedUrl).build()
+    }
+
+    private fun retryReadOnAlternate(
+        chain: Interceptor.Chain,
+        request: Request,
+        currentBaseUrl: String,
+        originalFailure: IOException?
+    ): okhttp3.Response {
+        val alternate = alternateBaseUrl(currentBaseUrl)
+        return try {
+            val response = chain.proceed(requestForBase(request, alternate))
+            if (response.code !in unavailableHttpCodes) activeBaseUrl.set(alternate)
+            response
+        } catch (fallbackFailure: IOException) {
+            if (originalFailure != null) {
+                originalFailure.addSuppressed(fallbackFailure)
+                throw originalFailure
+            }
+            throw fallbackFailure
+        }
+    }
+
+    /**
+     * Safe read-only calls can fail over to the other origin. Writes are deliberately
+     * sent once only; add durable Idempotency-Key enforcement before ever replaying them.
+     */
+    private val backendFailoverInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val currentBase = activeBaseUrl.get()
+        if (original.method !in readOnlyMethods) {
+            chain.proceed(requestForBase(original, currentBase))
+        } else {
+            val response = try {
+                chain.proceed(requestForBase(original, currentBase))
+            } catch (failure: IOException) {
+                retryReadOnAlternate(chain, original, currentBase, failure)
+            }
+
+            if (response.code in unavailableHttpCodes) {
+                response.close()
+                retryReadOnAlternate(chain, original, currentBase, null)
+            } else {
+                response
+            }
+        }
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -62,6 +137,9 @@ object NetworkModule {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
+            // Prevent OkHttp from silently replaying a write on another connection.
+            .retryOnConnectionFailure(false)
+            .addInterceptor(backendFailoverInterceptor)
             .addInterceptor(errorLoggingInterceptor)
             .addInterceptor(loggingInterceptor)
             .build()
