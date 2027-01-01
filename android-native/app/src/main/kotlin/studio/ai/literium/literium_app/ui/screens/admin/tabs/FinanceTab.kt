@@ -154,20 +154,27 @@ fun FinanceTab(
                 }
                 if (summary.partialPaymentsAwaitingReview > 0) {
                     Text(
-                        "⚠ توجد ${summary.partialPaymentsAwaitingReview} دفعة NOWPayments ناقصة تنتظر التسوية. لا تُضف قيمتها إلى أرصدة المستخدمين حتى اكتمال التحقق.",
+                        "⚠ توجد ${summary.partialPaymentsAwaitingReview} حالة دفع تحتاج إلى مطابقة يدوية. لا تُضف قيمة الحالة إلى المحفظة تلقائياً قبل مراجعتها.",
                         style = twText(11, FontWeight.Bold, 17),
                         color = Adm.rose300
                     )
                     summary.partialPayments.forEach { item ->
+                        val statusLabel = when (item.status) {
+                            "partially_paid" -> "دفعة ناقصة"
+                            "duplicate_payment_for_order" -> "دفعة إضافية لنفس الفاتورة — لا يوجد ائتمان ثانٍ"
+                            "awaiting_settlement" -> "بانتظار التسوية النهائية"
+                            else -> item.status
+                        }
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                                 .background(Adm.rose500.copy(alpha = 0.08f))
                                 .border(1.dp, Adm.rose500.copy(alpha = 0.25f), RoundedCornerShape(12.dp)).padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text("${item.payCurrency} · ${item.status} · ${item.providerRef}", style = twText(10, FontWeight.Bold, 15), color = Adm.rose300)
+                            Text("${item.payCurrency} · ${statusLabel} · ${item.providerRef}", style = twText(10, FontWeight.Bold, 15), color = Adm.rose300)
                             Text("المطلوب: ${Adm.usd(item.expectedAmountUsd)} · القيمة المقومة التي أبلغ عنها المزود: ${Adm.usd(item.actuallyPaidAtFiatUsd)}", style = twText(10, FontWeight.Normal, 15), color = Tw.slate300)
                             Text("UID: ${item.userId} · Order: ${item.orderId}", style = twText(9, FontWeight.Normal, 14), color = Tw.slate400)
+                            if (item.reason.isNotBlank()) Text(item.reason, style = twText(9, FontWeight.Normal, 14), color = Adm.rose300)
                         }
                     }
                 }
