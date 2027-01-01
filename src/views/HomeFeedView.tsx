@@ -134,6 +134,24 @@ export function HomeFeedView(props: {
         {/* مبدّل المدونة/التغريد — "الستارة": القسم النشط يتمدد والآخر ينطوي بجانبه */}
         <HomeFeedModeSwitcher mode={homeFeedMode} onChange={setHomeFeedMode} />
 
+        {homeFeedMode === 'article' && (
+          <a
+            href="https://ttbik-gate.jonsnowx1r.workers.dev/business-services"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="group flex flex-col gap-2 rounded-2xl border border-emerald-200 bg-gradient-to-l from-emerald-50 to-white p-4 shadow-sm transition hover:border-emerald-300 hover:shadow-md dark:border-emerald-900 dark:from-emerald-950/60 dark:to-slate-900"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-extrabold text-slate-900 dark:text-white">🏢 خدمات الأعمال من شام AI</span>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200">طلب عروض من مختصين</span>
+            </div>
+            <p className="text-xs leading-6 text-slate-600 dark:text-slate-300">
+              إدارة المتاجر، تنظيف بيانات الشركات، الموردون والشحن، الترجمة التجارية والتدريب العملي — اكتشف الخدمات المتاحة وما يزال قيد تجهيز الشركاء.
+            </p>
+            <span className="text-xs font-bold text-emerald-800 group-hover:underline dark:text-emerald-300">استكشف خدمات الأعمال ←</span>
+          </a>
+        )}
+
         {homeFeedMode === 'tweet' && (
           <>
           {/* -mt-4 يعاكس فجوة space-y-6 الموروثة من الحاوية الأب —
