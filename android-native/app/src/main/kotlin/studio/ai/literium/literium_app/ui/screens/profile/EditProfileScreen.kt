@@ -126,6 +126,9 @@ fun EditProfileScreen(navController: NavController, viewModel: EditProfileViewMo
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("خدمات الكاتب في سوق Sham AI", style = twText(14, FontWeight.ExtraBold, 20), color = txt)
                         Text("أضف خدمات الكتابة أو التحرير أو الترجمة. السعر والتعاقد يتمان في سوق المهنيين، والسعر هنا استرشادي.", style = twText(10, FontWeight.Normal, 16), color = Tw.slate500)
+                        state.error?.let { message ->
+                            Text(message, style = twText(10, FontWeight.Bold, 16), color = Tw.rose500)
+                        }
                         state.creatorServices.forEach { service ->
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (dark) Tw.slate800 else Tw.slate100).padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
