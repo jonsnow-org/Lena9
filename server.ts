@@ -61,6 +61,102 @@ function requireAutomation(res: express.Response): boolean {
   return false;
 }
 
+
+type NowPaymentsOperationKind = 'invoice' | 'direct_payment';
+
+type NowPaymentsReservation =
+  | { action: 'create'; markerId: string; orderId: string }
+  | { action: 'cached'; response: Record<string, unknown> }
+  | { action: 'blocked'; state: string }
+  | { action: 'conflict' };
+
+function readNowPaymentsIdempotencyKey(req: express.Request): string {
+  const key = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
+  return /^[A-Za-z0-9_-]{16,128}$/.test(key) ? key : '';
+}
+
+/**
+ * NOWPayments' invoice/payment endpoints do not expose the same client
+ * idempotency contract as Stripe. Reserve one stable order ID in Firestore
+ * before calling the provider and never replay an ambiguous external write.
+ */
+async function reserveNowPaymentsOperation(
+  uid: string,
+  operation: NowPaymentsOperationKind,
+  amount: number,
+  idempotencyKey: string
+): Promise<NowPaymentsReservation> {
+  const digest = createHash('sha256')
+    .update(`${uid}:${operation}:${idempotencyKey}`)
+    .digest('hex');
+  const markerId = digest;
+  const orderId = `lit_${digest.slice(0, 48)}`;
+  const payloadHash = createHash('sha256')
+    .update(JSON.stringify({ uid, operation, amount }))
+    .digest('hex');
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+
+  return db.runTransaction(async (tx): Promise<NowPaymentsReservation> => {
+    const existing = await tx.get(markerRef);
+    if (existing.exists) {
+      const data = existing.data() || {};
+      if (data.uid !== uid || data.operation !== operation || data.payloadHash !== payloadHash) {
+        return { action: 'conflict' };
+      }
+      if (data.state === 'created' && data.response && typeof data.response === 'object') {
+        return { action: 'cached', response: data.response as Record<string, unknown> };
+      }
+      return { action: 'blocked', state: String(data.state || 'unknown') };
+    }
+
+    tx.create(markerRef, {
+      uid, operation, amount, orderId, payloadHash,
+      state: 'creating',
+      createdAt: new Date().toISOString()
+    });
+    tx.create(orderRef, {
+      uid, operation, amount, orderId, markerId,
+      state: 'creating',
+      createdAt: new Date().toISOString()
+    });
+    return { action: 'create', markerId, orderId };
+  });
+}
+
+async function completeNowPaymentsOperation(
+  markerId: string,
+  orderId: string,
+  providerRef: string,
+  response: Record<string, unknown>
+): Promise<void> {
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+  await db.runTransaction(async (tx) => {
+    const markerSnap = await tx.get(markerRef);
+    if (!markerSnap.exists) throw new Error('nowpayments_idempotency_marker_missing');
+    if (markerSnap.data()?.state === 'settled') return;
+    const now = new Date().toISOString();
+    tx.update(markerRef, { state: 'created', providerRef, response, createdAtProvider: now, updatedAt: now });
+    tx.set(orderRef, { state: 'created', providerRef, updatedAt: now }, { merge: true });
+  });
+}
+
+async function markNowPaymentsOperationUncertain(markerId: string, orderId: string): Promise<void> {
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+  await db.runTransaction(async (tx) => {
+    const markerSnap = await tx.get(markerRef);
+    if (!markerSnap.exists || markerSnap.data()?.state === 'settled') return;
+    const now = new Date().toISOString();
+    tx.update(markerRef, { state: 'uncertain', lastErrorAt: now });
+    tx.set(orderRef, { state: 'uncertain', updatedAt: now }, { merge: true });
+  });
+}
+
 let aiClient: GoogleGenAI | null = null;
 function getGeminiClient(): GoogleGenAI | null {
   if (!aiClient && process.env.GEMINI_API_KEY) {
@@ -256,13 +352,33 @@ async function startServer() {
         const status = String(payload.payment_status || '').toLowerCase();
         const paymentId = String(payload.payment_id || '').trim();
         const orderId = String(payload.order_id || '').trim();
-        const uid = orderId.split('_')[0];
         const expectedUsd = Number(payload.price_amount);
-        if (!paymentId || !uid || !Number.isFinite(expectedUsd) || expectedUsd <= 0) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(paymentId) ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(orderId) ||
+            !Number.isFinite(expectedUsd) || expectedUsd <= 0) {
           return res.status(400).json({ error: 'invalid_payment_payload' });
         }
 
         const db = getAdminDb();
+        const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+        const orderSnap = await orderRef.get();
+        const orderData = orderSnap.exists ? (orderSnap.data() || {}) : null;
+        // New orders are resolved through the server-created order registry.
+        // Legacy order IDs retain the previous UID_timestamp format.
+        const uid = orderData
+          ? String(orderData.uid || '')
+          : orderId.startsWith('lit_') ? '' : orderId.split('_')[0];
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+          return res.status(400).json({ error: 'unknown_payment_order' });
+        }
+        if (orderData && Math.abs(Number(orderData.amount || 0) - expectedUsd) > 0.01) {
+          return res.status(400).json({ error: 'payment_amount_mismatch' });
+        }
+
+        const markerId = orderData ? String(orderData.markerId || '') : '';
+        const markerRef = markerId ? db.collection('nowPaymentsIdempotency').doc(markerId) : null;
+        const orderHash = createHash('sha256').update(orderId).digest('hex').slice(0, 48);
+        const orderEventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_order_${orderHash}`);
         const reconciliationRef = db.collection('paymentReconciliation').doc(`nowpayments_${paymentId}`);
         const receivedAt = new Date().toISOString();
 
@@ -334,23 +450,87 @@ async function startServer() {
         // do not trigger a wallet credit. A later FINISHED retry can settle a
         // previously partially-paid reconciliation because it isn't an event marker.
         if (status === 'finished') {
-          const eventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${paymentId}`);
+          const paymentEventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${paymentId}`);
           const userRef = db.collection('users').doc(uid);
           const depositRef = db.collection('depositRequests').doc();
-          const ledgerRef = db.collection('financeLedger').doc(`nowpayments_${paymentId}`);
+          // One provider order represents one wallet top-up. NOWPayments invoices
+          // can be reused and may yield multiple payment IDs; order-level dedupe
+          // prevents a second credit even when a later payment ID is different.
+          const ledgerRef = db.collection('financeLedger').doc(`nowpayments_order_${orderHash}`);
+          let settlementResult: 'credited' | 'duplicate_order_payment' | 'already_processed' = 'credited';
 
           await db.runTransaction(async (tx) => {
-            const eventSnap = await tx.get(eventRef);
-            if (eventSnap.exists) return;
+            const paymentEventSnap = await tx.get(paymentEventRef);
+            const orderEventSnap = await tx.get(orderEventRef);
+            const markerSnap = markerRef ? await tx.get(markerRef) : null;
+            if (paymentEventSnap.exists) {
+              settlementResult = 'already_processed';
+              // Migrate a previously credited legacy payment into the order-level
+              // guard so another payment ID for the same invoice cannot credit again.
+              if (!orderEventSnap.exists) {
+                tx.create(orderEventRef, {
+                  kind: 'deposit_completed',
+                  provider: 'nowpayments',
+                  providerRef: paymentId,
+                  uid,
+                  amount: expectedUsd,
+                  orderId,
+                  migratedFromPaymentEvent: true,
+                  processedAt: receivedAt
+                });
+              }
+              if (markerSnap?.exists) tx.update(markerRef!, { state: 'settled', settledPaymentId: paymentId, settledAt: receivedAt });
+              if (orderData) tx.set(orderRef, { state: 'settled', firstPaymentId: paymentId, updatedAt: receivedAt }, { merge: true });
+              return;
+            }
 
-            tx.set(eventRef, {
+            if (orderEventSnap.exists) {
+              settlementResult = 'duplicate_order_payment';
+              tx.create(paymentEventRef, {
+                kind: 'duplicate_order_payment',
+                provider: 'nowpayments',
+                providerRef: paymentId,
+                uid,
+                orderId,
+                amount: expectedUsd,
+                credited: false,
+                processedAt: receivedAt
+              });
+              tx.set(reconciliationRef, {
+                provider: 'nowpayments',
+                providerRef: paymentId,
+                userId: uid,
+                orderId,
+                status: 'duplicate_payment_for_order',
+                expectedAmountUsd: expectedUsd,
+                actuallyPaidCrypto: Number(payload.actually_paid || 0),
+                actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+                payCurrency: String(payload.pay_currency || ''),
+                updatedAt: receivedAt,
+                credited: false,
+                reason: 'Another payment ID for this order was already credited.'
+              }, { merge: true });
+              return;
+            }
+
+            tx.create(paymentEventRef, {
               kind: 'deposit_completed',
               provider: 'nowpayments',
               providerRef: paymentId,
               uid,
               amount: expectedUsd,
+              orderId,
               payCurrency: String(payload.pay_currency || ''),
               actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              processedAt: receivedAt
+            });
+            tx.create(orderEventRef, {
+              kind: 'deposit_completed',
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              uid,
+              amount: expectedUsd,
+              orderId,
               processedAt: receivedAt
             });
             tx.update(userRef, { walletBalance: FieldValue.increment(expectedUsd) });
@@ -376,6 +556,7 @@ async function startServer() {
               method: `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`,
               provider: 'nowpayments',
               providerRef: paymentId,
+              orderId,
               status: 'completed',
               actuallyPaidCrypto: Number(payload.actually_paid || 0),
               actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
@@ -389,21 +570,25 @@ async function startServer() {
               isRead: false,
               createdAt: receivedAt
             });
+            if (markerSnap?.exists) tx.update(markerRef!, { state: 'settled', settledPaymentId: paymentId, settledAt: receivedAt });
+            if (orderData) tx.set(orderRef, { state: 'settled', firstPaymentId: paymentId, updatedAt: receivedAt }, { merge: true });
           });
 
-          await reconciliationRef.set({
-            provider: 'nowpayments',
-            providerRef: paymentId,
-            userId: uid,
-            orderId,
-            status: 'credited',
-            expectedAmountUsd: expectedUsd,
-            actuallyPaidCrypto: Number(payload.actually_paid || 0),
-            actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
-            payCurrency: String(payload.pay_currency || ''),
-            updatedAt: receivedAt,
-            credited: true
-          }, { merge: true });
+          if (settlementResult === 'credited') {
+            await reconciliationRef.set({
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              userId: uid,
+              orderId,
+              status: 'credited',
+              expectedAmountUsd: expectedUsd,
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+              payCurrency: String(payload.pay_currency || ''),
+              updatedAt: receivedAt,
+              credited: true
+            }, { merge: true });
+          }
         }
         res.json({ received: true });
       } catch (err: any) {
@@ -2760,23 +2945,54 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
         return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
+      const idempotencyKey = readNowPaymentsIdempotencyKey(req);
+      if (!idempotencyKey) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب الدفع بأمان. أعد المحاولة من زر الدفع.' });
+      }
+
+      const reservation = await reserveNowPaymentsOperation(uid, 'invoice', amount, idempotencyKey);
+      if (reservation.action === 'conflict') {
+        return res.status(409).json({ error: 'idempotency_conflict', message: 'مفتاح الدفع مستخدم لعملية مختلفة. أنشئ طلباً جديداً.' });
+      }
+      if (reservation.action === 'cached') return res.json(reservation.response);
+      if (reservation.action === 'blocked') {
+        const settled = reservation.state === 'settled';
+        return res.status(409).json({
+          error: settled ? 'payment_order_already_settled' : 'payment_request_not_replayable',
+          message: settled
+            ? 'تمت تسوية هذا الطلب بالفعل. حدّث رصيد محفظتك قبل إنشاء طلب جديد.'
+            : 'طلب الدفع السابق قيد المعالجة أو يحتاج مطابقة إدارية. لم ننشئ فاتورة ثانية حفاظاً على رصيدك.'
+        });
+      }
 
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-      // ⚠️ لا يُمرَّر ipnCallbackUrl هنا عمداً — راجع التعليق في
-      // createNowPaymentsInvoice. NOWPayments يستخدم رابط IPN المضبوط
-      // يدوياً في لوحته (والذي تحقق المالك من صحته فعلياً)، بدل رابط
-      // مبني تلقائياً من الطلب قد يختلف عن النطاق العام الحقيقي.
+      // Keep the merchant-dashboard IPN URL; do not derive a callback host from
+      // an untrusted request behind a proxy/custom domain.
       const result = await createNowPaymentsInvoice({
         uid,
         amount,
+        orderId: reservation.orderId,
         successUrl: `${baseUrl}/?payment=success`,
         cancelUrl: `${baseUrl}/?payment=cancelled`
       });
-      res.json({ checkoutUrl: result.invoiceUrl });
+      const response = { checkoutUrl: result.invoiceUrl };
+      await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.invoiceId, response);
+      return res.json(response);
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const key = readNowPaymentsIdempotencyKey(req);
+      if (key) {
+        try {
+          const { uid } = await verifyRequestAuth(req.headers.authorization);
+          const digest = createHash('sha256').update(`${uid}:invoice:${key}`).digest('hex');
+          await markNowPaymentsOperationUncertain(digest, `lit_${digest.slice(0, 48)}`);
+        } catch { /* preserve the original failure; no provider write is replayed */ }
+      }
+      const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-invoice error:', err?.message || err);
-      res.status(status).json({ error: 'nowpayments_invoice_failed', message: err?.message || 'تعذر بدء عملية الدفع بالعملة الرقمية.' });
+      return res.status(status).json({
+        error: 'nowpayments_invoice_failed',
+        message: 'لم نتمكن من تأكيد نتيجة إنشاء الفاتورة. لم نعد إرسال الطلب تلقائياً لتجنب إنشاء فاتورة ثانية؛ سيبقى الطلب للمطابقة.'
+      });
     }
   });
 
@@ -2797,17 +3013,49 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
         return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
+      const idempotencyKey = readNowPaymentsIdempotencyKey(req);
+      if (!idempotencyKey) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب الدفع بأمان. أعد المحاولة من زر الدفع.' });
+      }
 
-      const result = await createNowPaymentsDirectPayment({ uid, amount });
-      res.json({
+      const reservation = await reserveNowPaymentsOperation(uid, 'direct_payment', amount, idempotencyKey);
+      if (reservation.action === 'conflict') {
+        return res.status(409).json({ error: 'idempotency_conflict', message: 'مفتاح الدفع مستخدم لعملية مختلفة. أنشئ طلباً جديداً.' });
+      }
+      if (reservation.action === 'cached') return res.json(reservation.response);
+      if (reservation.action === 'blocked') {
+        const settled = reservation.state === 'settled';
+        return res.status(409).json({
+          error: settled ? 'payment_order_already_settled' : 'payment_request_not_replayable',
+          message: settled
+            ? 'تمت تسوية هذا الطلب بالفعل. حدّث رصيد محفظتك قبل إنشاء طلب جديد.'
+            : 'طلب الدفع السابق قيد المعالجة أو يحتاج مطابقة إدارية. لم ننشئ عنواناً ثانياً حفاظاً على رصيدك.'
+        });
+      }
+
+      const result = await createNowPaymentsDirectPayment({ uid, amount, orderId: reservation.orderId });
+      const response = {
         payAddress: result.payAddress,
         payCurrency: result.payCurrency,
         payAmount: result.payAmount
-      });
+      };
+      await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.paymentId, response);
+      return res.json(response);
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const key = readNowPaymentsIdempotencyKey(req);
+      if (key) {
+        try {
+          const { uid } = await verifyRequestAuth(req.headers.authorization);
+          const digest = createHash('sha256').update(`${uid}:direct_payment:${key}`).digest('hex');
+          await markNowPaymentsOperationUncertain(digest, `lit_${digest.slice(0, 48)}`);
+        } catch { /* preserve the original failure; no provider write is replayed */ }
+      }
+      const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-direct-payment error:', err?.message || err);
-      res.status(status).json({ error: 'nowpayments_direct_payment_failed', message: err?.message || 'تعذر إنشاء عنوان استلام الدفع.' });
+      return res.status(status).json({
+        error: 'nowpayments_direct_payment_failed',
+        message: 'لم نتمكن من تأكيد نتيجة إنشاء عنوان الدفع. لم نعد إرسال الطلب تلقائياً لتجنب إنشاء عنوان ثانٍ؛ سيبقى الطلب للمطابقة.'
+      });
     }
   });
 
