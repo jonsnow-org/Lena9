@@ -40,6 +40,7 @@ import studio.ai.literium.literium_app.data.model.ThemeSettingsData
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.remote.AnalyticsSummaryResponse
 import studio.ai.literium.literium_app.data.remote.AdminMoneyRequestReviewBody
+import studio.ai.literium.literium_app.data.remote.AdminSubscriptionReviewBody
 import studio.ai.literium.literium_app.data.remote.AdminFinanceSummaryResponse
 import studio.ai.literium.literium_app.data.remote.CampaignReviewRequest
 import studio.ai.literium.literium_app.data.remote.KycDocumentResponse
@@ -440,33 +441,14 @@ class AdminViewModel(
         val isSubscription = req.articleId.startsWith("subscription_")
         viewModelScope.launch {
           try {
-            if (status == "approved" && isSubscription) {
-                val buyer = users.value.find { it.id == (req.buyerId.ifBlank { req.userId }) }
-                if (buyer == null) {
-                    setPurchaseRequestStatus(requestId, status)
-                    return@launch
-                }
-                val isWalletPay = req.articleTitle?.contains("محفظة") == true
-                if (isWalletPay) {
-                    val bal = buyer.walletBalance ?: 0.0
-                    if (bal < req.amount) {
-                        setPurchaseRequestStatus(requestId, "rejected")
-                        return@launch
-                    }
-                    walletRepository.adminAdjustUserBalance(buyer.id, mapOf("walletBalance" to bal - req.amount))
-                }
-                val plan = if (req.articleId.contains("_annual_")) AiPlanType.ANNUAL else AiPlanType.MONTHLY
-                val updatedQuota = applySubscriptionUpgrade(buyer.aiQuota, plan)
-                walletRepository.updateUserAiQuota(buyer.id, updatedQuota)
-                val planLabel = if (plan == AiPlanType.ANNUAL) "الباقة السنوية" else "الباقة الشهرية"
-                notificationRepository.createNotification(
-                    AppNotification(
-                        userId = buyer.id,
-                        type = NotificationType.SYSTEM,
-                        title = "👑 تم تفعيل اشتراك الذكاء الاصطناعي",
-                        message = "تمت مراجعة إثبات دفعك واعتماد اشتراكك ($planLabel) فعلياً. يمكنك الآن استخدام كل أدوات الذكاء الاصطناعي."
-                    )
+            if (isSubscription) {
+                // Approval, wallet debit, AI quota activation, ledger, audit and
+                // status transition are one server-side Firestore transaction.
+                api.reviewSubscriptionRequest(
+                    NetworkModule.authorizationHeader(),
+                    AdminSubscriptionReviewBody(requestId = requestId, status = status)
                 )
+                return@launch
             } else if (status == "approved" && !isSubscription) {
                 val buyer = users.value.find { it.id == (req.buyerId.ifBlank { req.userId }) }
                 val writer = users.value.find { it.id == req.writerId }
