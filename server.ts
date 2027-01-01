@@ -47,7 +47,7 @@ dotenv.config();
 // دون المرور بمتصفح المستخدم). بدون أي منهما تبقى الميزات معطّلة بأمان
 // ويستمر المسار اليدوي الحالي (طلب ← موافقة الأدمن) يعمل كما هو تماماً.
 function isPaymentAutomationReady(): boolean {
-  return activeProvider.isConfigured() && isAdminConfigured();
+  return activeProvider.isConfigured() && !!process.env.STRIPE_WEBHOOK_SECRET && isAdminConfigured();
 }
 
 function requireAutomation(res: express.Response): boolean {
