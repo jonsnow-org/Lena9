@@ -103,7 +103,7 @@ class AiAssistantViewModel(
         else existing.copy(isSubscriber = isSubscriber, plan = plan)
     }
 
-    fun sendMessage(prompt: String, user: User) {
+    fun sendMessage(prompt: String) {
         if (prompt.isBlank() || _isLoading.value) return
         val nowLabel = java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
         _messages.value = _messages.value + AiChatMessage(isUser = true, text = prompt, timestamp = nowLabel)
