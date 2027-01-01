@@ -13,7 +13,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,9 @@ fun FinanceTab(
     manualAdjustments: List<ManualBalanceAdjustment>
 ) {
     var subTab by remember { mutableStateOf("payouts") }
+    var payoutRequestToPay by remember { mutableStateOf<String?>(null) }
+    var payoutProviderRef by remember { mutableStateOf("") }
+    val financeActionError by viewModel.financeActionError.collectAsState()
     val now = remember { Instant.now() }
     val releasable = earningsRecords.filter {
         (it.status == "pending_hold" || it.status == "pending") &&
@@ -111,6 +118,16 @@ fun FinanceTab(
             }
         }
 
+        financeActionError?.let { message ->
+            Column(
+                Modifier.fillMaxWidth().clip(s16).background(Adm.rose500.copy(alpha = 0.12f)).border(1.dp, Adm.rose500.copy(alpha = 0.35f), s16).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(message, style = twText(12, FontWeight.SemiBold, 18), color = Adm.rose300)
+                Text("إغلاق", Modifier.twClickable { viewModel.clearFinanceActionError() }, style = twText(11, FontWeight.Bold, 15), color = Adm.rose300)
+            }
+        }
+
         when (subTab) {
             "payouts" -> PayoutsSection(viewModel, payoutRequests, users)
             "deposits" -> DepositsSection(viewModel, depositRequests, users)
@@ -120,6 +137,39 @@ fun FinanceTab(
             "audit_log" -> AuditLogSection(manualAdjustments, users)
         }
     }
+    if (payoutRequestToPay != null) {
+        AlertDialog(
+            onDismissRequest = { payoutRequestToPay = null; payoutProviderRef = "" },
+            title = { Text("توثيق تنفيذ السحب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("لا تسجل الطلب كمدفوع قبل تنفيذ التحويل فعلياً. أدخل TxID أو رقم الحوالة/مرجع المزود:")
+                    OutlinedTextField(
+                        value = payoutProviderRef,
+                        onValueChange = { payoutProviderRef = it.take(200) },
+                        singleLine = true,
+                        label = { Text("مرجع التحويل الفعلي") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = payoutProviderRef.trim().isNotEmpty(),
+                    onClick = {
+                        val id = payoutRequestToPay ?: return@TextButton
+                        viewModel.setPayoutRequestStatus(id, "paid", payoutProviderRef.trim())
+                        payoutRequestToPay = null
+                        payoutProviderRef = ""
+                    }
+                ) { Text("تأكيد الدفع") }
+            },
+            dismissButton = {
+                TextButton(onClick = { payoutRequestToPay = null; payoutProviderRef = "" }) { Text("إلغاء") }
+            }
+        )
+    }
+
+
 }
 
 @Composable
@@ -173,10 +223,18 @@ private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, us
                 if (req.createdAt.isNotBlank()) Text("تاريخ الطلب: ${req.createdAt.take(10)}", style = twText(11, FontWeight.Normal, 16), color = Tw.slate500)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     AmountBlock(req.amount, "مبلغ السحب", Adm.emerald400)
-                    if (req.status != "paid" && req.status != "rejected") {
+                    if (req.status == "pending") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AdmButton("تأكيد الدفع", { vm.setPayoutRequestStatus(req.id, "paid") }, Adm.emerald600)
+                            AdmButton("اعتماد السحب", { vm.setPayoutRequestStatus(req.id, "approved") }, Adm.emerald600)
                             AdmButton("رفض", { vm.setPayoutRequestStatus(req.id, "rejected") }, Tw.slate800, Tw.slate300)
+                        }
+                    } else if (req.status == "approved") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AdmButton("توثيق التحويل", {
+                                payoutRequestToPay = req.id
+                                payoutProviderRef = ""
+                            }, Adm.emerald600)
+                            AdmButton("رفض وإرجاع الرصيد", { vm.setPayoutRequestStatus(req.id, "rejected") }, Tw.slate800, Tw.slate300)
                         }
                     }
                 }
