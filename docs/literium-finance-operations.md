@@ -126,6 +126,10 @@ Legacy external subscription requests are not treated as wallet-funded. They req
 
 Existing provider APIs remain in place for Stripe checkout/Connect, NOWPayments invoice/direct payment and webhooks. The new finance routes centralize their configuration visibility, manual review and durable accounting.
 
+## 8.1 Limits of the current finance summary view
+
+The admin summary currently queries the latest 500 ledger entries, up to 200 pending deposit requests, up to 200 pending payout requests and up to 100 partially-paid reconciliation records. The displayed aggregate amounts are therefore **recent operational samples**, not lifetime totals, bank/provider balances or net platform profit. Reconcile full balances from the complete immutable ledger and provider/network statements before accounting close or any payout/treasury decision.
+
 ## 9. Shared ledger and audit collections
 
 - `financeLedger`: immutable credits/debits, reservations, refunds and completed settlements.
