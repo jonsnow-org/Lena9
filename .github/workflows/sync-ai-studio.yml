@@ -1,9 +1,9 @@
 name: Sync to AI Studio (literium-deploy)
 
-# ⚠️ موقوف مؤقتاً عن التشغيل التلقائي: المزامنة تنجح في الدفع إلى مستودع
-# literium-deploy لكن literium.ai.studio لا يتحدث منه فعلياً (تحقّقنا من
-# version.json على الموقع الحي). النشر على AI Studio يتم يدوياً (رفع zip ثم
-# Publish). لإعادة التفعيل: أعد كتلة push أدناه.
+# literium.ai.studio هو إصدار الويب الأساسي المنشور عبر Google AI Studio Build
+# (واجهة React + خادم Node.js). هذا السير يحدّث مستودع literium-deploy الثابت
+# فقط، ولا ينشر إلى تشغيل AI Studio المنشور. نجاحه لا يعني تحديث الخادم الحي؛
+# يتطلب ذلك نشر/Publish من AI Studio نفسه.
 #  push:
 #    branches: [main]
 #    paths-ignore:
