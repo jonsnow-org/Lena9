@@ -38,11 +38,14 @@ export async function fetchPaymentStatus(): Promise<PaymentStatus> {
   }
 }
 
-export async function createDepositCheckout(amount: number): Promise<{ checkoutUrl: string }> {
+export async function createDepositCheckout(amount: number, idempotencyKey: string): Promise<{ checkoutUrl: string }> {
+  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+    throw new Error('مفتاح عملية الدفع غير صالح. أعد المحاولة.');
+  }
   const headers = await authHeaders();
   const res = await fetch('/api/payments/deposit/create-checkout', {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ amount })
   });
   const data = await res.json();
