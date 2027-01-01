@@ -187,7 +187,10 @@ fun FinanceTab(
         }
 
         when (subTab) {
-            "payouts" -> PayoutsSection(viewModel, payoutRequests, users)
+            "payouts" -> PayoutsSection(viewModel, payoutRequests, users) { requestId ->
+                    payoutRequestToPay = requestId
+                    payoutProviderRef = ""
+                }
             "deposits" -> DepositsSection(viewModel, depositRequests, users)
             "releasable" -> ReleasableSection(viewModel, releasable, users)
             "locked_sales" -> LockedSalesSection(viewModel, purchaseRequests, users)
@@ -260,7 +263,7 @@ private fun UserName(u: User?, fallback: String) {
 }
 
 @Composable
-private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, users: List<User>) {
+private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, users: List<User>, onRequestPayment: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SectionTitle("طلبات سحب أرباح الكُتّاب (${requests.size} طلب إجمالي)")
         if (requests.isEmpty()) AdmEmpty("لا توجد طلبات سحب حالياً.")
@@ -288,10 +291,7 @@ private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, us
                         }
                     } else if (req.status == "approved") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AdmButton("توثيق التحويل", {
-                                payoutRequestToPay = req.id
-                                payoutProviderRef = ""
-                            }, Adm.emerald600)
+                            AdmButton("توثيق التحويل", { onRequestPayment(req.id) }, Adm.emerald600)
                             AdmButton("رفض وإرجاع الرصيد", { vm.setPayoutRequestStatus(req.id, "rejected") }, Tw.slate800, Tw.slate300)
                         }
                     }
