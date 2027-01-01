@@ -9,9 +9,12 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 import studio.ai.literium.literium_app.data.model.Transaction
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.remote.AmountRequest
+import studio.ai.literium.literium_app.data.remote.ConfiguredPaymentMethod
+import studio.ai.literium.literium_app.data.remote.ManualPayoutRequestBody
 import studio.ai.literium.literium_app.data.remote.ConnectedAccountStatus
 import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
@@ -22,14 +25,6 @@ enum class WalletTab { OVERVIEW, DEPOSIT, WITHDRAW, HISTORY }
 
 /** Withdrawals at or above this amount require an explicit second confirmation tap (matches `WalletModal.tsx`). */
 const val LARGE_WITHDRAW_CONFIRM_THRESHOLD = 500.0
-
-/** Manual-withdraw method chips — id/label pairs, matching `WalletModal.tsx`'s withdraw method grid exactly. */
-val WITHDRAW_METHODS = listOf(
-    "usdt_crypto" to ("USDT TRC20 / BEP20" to "تحويل محفظة رقمية فوري"),
-    "bank_wire" to ("تحويل بنكي IBAN" to "حسابك البنكي المحلي"),
-    "paypal" to ("حساب PayPal" to "تحويل إلى البريد الإلكتروني"),
-    "payoneer" to ("حساب Payoneer" to "حساب بايونير العالمي")
-)
 
 data class WalletUiState(
     val isLoading: Boolean = true,
@@ -54,7 +49,9 @@ data class WalletUiState(
 
     // Withdraw tab
     val withdrawAmount: Double = PayoutRules.MIN_PAYOUT_USD,
-    val withdrawMethod: String = "usdt_crypto",
+    val withdrawMethod: String = "",
+    val manualPayoutMethods: List<ConfiguredPaymentMethod> = emptyList(),
+    val manualPayoutIdempotencyKey: String = UUID.randomUUID().toString(),
     val withdrawAccount: String = "",
     val withdrawError: String? = null,
     val withdrawSuccessMessage: String? = null,
@@ -108,7 +105,14 @@ class WalletViewModel(
         viewModelScope.launch {
             val stripe = runCatching { NetworkModule.api.paymentsStatus().automated }.getOrDefault(false)
             val crypto = runCatching { NetworkModule.api.nowPaymentsStatus().automated }.getOrDefault(false)
-            _state.value = _state.value.copy(stripeAutomated = stripe, cryptoAutomated = crypto)
+            val methods = runCatching { NetworkModule.api.paymentMethods().payout.manual }.getOrDefault(emptyList())
+            _state.value = _state.value.copy(
+                stripeAutomated = stripe,
+                cryptoAutomated = crypto,
+                manualPayoutMethods = methods,
+                withdrawMethod = _state.value.withdrawMethod.takeIf { current -> methods.any { it.id == current } }
+                    ?: methods.firstOrNull()?.id.orEmpty()
+            )
         }
     }
 
@@ -261,15 +265,17 @@ class WalletViewModel(
     fun submitManualWithdraw() {
         val s = _state.value
         val user = s.user ?: return
-        val myId = uid ?: return
-        val availableBalance = user.availableBalance ?: 0.0
 
         if (s.withdrawAmount < PayoutRules.MIN_PAYOUT_USD) {
             _state.value = s.copy(withdrawError = "الحد الأدنى لطلب السحب هو ${PayoutRules.MIN_PAYOUT_USD.toInt()} دولاراً.")
             return
         }
-        if (s.withdrawAmount > availableBalance) {
+        if (s.withdrawAmount > (user.availableBalance ?: 0.0)) {
             _state.value = s.copy(withdrawError = "المبلغ المطلوب يتجاوز رصيدك المتاح حالياً.")
+            return
+        }
+        if (s.manualPayoutMethods.none { it.id == s.withdrawMethod }) {
+            _state.value = s.copy(withdrawError = "طريقة السحب المحددة غير مهيأة حالياً.")
             return
         }
         if (s.withdrawAccount.isBlank()) {
@@ -287,14 +293,28 @@ class WalletViewModel(
 
         viewModelScope.launch {
             _state.value = _state.value.copy(isManualWithdrawSubmitting = true, withdrawError = null, pendingLargeWithdrawConfirm = false)
-            val result = walletRepository.createPayoutRequest(myId, s.withdrawAmount, s.withdrawMethod, s.withdrawAccount)
-            _state.value = _state.value.copy(isManualWithdrawSubmitting = false)
-            result.fold(
-                onSuccess = {
-                    _state.value = _state.value.copy(withdrawSuccessMessage = "تم إرسال طلب السحب بنجاح!", withdrawAccount = "")
-                },
-                onFailure = { e -> _state.value = _state.value.copy(withdrawError = e.message ?: "تعذر إرسال طلب السحب.") }
-            )
+            try {
+                NetworkModule.api.createManualPayoutRequest(
+                    NetworkModule.authorizationHeader(),
+                    s.manualPayoutIdempotencyKey,
+                    ManualPayoutRequestBody(
+                        amount = s.withdrawAmount,
+                        method = s.withdrawMethod,
+                        destination = s.withdrawAccount.trim(),
+                        idempotencyKey = s.manualPayoutIdempotencyKey
+                    )
+                )
+                _state.value = _state.value.copy(
+                    isManualWithdrawSubmitting = false,
+                    withdrawSuccessMessage = "تم حجز المبلغ من أرباحك المتاحة وتسجيل طلب السحب. سيُنفّذ التحويل بعد مراجعة الإدارة.",
+                    withdrawAccount = "",
+                    manualPayoutIdempotencyKey = UUID.randomUUID().toString()
+                )
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(withdrawError = e.message ?: "تعذر إرسال طلب السحب.")
+            } finally {
+                _state.value = _state.value.copy(isManualWithdrawSubmitting = false)
+            }
         }
     }
 
