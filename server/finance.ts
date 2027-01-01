@@ -11,6 +11,7 @@ import {
 import { activeProvider } from './paymentProvider';
 import { isNowPaymentsConfigured, isNowPaymentsIpnConfigured } from './nowPayments';
 import { applySubscriptionUpgrade, SUBSCRIPTION_PLANS } from '../src/utils/aiQuota';
+import { MIN_DEPOSIT_USD, MIN_PAYOUT_USD } from '../src/constants/payoutRules';
 
 type FinanceMethod = {
   id: string;
@@ -211,7 +212,7 @@ export function getLiteriumPaymentMethods() {
       manual: payouts,
       automated: stripeReady ? [{ id: 'stripe_connect', label: 'سحب بنكي عبر Stripe Connect', kind: 'gateway' as const }] : []
     },
-    minimums: { depositUsd: 20, payoutUsd: 50 },
+    minimums: { depositUsd: MIN_DEPOSIT_USD, payoutUsd: MIN_PAYOUT_USD },
     currency: 'USD'
   };
 }
@@ -240,8 +241,8 @@ async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' |
     const amount = roundedUsd(req.body?.amount);
     const method = String(req.body?.method || '').trim();
     const idempotencyKey = cleanIdempotencyKey(req);
-    if (!amount || amount < (kind === 'deposit' ? 20 : 50)) {
-      return res.status(400).json({ error: 'invalid_amount', message: `الحد الأدنى ${kind === 'deposit' ? 20 : 50}$ والمبلغ بحد أقصى 50,000$ وبمنزلتين عشريتين.` });
+    if (!amount || amount < (kind === 'deposit' ? MIN_DEPOSIT_USD : MIN_PAYOUT_USD)) {
+      return res.status(400).json({ error: 'invalid_amount', message: `الحد الأدنى ${kind === 'deposit' ? MIN_DEPOSIT_USD : MIN_PAYOUT_USD}$ والمبلغ بحد أقصى 50,000$ وبمنزلتين عشريتين.` });
     }
     if (!idempotencyKey) {
       return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد الطلب بشكل آمن. أعد المحاولة من التطبيق.' });
