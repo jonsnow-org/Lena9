@@ -113,9 +113,9 @@ class EditProfileViewModel(
     fun onNameChange(v: String) { _state.value = _state.value.copy(name = v) }
     fun onBioChange(v: String) { _state.value = _state.value.copy(bio = v.take(BIO_MAX_LENGTH)) }
     fun onAvatarUrlChange(v: String) { _state.value = _state.value.copy(avatarUrl = v) }
-    fun onNewServiceTitleChange(v: String) { _state.value = _state.value.copy(newServiceTitle = v.take(80)) }
-    fun onNewServiceDescriptionChange(v: String) { _state.value = _state.value.copy(newServiceDescription = v.take(500)) }
-    fun onNewServiceCategoryChange(v: String) { _state.value = _state.value.copy(newServiceCategory = v.take(60)) }
+    fun onNewServiceTitleChange(v: String) { _state.value = _state.value.copy(newServiceTitle = v.take(80), error = null) }
+    fun onNewServiceDescriptionChange(v: String) { _state.value = _state.value.copy(newServiceDescription = v.take(500), error = null) }
+    fun onNewServiceCategoryChange(v: String) { _state.value = _state.value.copy(newServiceCategory = v.take(60), error = null) }
     fun onNewServicePriceTypeChange(v: String) {
         _state.value = _state.value.copy(newServicePriceType = if (v == "fixed") "fixed" else "quote", error = null)
     }
