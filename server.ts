@@ -86,7 +86,7 @@ async function consumeAuthenticatedAiQuota(authHeader?: string): Promise<Authent
   let result: AuthenticatedQuotaResult = { allowed: false, remaining: 0, reason: 'auth_required', uid: identity.uid };
   await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(reference);
-    if (!isAnonymous && !snapshot.exists) return;
+    if (!identity.isAnonymous && !snapshot.exists) return;
     const data = snapshot.exists ? snapshot.data() || {} : {};
     const saved = identity.isAnonymous ? (data.quota || {}) : (data.aiQuota || {});
     const now = Date.now();
