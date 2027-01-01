@@ -403,14 +403,6 @@ async function finalizeDeposit(
     if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
     if (ledgerSnap.exists) { result = { ok: false, reason: 'ledger_conflict' }; return; }
 
-    // Do not claim a transaction hash until every other settlement precondition
-    // has passed. Firestore commits writes even when the callback returns a
-    // business-level failure result, so staging this earlier could strand a
-    // valid TXID without crediting the user's wallet.
-    if (hashClaimRef && !hashClaimExists) {
-      tx.create(hashClaimRef, { requestId, userId, method: 'usdt_crypto', createdAt: now });
-    }
-
     // For USDT-TRC20, credit the confirmed on-chain amount, not merely the
     // requested amount. This preserves any verified overpayment for the user
     // and records the requested/actual difference in the immutable ledger.
@@ -419,6 +411,14 @@ async function finalizeDeposit(
       : requestedAmount;
     if (!Number.isFinite(creditAmount) || creditAmount < requestedAmount) {
       result = { ok: false, reason: 'verified_amount_below_request' }; return;
+    }
+
+    // Do not claim a transaction hash until every other settlement precondition
+    // has passed. Firestore commits writes even when the callback returns a
+    // business-level failure result, so staging this earlier could strand a
+    // valid TXID without crediting the user's wallet.
+    if (hashClaimRef && !hashClaimExists) {
+      tx.create(hashClaimRef, { requestId, userId, method: 'usdt_crypto', createdAt: now });
     }
 
     tx.update(userRef, { walletBalance: FieldValue.increment(creditAmount) });
