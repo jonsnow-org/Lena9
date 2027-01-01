@@ -322,7 +322,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
               <div className="border-t border-slate-800 pt-3">
                 <p className="text-[10px] font-bold text-slate-400 mb-2">الحركات حسب وسيلة الدفع (آخر 500 حركة)</p>
                 <div className="flex flex-wrap gap-2">
-                  {Object.entries(financeSummary.byMethod).map(([method, summary]) => (
+                  {(Object.entries(financeSummary.byMethod) as Array<[string, { count: number; amountUsd: number }]>).map(([method, summary]) => (
                     <span key={method} className="rounded-lg bg-slate-950 px-2.5 py-1.5 text-[10px] text-slate-300">
                       {method}: {summary.count} • {Number(summary.amountUsd || 0).toFixed(2)}$
                     </span>
