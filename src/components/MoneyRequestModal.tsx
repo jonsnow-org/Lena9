@@ -86,6 +86,12 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
 
   const minAmount = isDeposit ? MIN_DEPOSIT : MIN_PAYOUT;
   const isKycVerified = currentUser.isKycVerified === true || currentUser.kycDetails?.status === 'verified';
+  const invalidateRequestKey = () => {
+    // Keep the key after an ambiguous failure, but a genuinely changed payload
+    // is a new operation and must not collide with the previous payload digest.
+    setIdempotencyKey('');
+    setError(null);
+  };
   const selectedMethod = methods.find((item) => item.id === method) || null;
   const canSubmit =
     amount >= minAmount &&
@@ -252,7 +258,7 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
                   min={minAmount}
                   step={1}
                   value={amount}
-                  onChange={(e) => setAmount(Number(e.target.value) || 0)}
+                  onChange={(e) => { setAmount(Number(e.target.value) || 0); invalidateRequestKey(); }}
                   className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-hidden focus:border-brand-500"
                 />
                 {!isDeposit && amount > availableBalance && (
@@ -279,7 +285,7 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() => setMethod(m.id)}
+                        onClick={() => { setMethod(m.id); invalidateRequestKey(); }}
                         className={`p-2.5 rounded-2xl border text-xs font-bold transition-all ${
                           method === m.id
                             ? 'border-brand-500 bg-brand-500/10 text-brand-600 dark:text-brand-400'
@@ -319,7 +325,7 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
                   <input
                     type="text"
                     value={reference}
-                    onChange={(e) => setReference(e.target.value)}
+                    onChange={(e) => { setReference(e.target.value); invalidateRequestKey(); }}
                     placeholder="أدخل رقم العملية بعد إتمام التحويل"
                     className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-hidden focus:border-brand-500"
                   />
@@ -332,7 +338,7 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
                   <input
                     type="text"
                     value={destination}
-                    onChange={(e) => setDestination(e.target.value)}
+                    onChange={(e) => { setDestination(e.target.value); invalidateRequestKey(); }}
                     placeholder="رقم الحساب أو عنوان المحفظة"
                     className="w-full px-4 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm outline-hidden focus:border-brand-500"
                   />
