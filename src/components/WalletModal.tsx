@@ -112,6 +112,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   const [withdrawSuccess, setWithdrawSuccess] = useState(false);
   const [withdrawError, setWithdrawError] = useState('');
   const [pendingLargeWithdraw, setPendingLargeWithdraw] = useState(false);
+  const [automatedPayoutIdempotencyKey, setAutomatedPayoutIdempotencyKey] = useState(() => crypto.randomUUID());
 
   useEffect(() => {
     if (!isOpen) return;
@@ -220,7 +221,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
     setIsAutomatedBusy(true);
     try {
-      await createAutomatedPayout(Number(withdrawAmount));
+      const result = await createAutomatedPayout(Number(withdrawAmount), automatedPayoutIdempotencyKey);
+      if (result.processing) {
+        setAutomatedError(result.message || 'طلب السحب قيد التحقق من مزود الدفع. بقي المبلغ محجوزاً لمنع تكرار التحويل؛ يمكنك إعادة التحقق لاحقاً.');
+        return;
+      }
+      setAutomatedPayoutIdempotencyKey(crypto.randomUUID());
       setWithdrawSuccess(true);
       try {
         confetti({ particleCount: 80, spread: 70 });
@@ -231,6 +237,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
       }, 2200);
     } catch (err: any) {
       setAutomatedError(err?.message || 'تعذر تنفيذ عملية السحب.');
+      if (err?.code === 'payout_failed' || err?.code === 'payout_previously_failed') {
+        setAutomatedPayoutIdempotencyKey(crypto.randomUUID());
+      }
     } finally {
       setIsAutomatedBusy(false);
     }
