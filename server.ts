@@ -167,28 +167,49 @@ async function startServer() {
           const eventRef = db.collection('paymentWebhookEvents').doc(event.eventId);
           const userRef = db.collection('users').doc(event.uid);
           const depositRef = db.collection('depositRequests').doc();
+          const ledgerRef = db.collection('financeLedger').doc(`stripe_${event.eventId}`);
+          const processedAt = new Date().toISOString();
 
-          // معاملة Firestore ذرّية: إن وصل نفس الحدث من Stripe أكثر من مرة
-          // (سلوك "at-least-once" الموثّق لديهم)، لن يُحتسب المبلغ إلا مرة
-          // واحدة — نتحقق من عدم معالجته سابقاً ضمن المعاملة نفسها.
+          // Transactional credit + immutable ledger + duplicate-event guard.
           await db.runTransaction(async (tx) => {
             const eventSnap = await tx.get(eventRef);
-            if (eventSnap.exists) return; // مُعالَج مسبقاً — تجاهل بأمان
+            if (eventSnap.exists) return;
 
             tx.set(eventRef, {
               kind: 'deposit_completed',
+              provider: 'stripe',
+              providerRef: event.providerRef,
               uid: event.uid,
               amount: event.amount,
-              processedAt: new Date().toISOString()
+              currency: event.currency,
+              processedAt
             });
             tx.update(userRef, { walletBalance: FieldValue.increment(event.amount) });
             tx.set(depositRef, {
               userId: event.uid,
               amount: event.amount,
-              method: `stripe (${event.currency})`,
-              status: 'completed',
+              currency: 'USD',
+              method: 'stripe_card',
+              status: 'approved',
               providerRef: event.providerRef,
-              createdAt: new Date().toISOString()
+              providerEventId: event.eventId,
+              createdAt: processedAt,
+              reviewedAt: processedAt,
+              automated: true
+            });
+            tx.create(ledgerRef, {
+              userId: event.uid,
+              requestId: depositRef.id,
+              kind: 'DEPOSIT_CREDIT',
+              amount: event.amount,
+              currency: 'USD',
+              direction: 'credit',
+              method: 'stripe_card',
+              provider: 'stripe',
+              providerRef: event.providerRef,
+              providerEventId: event.eventId,
+              status: 'completed',
+              createdAt: processedAt
             });
             tx.set(db.collection('notifications').doc(), {
               userId: event.uid,
@@ -196,7 +217,7 @@ async function startServer() {
               title: '💰 تم إيداع رصيدك',
               message: `تم إضافة ${event.amount}$ إلى محفظتك تلقائياً بعد تأكيد الدفع بالبطاقة.`,
               isRead: false,
-              createdAt: new Date().toISOString()
+              createdAt: processedAt
             });
           });
         }
@@ -230,57 +251,131 @@ async function startServer() {
           return res.status(400).json({ error: 'invalid_signature' });
         }
 
-        const status = payload.payment_status as string;
-        const finished = status === 'finished' || status === 'confirmed';
-        // partially_paid: وصل مبلغ أقل من المطلوب (مثلاً رسوم اقتطعها وسيط
-        // دفع خارجي عند الدفع بالبطاقة) — نعتبرها حالة نهائية (NOWPayments
-        // لا يسمح "إكمال" نفس الدفعة لاحقاً) ونعتمد المبلغ الفعلي الواصل
-        // (actually_paid) فقط، لا المبلغ المطلوب أصلاً، تفادياً لأي اعتماد
-        // زائد عن الحقيقة.
-        const partiallyPaid = status === 'partially_paid';
-
-        if (finished || partiallyPaid) {
-          const orderId = String(payload.order_id || '');
-          const uid = orderId.split('_')[0];
-          const amount = finished ? Number(payload.price_amount) : Number(payload.actually_paid);
-
-          if (uid && Number.isFinite(amount) && amount > 0) {
-            const db = getAdminDb();
-            const eventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${payload.payment_id}`);
-            const userRef = db.collection('users').doc(uid);
-            const depositRef = db.collection('depositRequests').doc();
-
-            await db.runTransaction(async (tx) => {
-              const eventSnap = await tx.get(eventRef);
-              if (eventSnap.exists) return; // مُعالَج مسبقاً — NOWPayments قد يعيد إرسال نفس الإشعار
-
-              tx.set(eventRef, {
-                kind: 'deposit_completed',
-                uid,
-                amount,
-                processedAt: new Date().toISOString()
-              });
-              tx.update(userRef, { walletBalance: FieldValue.increment(amount) });
-              tx.set(depositRef, {
-                userId: uid,
-                amount,
-                method: `nowpayments (${payload.pay_currency || 'crypto'})`,
-                status: 'completed',
-                providerRef: String(payload.payment_id),
-                createdAt: new Date().toISOString()
-              });
-              tx.set(db.collection('notifications').doc(), {
-                userId: uid,
-                type: 'system',
-                title: '💰 تم إيداع رصيدك',
-                message: `تم إضافة ${amount}$ إلى محفظتك تلقائياً بعد تأكيد شبكة العملات الرقمية.`,
-                isRead: false,
-                createdAt: new Date().toISOString()
-              });
-            });
-          }
+        const status = String(payload.payment_status || '').toLowerCase();
+        const paymentId = String(payload.payment_id || '').trim();
+        const orderId = String(payload.order_id || '').trim();
+        const uid = orderId.split('_')[0];
+        const expectedUsd = Number(payload.price_amount);
+        if (!paymentId || !uid || !Number.isFinite(expectedUsd) || expectedUsd <= 0) {
+          return res.status(400).json({ error: 'invalid_payment_payload' });
         }
 
+        const db = getAdminDb();
+        const reconciliationRef = db.collection('paymentReconciliation').doc(`nowpayments_${paymentId}`);
+        const receivedAt = new Date().toISOString();
+
+        // actually_paid is denominated in the selected crypto currency, not USD.
+        // Do not turn it into a dollar wallet credit. Underpayments and intermediate
+        // provider states are tracked separately until the merchant receives settlement.
+        if (status === 'partially_paid' || status === 'confirmed' || status === 'confirming' || status === 'sending') {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status: status === 'partially_paid' ? 'partially_paid' : 'awaiting_settlement',
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+            payCurrency: String(payload.pay_currency || ''),
+            payAddress: String(payload.pay_address || ''),
+            updatedAt: receivedAt,
+            credited: false
+          }, { merge: true });
+          return res.json({ received: true, credited: false, reconciliationRequired: status === 'partially_paid' });
+        }
+
+        if (status === 'failed' || status === 'expired' || status === 'refunded' || status === 'cancelled') {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status,
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            payCurrency: String(payload.pay_currency || ''),
+            updatedAt: receivedAt,
+            credited: false
+          }, { merge: true });
+          return res.json({ received: true, credited: false });
+        }
+
+        // FINISHED is the settlement-complete status; CONFIRMED/SENDING alone
+        // do not trigger a wallet credit. A later FINISHED retry can settle a
+        // previously partially-paid reconciliation because it isn't an event marker.
+        if (status === 'finished') {
+          const eventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${paymentId}`);
+          const userRef = db.collection('users').doc(uid);
+          const depositRef = db.collection('depositRequests').doc();
+          const ledgerRef = db.collection('financeLedger').doc(`nowpayments_${paymentId}`);
+
+          await db.runTransaction(async (tx) => {
+            const eventSnap = await tx.get(eventRef);
+            if (eventSnap.exists) return;
+
+            tx.set(eventRef, {
+              kind: 'deposit_completed',
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              uid,
+              amount: expectedUsd,
+              payCurrency: String(payload.pay_currency || ''),
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              processedAt: receivedAt
+            });
+            tx.update(userRef, { walletBalance: FieldValue.increment(expectedUsd) });
+            tx.set(depositRef, {
+              userId: uid,
+              amount: expectedUsd,
+              currency: 'USD',
+              method: `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`,
+              status: 'approved',
+              providerRef: paymentId,
+              orderId,
+              createdAt: receivedAt,
+              reviewedAt: receivedAt,
+              automated: true
+            });
+            tx.create(ledgerRef, {
+              userId: uid,
+              requestId: depositRef.id,
+              kind: 'DEPOSIT_CREDIT',
+              amount: expectedUsd,
+              currency: 'USD',
+              direction: 'credit',
+              method: `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`,
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              status: 'completed',
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+              createdAt: receivedAt
+            });
+            tx.set(db.collection('notifications').doc(), {
+              userId: uid,
+              type: 'system',
+              title: '💰 تم إيداع رصيدك',
+              message: `تمت تسوية دفعة NOWPayments وإضافة ${expectedUsd.toFixed(2)}$ إلى محفظتك.`,
+              isRead: false,
+              createdAt: receivedAt
+            });
+          });
+
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status: 'credited',
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+            payCurrency: String(payload.pay_currency || ''),
+            updatedAt: receivedAt,
+            credited: true
+          }, { merge: true });
+        }
         res.json({ received: true });
       } catch (err: any) {
         console.error('NOWPayments webhook error:', err?.message || err);
