@@ -383,7 +383,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
         {financeSummary ? (
           <>
             <p className="rounded-lg border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-[10px] leading-5 text-amber-200">
-              تنبيه المطابقة: بطاقات المبالغ أدناه محسوبة من أحدث 500 قيد فقط، وعدادات الطلبات تعرض حتى 200 طلب من كل نوع، والدفعات الناقصة حتى 100 سجل. هذه عينة تشغيلية للمراجعة وليست إجمالي الخزينة التاريخي أو دليلاً على الرصيد الخارجي أو صافي الربح.
+              تنبيه المطابقة: بطاقات المبالغ أدناه محسوبة من أحدث 500 قيد فقط، وعدادات الطلبات تعرض حتى 200 طلب من كل نوع، واستثناءات الدفع حتى 100 سجل. هذه عينة تشغيلية للمراجعة وليست إجمالي الخزينة التاريخي أو دليلاً على الرصيد الخارجي أو صافي الربح.
             </p>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
               <div className="rounded-xl bg-slate-950 p-3">
@@ -406,7 +406,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
             <div className="flex flex-wrap gap-2 text-[11px]">
               <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">إيداعات معلّقة: {financeSummary.pendingDeposits}</span>
               <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">سحوبات معلّقة: {financeSummary.pendingPayouts}</span>
-              <span className={`rounded-full px-3 py-1 ${financeSummary.partialPaymentsAwaitingReview > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>دفعات ناقصة للمراجعة: {financeSummary.partialPaymentsAwaitingReview}</span>
+              <span className={`rounded-full px-3 py-1 ${financeSummary.partialPaymentsAwaitingReview > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>حالات دفع تحتاج مراجعة: {financeSummary.partialPaymentsAwaitingReview}</span>
             </div>
             {financeSummary.byMethod && Object.keys(financeSummary.byMethod).length > 0 && (
               <div className="border-t border-slate-800 pt-3">
@@ -423,7 +423,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
 
             {!!financeSummary.partialPayments?.length && (
               <div className="border-t border-rose-500/30 pt-3 space-y-2">
-                <p className="text-[11px] font-black text-rose-300">دفعات تحتاج مطابقة يدوية — لا يوجد رصيد مضاف حتى الآن</p>
+                <p className="text-[11px] font-black text-rose-300">حالات دفع تحتاج مطابقة يدوية — لا تُضف قيمة هذه الحالة إلى المحفظة تلقائياً</p>
                 <div className="space-y-2">
                   {financeSummary.partialPayments.map((item) => (
                     <div key={item.id} className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-[10px] text-slate-300">
