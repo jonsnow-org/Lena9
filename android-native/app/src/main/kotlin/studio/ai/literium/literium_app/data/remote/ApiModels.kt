@@ -246,6 +246,13 @@ data class VerifyManualDepositResponse(
 )
 
 @Serializable
+data class AdminSubscriptionReviewBody(
+    val requestId: String,
+    val status: String,
+    val adminNote: String? = null
+)
+
+@Serializable
 data class AdminMoneyRequestReviewBody(
     val collectionName: String,
     val requestId: String,
