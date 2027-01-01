@@ -17,6 +17,7 @@ import studio.ai.literium.literium_app.data.repository.AuthRepository
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import retrofit2.HttpException
 
 data class AiChatMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -104,9 +105,6 @@ class AiAssistantViewModel(
 
     fun sendMessage(prompt: String, user: User) {
         if (prompt.isBlank() || _isLoading.value) return
-        val stats = quotaStats(user)
-        if (!stats.isUnlimited && stats.remaining <= 0) return
-
         val nowLabel = java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
         _messages.value = _messages.value + AiChatMessage(isUser = true, text = prompt, timestamp = nowLabel)
         _isLoading.value = true
@@ -118,12 +116,17 @@ class AiAssistantViewModel(
                     body = AiChatRequest(prompt = prompt, language = "ar")
                 )
             }
-            val replyText = result.fold(
-                onSuccess = { it.reply.ifBlank { "شكراً لسؤالك! أنا دائماً هنا لمساعدتك." } },
-                onFailure = {
-                    "يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد، أو إطلاق حملة إعلانية كمعلن."
+            val failure = result.exceptionOrNull()
+            val replyText = if (failure == null) {
+                result.getOrNull()?.reply?.ifBlank { "شكراً لسؤالك! أنا دائماً هنا لمساعدتك." }
+                    ?: "تعذر الحصول على رد من الخدمة الذكية."
+            } else {
+                when ((failure as? HttpException)?.code()) {
+                    401 -> "انتهت جلسة تسجيل الدخول أو لم تعد صالحة. سجّل الدخول مجدداً ثم أعد المحاولة."
+                    429 -> "استنفدت الحصة المتاحة في باقتك الحالية. راجع تفاصيل باقتك أو قم بالترقية للمتابعة."
+                    else -> "تعذر الاتصال بخدمة الذكاء الاصطناعي حالياً. تحقق من الاتصال وحاول مجدداً."
                 }
-            )
+            }
             _messages.value = _messages.value + AiChatMessage(
                 isUser = false, text = replyText,
                 timestamp = java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
