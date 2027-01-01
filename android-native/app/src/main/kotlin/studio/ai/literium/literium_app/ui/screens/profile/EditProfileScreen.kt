@@ -121,6 +121,29 @@ fun EditProfileScreen(navController: NavController, viewModel: EditProfileViewMo
                 Field("واتساب", state.socialWhatsapp, { viewModel.onSocialChange("whatsapp", it) }, dark, ltr = true)
                 Field("تيليجرام", state.socialTelegram, { viewModel.onSocialChange("telegram", it) }, dark, ltr = true)
 
+                if (state.currentUser?.role == UserRole.WRITER) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("خدمات الكاتب في سوق Sham AI", style = twText(14, FontWeight.ExtraBold, 20), color = txt)
+                        Text("أضف خدمات الكتابة أو التحرير أو الترجمة. السعر والتعاقد يتمان في سوق المهنيين، والسعر هنا استرشادي.", style = twText(10, FontWeight.Normal, 16), color = Tw.slate500)
+                        state.creatorServices.forEach { service ->
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (dark) Tw.slate800 else Tw.slate100).padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(service.title, style = twText(11, FontWeight.Bold, 16), color = txt)
+                                    Text(service.description, style = twText(10, FontWeight.Normal, 15), color = Tw.slate500)
+                                }
+                                Text(if (service.active) "إخفاء" else "إظهار", Modifier.twClickable { viewModel.toggleCreatorService(service.id) }.padding(6.dp), style = twText(10, FontWeight.Bold, 14), color = Tw.teal600)
+                                Text("حذف", Modifier.twClickable { viewModel.removeCreatorService(service.id) }.padding(6.dp), style = twText(10, FontWeight.Bold, 14), color = Tw.rose500)
+                            }
+                        }
+                        Field("اسم الخدمة", state.newServiceTitle, viewModel::onNewServiceTitleChange, dark)
+                        Field("وصف الخدمة", state.newServiceDescription, viewModel::onNewServiceDescriptionChange, dark)
+                        Field("التخصص (اختياري)", state.newServiceCategory, viewModel::onNewServiceCategoryChange, dark)
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tw.teal600).twClickable(enabled = state.creatorServices.size < 8) { viewModel.addCreatorService() }.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                            Text(if (state.creatorServices.size >= 8) "بلغت الحد الأقصى للخدمات" else "إضافة الخدمة", style = twText(11, FontWeight.Bold, 16), color = Tw.white)
+                        }
+                    }
+                }
+
                 val busy = state.isSaving || state.isUploadingAvatar
                 val bs = RoundedCornerShape(16.dp)
                 Row(
