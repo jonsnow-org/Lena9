@@ -707,7 +707,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                         max={balance}
                         step="1"
                         value={withdrawAmount}
-                        onChange={(e) => setWithdrawAmount(Number(e.target.value))}
+                        onChange={(e) => { setWithdrawAmount(Number(e.target.value)); setAutomatedPayoutIdempotencyKey(crypto.randomUUID()); }}
                         className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-bold outline-hidden focus:border-teal-500"
                       />
                     </div>
