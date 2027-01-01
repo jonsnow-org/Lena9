@@ -363,6 +363,7 @@ async function finalizeDeposit(
   const requestRef = db.collection('depositRequests').doc(requestId);
   const now = new Date().toISOString();
   const auditRef = db.collection('financeAudit').doc();
+  const settlementActor = source === 'user_verification' ? 'system:trc20-verifier' : reviewedBy;
   let result: { ok: boolean; duplicate?: boolean; reason?: string } = { ok: false };
   let verifiedUsdtAmount: number | null = null;
   let verifiedUsdtBlockTimeMs: number | null = null;
@@ -424,7 +425,8 @@ async function finalizeDeposit(
     tx.update(requestRef, {
       status: 'approved',
       reviewedAt: now,
-      reviewedBy,
+      reviewedBy: settlementActor,
+      ...(source === 'user_verification' ? { verifiedByUserId: reviewedBy } : {}),
       ...(request.method === 'usdt_crypto' && verification ? {
         chainVerified: true,
         verifiedAmount: creditAmount,
@@ -440,11 +442,16 @@ async function finalizeDeposit(
       currency: 'USD',
       direction: 'credit', method: String(request.method || ''), status: 'completed',
       providerRef: request.method === 'usdt_crypto' ? String(request.reference || '').trim() : String(request.reference || ''),
-      source, performedBy: reviewedBy, createdAt: now
+      source, performedBy: settlementActor,
+      ...(source === 'user_verification' ? { verifiedByUserId: reviewedBy } : {}),
+      createdAt: now
     });
     tx.create(auditRef, {
       userId, requestId, collection: 'depositRequests', action: 'approved',
-      amount: creditAmount, requestedAmount, method: request.method, performedBy: reviewedBy, createdAt: now
+      amount: creditAmount, requestedAmount, method: request.method,
+      performedBy: settlementActor,
+      ...(source === 'user_verification' ? { verifiedByUserId: reviewedBy } : {}),
+      createdAt: now
     });
     tx.set(db.collection('notifications').doc(), {
       userId, type: 'system', title: '💰 تم اعتماد إيداعك وإضافة الرصيد',
