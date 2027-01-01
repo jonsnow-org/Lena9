@@ -3,6 +3,7 @@ package studio.ai.literium.literium_app.data.repository
 import studio.ai.literium.literium_app.data.firebase.PlatformConstants
 import studio.ai.literium.literium_app.data.model.AiPlanType
 import studio.ai.literium.literium_app.data.model.AiQuota
+import studio.ai.literium.literium_app.data.model.CreatorService
 import studio.ai.literium.literium_app.data.model.KycDetails
 import studio.ai.literium.literium_app.data.model.Presence
 import studio.ai.literium.literium_app.data.model.SocialLinks
