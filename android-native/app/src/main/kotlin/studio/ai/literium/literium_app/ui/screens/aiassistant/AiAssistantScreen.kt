@@ -76,7 +76,6 @@ fun AiAssistantScreen(
 
     fun send(text: String) {
         val u = user ?: run { navController.navigate(Screen.Login.route); return }
-        if (outOfQuota) { navController.navigate(Screen.Subscription.route); return }
         if (text.isBlank() || isLoading) return
         viewModel.sendMessage(text, u); input = ""
     }
@@ -159,17 +158,17 @@ fun AiAssistantScreen(
                 }
                 if (outOfQuota) Row(Modifier.fillMaxWidth().background(if (dark) Color(0xFF451A03).copy(alpha = 0.40f) else Tw.amber50).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     LuIcon(Lu.AlertCircle, 16.dp, Tw.amber600)
-                    Text("استنفدت الاستخدامات المجانية لليوم. ترقية الباقة تمنحك استخداماً فورياً غير محدود.", Modifier.weight(1f), style = twText(11, FontWeight.Normal, 16), color = if (dark) Color(0xFFFCD34D) else Color(0xFF92400E))
+                    Text("استنفدت الحصة الظاهرة في حسابك. تحقق من باقتك أو قم بالترقية.", Modifier.weight(1f), style = twText(11, FontWeight.Normal, 16), color = if (dark) Color(0xFFFCD34D) else Color(0xFF92400E))
                     Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Tw.teal600).twClickable(pressScale = 0.95f) { navController.navigate(Screen.Subscription.route) }.padding(horizontal = 12.dp, vertical = 6.dp)) { Text("ترقية الآن", style = twText(12, FontWeight.Bold, 16), color = Tw.white) }
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(line))
                 Row(Modifier.fillMaxWidth().background(if (dark) Tw.slate900 else Tw.white).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     val fs = RoundedCornerShape(12.dp)
-                    Box(Modifier.weight(1f).clip(fs).background(if (dark) Tw.slate800 else Tw.slate50).border(1.dp, if (dark) Tw.slate700 else Tw.slate200, fs).then(if (outOfQuota || isLoading) Modifier.alpha(0.6f) else Modifier).padding(horizontal = 16.dp, vertical = 10.dp)) {
-                        if (input.isEmpty()) Text(if (outOfQuota) "انتهت الاستخدامات المجانية لليوم. يرجى الترقية للمتابعة..." else "اكتب استفسارك هنا وسيجيبك المساعد فوراً...", style = twText(12, FontWeight.Normal, 20), color = Tw.slate400, maxLines = 1)
-                        BasicTextField(input, { input = it }, enabled = !outOfQuota && !isLoading, singleLine = true, textStyle = twText(12, FontWeight.Normal, 20).copy(color = if (dark) Tw.white else Tw.slate900), cursorBrush = SolidColor(Tw.teal600), modifier = Modifier.fillMaxWidth())
+                    Box(Modifier.weight(1f).clip(fs).background(if (dark) Tw.slate800 else Tw.slate50).border(1.dp, if (dark) Tw.slate700 else Tw.slate200, fs).then(if (isLoading) Modifier.alpha(0.6f) else Modifier).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        if (input.isEmpty()) Text("اكتب استفسارك هنا وسيجيبك المساعد فوراً...", style = twText(12, FontWeight.Normal, 20), color = Tw.slate400, maxLines = 1)
+                        BasicTextField(input, { input = it }, enabled = !isLoading, singleLine = true, textStyle = twText(12, FontWeight.Normal, 20).copy(color = if (dark) Tw.white else Tw.slate900), cursorBrush = SolidColor(Tw.teal600), modifier = Modifier.fillMaxWidth())
                     }
-                    val can = input.isNotBlank() && !isLoading && !outOfQuota
+                    val can = input.isNotBlank() && !isLoading
                     Row(Modifier.clip(fs).background(Tw.teal600).then(if (!can) Modifier.alpha(0.5f) else Modifier).twClickable(enabled = can) { send(input) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("إرسال", style = twText(12, FontWeight.Bold, 16), color = Tw.white)
                         LuIcon(Lu.Send, 14.dp, Tw.white, Modifier.rotate(180f))
