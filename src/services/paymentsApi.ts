@@ -5,6 +5,7 @@
  * ذلك، الواجهة تعتمد كلياً على مسار الطلب اليدوي الحالي دون أي تغيير.
  */
 import { auth } from '../firebase';
+import type { LiteriumFinanceLedgerPreview } from '../types/finance';
 
 export interface PaymentStatus {
   automated: boolean;
@@ -35,18 +36,7 @@ export interface FinanceSummary {
   pendingPayouts: number;
   partialPaymentsAwaitingReview: number;
   ledgerEntries: number;
-  recentLedger?: Array<{
-    id: string;
-    kind: string;
-    userId: string;
-    requestId: string;
-    amount: number;
-    currency: string;
-    method: string;
-    providerRef: string;
-    status: string;
-    createdAt: string;
-  }>;
+  recentLedger?: LiteriumFinanceLedgerPreview[];
   partialPayments?: Array<{
     id: string;
     userId: string;
