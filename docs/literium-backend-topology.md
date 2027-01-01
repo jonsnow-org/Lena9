@@ -83,7 +83,15 @@ The allowance is shared across projects under the same billing account and reset
 
 Artifact Registry has a separate free storage allowance of 0.5 GiB/month per billing account. The GitHub workflow builds the image on GitHub Actions and pushes it to Artifact Registry; it does not use Cloud Build for Docker image compilation.
 
-The independent service workflow configures request-based CPU throttling, zero minimum instances, maximum two instances, 1 vCPU and 1 GiB RAM. These reduce idle cost but are not a hard billing cap. A billing budget/alert is still recommended. The Google Cloud project must have billing enabled and the service account must have Cloud Run and Artifact Registry permissions.
+The independent standard-GCP service workflow configures request-based CPU throttling, zero minimum instances, a maximum of one instance, 1 vCPU and 1 GiB RAM. These reduce idle cost but are not a hard billing cap. A billing budget/alert is still recommended. The Google Cloud project must have billing enabled and the service account must have Cloud Run and Artifact Registry permissions.
+
+## A zero-card alternative: Google AI Studio Starter Tier
+
+Google introduced a separate AI Studio app-builder Starter Tier. When the account is eligible, it provides a Google-managed project without requiring a payment method or Cloud Billing account. Each AI Studio Publish creates a Cloud Run service; the Starter Tier currently allows up to **two active web apps per Google Account**, scales them to zero while idle and pins the project to one region. The bundle has hard product limits, including a maximum of one active container instance per app. The first Literium AI Studio publication may already use one app slot, leaving at most one additional slot if this account is eligible and has capacity.
+
+This is the preferred zero-card path to test before enabling the standard Cloud Run workflow: import the current Literium web project into a second AI Studio Build app from GitHub, keep its React web client and Node.js server together, configure the same existing Firebase project and server-side integrations, publish it, then test its `.run.app` / `.ai.studio` URL and all critical API flows. It should remain a standby and must not run the same publishing/notification scheduler in parallel with the primary.
+
+Important limitation: Starter Tier is a Google-managed restricted project. It does not provide the full GCP project/IAM/API controls expected by the repository's `GCP_SA_KEY_LITERIUM` GitHub workflow. The existing direct Cloud Run workflow is for a normal GCP project with Cloud Run and Artifact Registry permissions; it is not a way to deploy into the managed Starter Tier project. Confirm which project type currently owns `literium.ai.studio` before choosing the path. Do not assume the Starter Tier quota or the standard Cloud Run free tier is unlimited production capacity.
 
 ## Deployment prerequisites / not yet verified
 
