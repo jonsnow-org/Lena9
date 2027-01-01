@@ -17,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,8 @@ fun FinanceTab(
     var payoutProviderRef by remember { mutableStateOf("") }
     val financeActionError by viewModel.financeActionError.collectAsState()
     val now = remember { Instant.now() }
+    val financeSummary by viewModel.financeSummary.collectAsState()
+    LaunchedEffect(Unit) { viewModel.refreshFinanceSummary() }
     val releasable = earningsRecords.filter {
         (it.status == "pending_hold" || it.status == "pending") &&
             runCatching { Instant.parse(it.releasableAt) }.getOrNull()?.isBefore(now) == true
@@ -125,6 +128,37 @@ fun FinanceTab(
             ) {
                 Text(message, style = twText(12, FontWeight.SemiBold, 18), color = Adm.rose300)
                 Text("إغلاق", Modifier.twClickable { viewModel.clearFinanceActionError() }, style = twText(11, FontWeight.Bold, 15), color = Adm.rose300)
+            }
+        }
+
+        financeSummary?.let { summary ->
+            AdmCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ملخص دفتر التسوية المالية", style = twText(13, FontWeight.Black, 18), color = Color.White)
+                    Text("تحديث", Modifier.twClickable { viewModel.refreshFinanceSummary() }, style = twText(11, FontWeight.Bold, 15), color = Adm.emerald400)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("إيداعات معتمدة", style = twText(10, FontWeight.Normal, 14), color = Tw.slate400)
+                        Text(Adm.usd(summary.totals["depositCreditsUsd"] ?: 0.0), style = twText(14, FontWeight.Black, 20), color = Adm.emerald400)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("حجوزات سحب قائمة", style = twText(10, FontWeight.Normal, 14), color = Tw.slate400)
+                        Text(Adm.usd(summary.totals["payoutReservationsUsd"] ?: 0.0), style = twText(14, FontWeight.Black, 20), color = Adm.amber400)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill("دفتر الحركات: ${summary.ledgerEntries}", Tw.slate800, Tw.slate200)
+                    StatusPill("إيداعات معلّقة: ${summary.pendingDeposits}", Tw.slate800, Tw.slate200)
+                    StatusPill("سحوبات معلّقة: ${summary.pendingPayouts}", Tw.slate800, Tw.slate200)
+                }
+                if (summary.partialPaymentsAwaitingReview > 0) {
+                    Text(
+                        "⚠ توجد ${summary.partialPaymentsAwaitingReview} دفعة NOWPayments ناقصة تنتظر التسوية. لا تُضف قيمتها إلى أرصدة المستخدمين حتى اكتمال التحقق.",
+                        style = twText(11, FontWeight.Bold, 17),
+                        color = Adm.rose300
+                    )
+                }
             }
         }
 
