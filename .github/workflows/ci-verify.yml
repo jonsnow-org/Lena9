@@ -73,6 +73,32 @@ jobs:
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
           yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses
           sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+      - name: Create CI-only Firebase config for resource generation
+        run: |
+          mkdir -p android-native/app
+          cat > android-native/app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "1234567890",
+              "project_id": "literium-ci-only",
+              "storage_bucket": "literium-ci-only.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:1234567890:android:0000000000000000000000",
+                "android_client_info": {
+                  "package_name": "studio.ai.literium.literium_app"
+                }
+              },
+              "api_key": [{ "current_key": "CI_ONLY_NOT_A_REAL_API_KEY" }],
+              "services": {
+                "analytics_service": { "status": 2 },
+                "appinvite_service": { "other_platform_oauth_client": [] }
+              }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
       - name: Compile native Android app
         working-directory: android-native
-        run: gradle :app:compileDebugKotlin --no-daemon -x :app:processDebugGoogleServices
+        run: gradle :app:compileDebugKotlin --no-daemon
