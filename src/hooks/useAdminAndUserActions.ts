@@ -1,7 +1,7 @@
 import React from 'react';
 import { User, Article, AdCampaign, FraudFlag } from '../types';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
-import { reviewManualMoneyRequest } from '../services/paymentsApi';
+import { reviewManualMoneyRequest, reviewSubscriptionPurchaseRequest } from '../services/paymentsApi';
 import { isEligibleForMonetization } from '../utils/creatorEligibility';
 import { applySubscriptionUpgrade } from '../utils/aiQuota';
 import { evaluateAdEventBatch, calculateEventCost } from '../utils/fraudFilters';
@@ -375,39 +375,14 @@ export function useAdminAndUserActions(params: {
       typeof req.articleId === 'string' && req.articleId.startsWith('subscription_');
 
     try {
-      if (status === 'approved' && isSubscriptionRequest) {
-        const buyer: any = users.find((u) => u.id === (req.buyerId || req.userId));
-        const price = req.amount || 0;
-        const plan: 'monthly' | 'annual' = req.articleId.includes('_annual_') ? 'annual' : 'monthly';
-
-        if (!buyer) {
-          alert('تعذر إيجاد صاحب طلب الاشتراك.');
-          return;
-        }
-
-        const isWalletPay = (req.articleTitle || '').includes('محفظة');
-        if (isWalletPay) {
-          const bal = buyer.walletBalance ?? 0;
-          if (bal < price) {
-            alert('رصيد المشترك لا يكفي حالياً. تحقق قبل الاعتماد.');
-            return;
-          }
-          await adminAdjustUserBalance(buyer.id, {
-            walletBalance: Number((bal - price).toFixed(2))
-          });
-        }
-
-        const updatedQuota = applySubscriptionUpgrade(buyer.aiQuota, plan);
-        setUsers((prev) =>
-          prev.map((u) => (u.id === buyer.id ? { ...u, aiQuota: updatedQuota } : u))
-        );
-        await updateUserAiQuotaInFirestore(buyer.id, updatedQuota);
-
-        createNotificationInFirestore({
-          userId: buyer.id,
-          type: 'system',
-          title: '👑 تم تفعيل اشتراك الذكاء الاصطناعي',
-          message: `تمت مراجعة إثبات دفعك واعتماد اشتراكك (${plan === 'monthly' ? 'الباقة الشهرية' : 'الباقة السنوية'}) فعلياً. يمكنك الآن استخدام كل أدوات الذكاء الاصطناعي.`
+      if (isSubscriptionRequest) {
+        const adminNote = status === 'rejected'
+          ? String(window.prompt('سبب رفض طلب الاشتراك (اختياري):') || '').trim().slice(0, 500)
+          : '';
+        await reviewSubscriptionPurchaseRequest({
+          requestId,
+          status,
+          adminNote: adminNote || undefined
         });
       } else if (status === 'approved' && !isSubscriptionRequest) {
         const buyer: any = users.find((u) => u.id === (req.buyerId || req.userId));
