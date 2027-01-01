@@ -87,6 +87,40 @@ interface LiteriumApiService {
 
     // ---- Payments: status/config (no auth) ----
 
+    @GET("/api/payments/methods")
+    suspend fun paymentMethods(): PaymentMethodsResponse
+
+    @POST("/api/payments/manual/deposit-request")
+    suspend fun createManualDepositRequest(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: ManualDepositRequestBody
+    ): ManualMoneyRequestResponse
+
+    @POST("/api/payments/manual/payout-request")
+    suspend fun createManualPayoutRequest(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: ManualPayoutRequestBody
+    ): ManualMoneyRequestResponse
+
+    @POST("/api/payments/manual/deposit/verify")
+    suspend fun verifyManualUsdtDeposit(
+        @Header("Authorization") authorization: String,
+        @Body body: VerifyManualDepositBody
+    ): VerifyManualDepositResponse
+
+    @POST("/api/admin/finance/money-requests/review")
+    suspend fun reviewManualMoneyRequest(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminMoneyRequestReviewBody
+    ): ManualMoneyRequestResponse
+
+    @GET("/api/admin/finance/summary")
+    suspend fun adminFinanceSummary(
+        @Header("Authorization") authorization: String
+    ): AdminFinanceSummaryResponse
+
     @GET("/api/payments/status")
     suspend fun paymentsStatus(): PaymentsStatusResponse
 
