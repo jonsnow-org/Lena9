@@ -28,8 +28,11 @@ export interface AiQuota {
   lastResetTime: string; // ISO string
   isSubscriber: boolean;
   plan: AiPlanType;
-  planLimit?: number; // -1 for unlimited or custom number
+  planLimit?: number; // 200 for monthly, -1 for unlimited annual
   planExpiresAt?: string;
+  /** Uses consumed during the currently paid subscription period. */
+  usedThisPeriod?: number;
+  periodStartTime?: string;
 }
 
 export interface SubscriptionPlan {

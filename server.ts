@@ -92,21 +92,43 @@ async function consumeAuthenticatedAiQuota(authHeader?: string): Promise<Authent
     const now = Date.now();
     const parsedReset = new Date(saved.lastResetTime || now).getTime();
     let usedToday = Number.isFinite(Number(saved.usedToday)) ? Math.max(0, Number(saved.usedToday)) : 0;
+    let usedThisPeriod = Number.isFinite(Number(saved.usedThisPeriod)) ? Math.max(0, Number(saved.usedThisPeriod)) : 0;
+    let periodStartTime = String(saved.periodStartTime || saved.lastResetTime || new Date(now).toISOString());
     let lastResetTime = Number.isFinite(parsedReset) ? parsedReset : now;
     let isSubscriber = !identity.isAnonymous && saved.isSubscriber === true;
     let plan: 'none' | 'monthly' | 'annual' = isSubscriber && (saved.plan === 'monthly' || saved.plan === 'annual') ? saved.plan : 'none';
     if (saved.planExpiresAt && now > new Date(saved.planExpiresAt).getTime()) { isSubscriber = false; plan = 'none'; }
-    if (now - lastResetTime >= 24 * 60 * 60 * 1000 || now < lastResetTime) { usedToday = 0; lastResetTime = now; }
-    const limit = isSubscriber && plan === 'annual' ? Number.MAX_SAFE_INTEGER : isSubscriber && plan === 'monthly' ? Math.max(1, Math.min(200, Number(saved.planLimit) || 200)) : Math.max(1, Math.min(10, Number(saved.freeDailyLimit) || freeDailyLimitForMessage));
-    if (usedToday >= limit) {
+    if (!isSubscriber && (now - lastResetTime >= 24 * 60 * 60 * 1000 || now < lastResetTime)) {
+      usedToday = 0;
+      lastResetTime = now;
+    }
+
+    const limit = isSubscriber && plan === 'annual'
+      ? Number.MAX_SAFE_INTEGER
+      : isSubscriber && plan === 'monthly'
+        ? Math.max(1, Math.min(200, Number(saved.planLimit) || 200))
+        : Math.max(1, Math.min(10, Number(saved.freeDailyLimit) || freeDailyLimitForMessage));
+    const used = isSubscriber && plan === 'monthly' ? usedThisPeriod : usedToday;
+    if (used >= limit) {
       result = { allowed: false, remaining: 0, reason: 'quota_exceeded', uid: identity.uid, role: typeof data.role === 'string' ? data.role : 'reader' };
       return;
     }
-    usedToday += 1;
-    const nextQuota = { ...saved, freeDailyLimit: freeDailyLimitForMessage, usedToday, lastResetTime: new Date(lastResetTime).toISOString(), isSubscriber, plan };
+
+    if (isSubscriber && plan === 'monthly') usedThisPeriod += 1;
+    else if (!isSubscriber) usedToday += 1;
+    const nextQuota = {
+      ...saved,
+      freeDailyLimit: freeDailyLimitForMessage,
+      usedToday,
+      usedThisPeriod,
+      periodStartTime,
+      lastResetTime: new Date(lastResetTime).toISOString(),
+      isSubscriber,
+      plan
+    };
     if (identity.isAnonymous) transaction.set(reference, { quota: nextQuota, updatedAt: new Date().toISOString() }, { merge: true });
     else transaction.update(reference, { aiQuota: nextQuota });
-    result = { allowed: true, remaining: plan === 'annual' ? 9999 : Math.max(0, limit - usedToday), uid: identity.uid, role: typeof data.role === 'string' ? data.role : 'reader' };
+    result = { allowed: true, remaining: plan === 'annual' ? 9999 : Math.max(0, limit - (isSubscriber && plan === 'monthly' ? usedThisPeriod : usedToday)), uid: identity.uid, role: typeof data.role === 'string' ? data.role : 'reader' };
   });
   return result;
 }
