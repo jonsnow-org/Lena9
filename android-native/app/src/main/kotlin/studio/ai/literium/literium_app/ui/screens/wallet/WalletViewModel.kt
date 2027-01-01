@@ -17,6 +17,7 @@ import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
 import studio.ai.literium.literium_app.data.repository.WalletRepository
 import studio.ai.literium.literium_app.util.PayoutRules
+import java.util.UUID
 
 enum class WalletTab { OVERVIEW, DEPOSIT, WITHDRAW, HISTORY }
 
@@ -44,6 +45,7 @@ data class WalletUiState(
 
     // Deposit tab
     val depositAmount: Double = PayoutRules.MIN_DEPOSIT_USD,
+    val depositIdempotencyKey: String = UUID.randomUUID().toString(),
     val isStripeDepositBusy: Boolean = false,
     val stripeDepositError: String? = null,
     val isCryptoDepositBusy: Boolean = false,
@@ -129,7 +131,11 @@ class WalletViewModel(
     // ---- Deposit tab ----
 
     fun onDepositAmountChange(amount: Double) {
-        _state.value = _state.value.copy(depositAmount = amount)
+        val current = _state.value
+        _state.value = current.copy(
+            depositAmount = amount,
+            depositIdempotencyKey = if (current.depositAmount != amount) UUID.randomUUID().toString() else current.depositIdempotencyKey
+        )
     }
 
     fun automatedStripeDeposit() {
@@ -141,7 +147,10 @@ class WalletViewModel(
         viewModelScope.launch {
             _state.value = _state.value.copy(isStripeDepositBusy = true, stripeDepositError = null)
             try {
-                val result = NetworkModule.api.createDepositCheckout(NetworkModule.authorizationHeader(), AmountRequest(amount))
+                val idempotencyKey = _state.value.depositIdempotencyKey
+                val result = NetworkModule.api.createDepositCheckout(NetworkModule.authorizationHeader(), idempotencyKey, AmountRequest(amount))
+                // Rotate only after the server confirms checkout creation. If the request failed ambiguously, keep the key for a safe retry.
+                _state.value = _state.value.copy(depositIdempotencyKey = UUID.randomUUID().toString())
                 _openUrl.emit(result.checkoutUrl)
             } catch (e: Exception) {
                 _state.value = _state.value.copy(stripeDepositError = e.message ?: "تعذر بدء عملية الدفع.")
