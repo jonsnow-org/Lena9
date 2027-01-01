@@ -42,6 +42,8 @@ data class EditProfileUiState(
     val newServiceTitle: String = "",
     val newServiceDescription: String = "",
     val newServiceCategory: String = "",
+    val newServicePriceType: String = "quote",
+    val newServicePrice: String = "",
     val uploadConfigured: Boolean = false,
     val isUploadingAvatar: Boolean = false,
     val isSaving: Boolean = false,
@@ -114,20 +116,38 @@ class EditProfileViewModel(
     fun onNewServiceTitleChange(v: String) { _state.value = _state.value.copy(newServiceTitle = v.take(80)) }
     fun onNewServiceDescriptionChange(v: String) { _state.value = _state.value.copy(newServiceDescription = v.take(500)) }
     fun onNewServiceCategoryChange(v: String) { _state.value = _state.value.copy(newServiceCategory = v.take(60)) }
+    fun onNewServicePriceTypeChange(v: String) {
+        _state.value = _state.value.copy(newServicePriceType = if (v == "fixed") "fixed" else "quote", error = null)
+    }
+    fun onNewServicePriceChange(v: String) { _state.value = _state.value.copy(newServicePrice = v.take(16), error = null) }
     fun addCreatorService() {
         val current = _state.value
-        if (current.creatorServices.size >= 8 || current.newServiceTitle.isBlank() || current.newServiceDescription.isBlank()) return
+        if (current.creatorServices.size >= 8) {
+            _state.value = current.copy(error = "يمكنك عرض 8 خدمات كحد أقصى.")
+            return
+        }
+        if (current.newServiceTitle.isBlank() || current.newServiceDescription.isBlank()) {
+            _state.value = current.copy(error = "اكتب اسم الخدمة ووصفاً واضحاً لها.")
+            return
+        }
+        val fixedPrice = if (current.newServicePriceType == "fixed") current.newServicePrice.toDoubleOrNull() else null
+        if (current.newServicePriceType == "fixed" && (fixedPrice == null || !fixedPrice.isFinite() || fixedPrice < 0.0 || fixedPrice > 100000.0)) {
+            _state.value = current.copy(error = "أدخل سعراً استرشادياً صحيحاً بين 0 و100000 دولار، أو اختر السعر بعد الاتفاق.")
+            return
+        }
         val service = CreatorService(
             id = java.util.UUID.randomUUID().toString(),
-            title = current.newServiceTitle.trim(),
-            description = current.newServiceDescription.trim(),
-            category = current.newServiceCategory.trim().ifBlank { null },
-            priceType = "quote",
+            title = current.newServiceTitle.trim().take(80),
+            description = current.newServiceDescription.trim().take(500),
+            category = current.newServiceCategory.trim().take(60).ifBlank { null },
+            priceType = current.newServicePriceType,
+            price = fixedPrice,
             active = true
         )
         _state.value = current.copy(
             creatorServices = current.creatorServices + service,
-            newServiceTitle = "", newServiceDescription = "", newServiceCategory = ""
+            newServiceTitle = "", newServiceDescription = "", newServiceCategory = "",
+            newServicePrice = "", newServicePriceType = "quote", error = null
         )
     }
     fun toggleCreatorService(id: String) {
