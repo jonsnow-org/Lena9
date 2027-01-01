@@ -141,7 +141,8 @@ def math_eval(expression: str) -> float | int:
     """Safely evaluate an arithmetic expression using AST only."""
     if not isinstance(expression, str) or not expression.strip():
         raise ValueError("math_eval requires a non-empty string 'expression'.")
-    tree = ast.parse(expression.strip(), mode="eval")
+    normalized = expression.strip().translate(str.maketrans("\u00d7\u2715\u00f7\u2212\u2013\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u066b", "**/--0123456789.")) 
+    tree = ast.parse(normalized, mode="eval")
     return _eval_math_node(tree)
 
 
