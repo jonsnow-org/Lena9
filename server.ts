@@ -86,7 +86,7 @@ async function consumeAuthenticatedAiQuota(authHeader?: string): Promise<Authent
   let result: AuthenticatedQuotaResult = { allowed: false, remaining: 0, reason: 'auth_required', uid: identity.uid };
   await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(reference);
-    if (!identity.isAnonymous && !snapshot.exists) return;
+    if (!isAnonymous && !snapshot.exists) return;
     const data = snapshot.exists ? snapshot.data() || {} : {};
     const saved = identity.isAnonymous ? (data.quota || {}) : (data.aiQuota || {});
     const now = Date.now();
@@ -479,7 +479,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       // نفسه عبر إرسال بريده الإلكتروني) للحصول على توليد مجاني غير محدود،
       // أو التسبب بخصم من محفظة مستخدم آخر. الآن يُشتق uid/email من توكن
       // Firebase الحقيقي المُرسَل فعلياً من العميل (imageApi.ts يرسله أصلاً).
-      const { uid, email } = await verifyRequestAuth(req.headers.authorization);
+      const { uid, email, isAnonymous } = await verifyRequestAuth(req.headers.authorization);
       const { prompt, style, aspectRatio = '16:9' } = req.body;
 
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
