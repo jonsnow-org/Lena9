@@ -14,10 +14,10 @@ import studio.ai.literium.literium_app.data.remote.AiChatRequest
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
 import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
-import studio.ai.literium.literium_app.data.repository.WalletRepository
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import retrofit2.HttpException
 
 data class AiChatMessage(
     val id: String = UUID.randomUUID().toString(),
@@ -38,30 +38,19 @@ data class AiQuotaStats(
 private const val DEFAULT_FREE_DAILY_LIMIT = 10L
 
 /**
- * Backs [AiAssistantScreen] — Compose port of `AiAssistantModal.tsx`. Talks
- * to `POST /api/ai/chat` via [LiteriumApiService.aiChat] exactly per its
- * documented shape: no `Authorization` header, the server derives
- * everything from [AiChatRequest.userId] instead (see that method's KDoc).
- *
- * Quota bookkeeping note (see [AiQuota]'s own file KDoc): the *daily chat*
- * quota is server-side, in-memory only — there is no `GET` endpoint to read
- * a live count before sending. This mirrors the source's own approach: an
- * optimistic local estimate seeded from the user's persisted [AiQuota]
- * (with the same 24h-rolling-reset rule `checkAndRefreshQuota`/
- * `getRemainingAiUses` implement in `src/utils/aiQuota.ts`, ported locally
- * here rather than left unbuilt), persisted back to Firestore after each
- * send via [WalletRepository.updateUserAiQuota] so the count survives
- * across app sessions/devices the same way the web client's local state do
- * once written back.
+ * Backs [AiAssistantScreen] — Compose port of `AiAssistantModal.tsx`.
+ * The Firebase ID token is sent to the API; the server verifies identity,
+ * enforces quota and persists usage atomically. This client never writes
+ * AI quota fields to Firestore.
  */
 class AiAssistantViewModel(
     private val authRepository: AuthRepository = AuthRepository(),
-    private val walletRepository: WalletRepository = WalletRepository(),
     private val api: LiteriumApiService = NetworkModule.api
 ) : ViewModel() {
 
+    private val initialFirebaseUser = FirebaseAuth.getInstance().currentUser
     val currentUser: StateFlow<User?> =
-        (FirebaseAuth.getInstance().currentUser?.uid?.let { authRepository.observeUser(it) }
+        (initialFirebaseUser?.takeIf { !it.isAnonymous }?.uid?.let { authRepository.observeUser(it) }
             ?: MutableStateFlow<User?>(null))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -88,9 +77,10 @@ class AiAssistantViewModel(
             return AiQuotaStats(remaining = 9999, isUnlimited = true, usedToday = quota.usedToday.toInt(), limit = 9999, plan = quota.plan, isSubscriber = true)
         }
         if (quota.isSubscriber && quota.plan == "monthly") {
-            val limit = (quota.planLimit ?: 200L)
-            val remaining = maxOf(0L, limit - quota.usedToday)
-            return AiQuotaStats(remaining.toInt(), false, quota.usedToday.toInt(), limit.toInt(), quota.plan, true)
+            val limit = (quota.planLimit ?: 200L).coerceIn(1L, 200L)
+            val used = quota.usedThisPeriod
+            val remaining = maxOf(0L, limit - used)
+            return AiQuotaStats(remaining.toInt(), false, used.toInt(), limit.toInt(), quota.plan, true)
         }
         val limit = if (quota.freeDailyLimit > 0) quota.freeDailyLimit else DEFAULT_FREE_DAILY_LIMIT
         val remaining = maxOf(0L, limit - quota.usedToday)
@@ -107,49 +97,43 @@ class AiAssistantViewModel(
         existing.planExpiresAt?.let { expiresAt ->
             runCatching { Instant.parse(expiresAt) }.getOrNull()?.let { if (now.isAfter(it)) { isSubscriber = false; plan = "none" } }
         }
+        if (isSubscriber && plan == "monthly") return existing.copy(isSubscriber = true, plan = plan)
         val lastReset = runCatching { Instant.parse(existing.lastResetTime) }.getOrDefault(now)
         val hoursPassed = ChronoUnit.MINUTES.between(lastReset, now) / 60.0
-        return if (hoursPassed >= 24) {
-            existing.copy(isSubscriber = isSubscriber, plan = plan, usedToday = 0, lastResetTime = now.toString())
-        } else {
-            existing.copy(isSubscriber = isSubscriber, plan = plan)
-        }
+        return if (hoursPassed >= 24) existing.copy(isSubscriber = isSubscriber, plan = plan, usedToday = 0, lastResetTime = now.toString())
+        else existing.copy(isSubscriber = isSubscriber, plan = plan)
     }
 
-    fun sendMessage(prompt: String, user: User) {
+    fun sendMessage(prompt: String) {
         if (prompt.isBlank() || _isLoading.value) return
-        val stats = quotaStats(user)
-        if (!stats.isUnlimited && stats.remaining <= 0) return
-
         val nowLabel = java.text.SimpleDateFormat("HH:mm").format(java.util.Date())
         _messages.value = _messages.value + AiChatMessage(isUser = true, text = prompt, timestamp = nowLabel)
         _isLoading.value = true
 
         viewModelScope.launch {
-            // Optimistically consume one use and persist it — matches source's onConsumeAiQuota,
-            // which deducts locally before the network call rather than waiting on the response.
-            val refreshed = refreshedQuota(user.aiQuota)
-            val updatedQuota = refreshed.copy(usedToday = refreshed.usedToday + 1)
-            walletRepository.updateUserAiQuota(user.id, updatedQuota)
-
             val result = runCatching {
+                // Preserve the web guest experience: obtain a Firebase anonymous
+                // identity when no registered session exists, then let the server
+                // enforce the visitor's independent daily quota.
+                if (authRepository.currentFirebaseUser == null) {
+                    authRepository.ensureGuestIdentity().getOrThrow()
+                }
                 api.aiChat(
-                    AiChatRequest(
-                        prompt = prompt,
-                        userRole = user.role,
-                        language = "ar",
-                        userId = user.id,
-                        isSubscriber = stats.isSubscriber,
-                        plan = stats.plan
-                    )
+                    authorization = NetworkModule.authorizationHeader(),
+                    body = AiChatRequest(prompt = prompt, language = "ar")
                 )
             }
-            val replyText = result.fold(
-                onSuccess = { it.reply.ifBlank { "شكراً لسؤالك! أنا دائماً هنا لمساعدتك." } },
-                onFailure = {
-                    "يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد، أو إطلاق حملة إعلانية كمعلن."
+            val failure = result.exceptionOrNull()
+            val replyText = if (failure == null) {
+                result.getOrNull()?.reply?.ifBlank { "شكراً لسؤالك! أنا دائماً هنا لمساعدتك." }
+                    ?: "تعذر الحصول على رد من الخدمة الذكية."
+            } else {
+                when ((failure as? HttpException)?.code()) {
+                    401 -> "انتهت جلسة تسجيل الدخول أو لم تعد صالحة. سجّل الدخول مجدداً ثم أعد المحاولة."
+                    429 -> "استنفدت الحصة المتاحة في باقتك الحالية. راجع تفاصيل باقتك أو قم بالترقية للمتابعة."
+                    else -> "تعذر الاتصال بخدمة الذكاء الاصطناعي حالياً. تحقق من الاتصال وحاول مجدداً."
                 }
-            )
+            }
             _messages.value = _messages.value + AiChatMessage(
                 isUser = false, text = replyText,
                 timestamp = java.text.SimpleDateFormat("HH:mm").format(java.util.Date())

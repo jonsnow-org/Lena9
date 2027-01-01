@@ -56,7 +56,7 @@ import {
   Bot,
   Loader2
 } from 'lucide-react';
-import { User, Article, UserRole, AdCampaign, LanguageCode, ArticlePromotion, FraudFlag, Tweet, TweetComment } from '../types';
+import { User, Article, UserRole, AdCampaign, LanguageCode, ArticlePromotion, FraudFlag, Tweet, TweetComment, CreatorService } from '../types';
 import { SocialLinksEditor } from './SocialLinksEditor';
 import { EditProfileModal } from './EditProfileModal';
 import { TweetCard } from './TweetCard';
@@ -79,6 +79,7 @@ import { ThemePresetKey } from '../constants/themePresets';
 import { BackgroundPresetKey } from '../constants/backgroundPresets';
 import { ExternalAdsConfig } from '../utils/externalAdsStore';
 import { AdvertiserDashboard } from './AdvertiserDashboard';
+import { CreatorServicesEditor } from './CreatorServicesEditor';
 import type { AdjustableBalanceField } from './admin/BalanceAdjustModal';
 // تحميل كسول (code-splitting) لتبويبات الأدمن العشرة + نافذتيه — كانت
 // مستوردة بشكل ثابت أعلى الملف رغم أن UserProfileView هذا يُعرَض لكل
@@ -145,7 +146,7 @@ interface UserProfileViewProps {
   onPromoteArticle?: (article: Article) => void;
   promotions?: ArticlePromotion[];
   onSaveSocialLinks?: (links: Record<string, string>) => Promise<void> | void;
-  onSaveProfile?: (updates: { fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string }) => Promise<void> | void;
+  onSaveProfile?: (updates: { fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string; creatorServices?: CreatorService[] }) => Promise<void> | void;
   onOpenNewCampaign?: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
@@ -1413,6 +1414,9 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 </div>
               </div>
             </div>
+            {onSaveProfile && currentUser.role === 'writer' && (
+              <CreatorServicesEditor services={currentUser.creatorServices || []} onSave={async (creatorServices) => onSaveProfile({ creatorServices })} />
+            )}
             </>
           )}
 

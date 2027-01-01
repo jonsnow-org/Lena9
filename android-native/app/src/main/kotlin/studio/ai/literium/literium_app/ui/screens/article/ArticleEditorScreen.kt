@@ -1,6 +1,7 @@
 package studio.ai.literium.literium_app.ui.screens.article
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import studio.ai.literium.literium_app.ui.theme.Tw
 import studio.ai.literium.literium_app.ui.theme.isDark
 import studio.ai.literium.literium_app.ui.theme.twText
@@ -223,6 +224,20 @@ fun ArticleEditorScreen(
                                 HtmlContent(html = state.content.text)
                             }
                         }
+                    }
+                }
+            }
+
+            // ---- Consent-based network distribution ----
+            item {
+                val consentShape = RoundedCornerShape(16.dp)
+                Column(Modifier.fillMaxWidth().clip(consentShape).background(if (isDark) Tw.slate900 else Tw.white).border(1.dp, if (isDark) Tw.slate800 else Tw.slate200, consentShape).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f)) {
+                            Text("السماح بترويج المقال عبر قنوات Sham AI", style = twText(12, FontWeight.Bold, 18), color = if (isDark) Tw.white else Tw.slate900)
+                            Text("يُنشر العنوان والملخص والرابط والصورة فقط بعد موافقتك. لا يُرسل نص المقال أو بيانات حسابك.", style = twText(10, FontWeight.Normal, 16), color = Tw.slate500)
+                        }
+                        androidx.compose.material3.Switch(checked = state.allowNetworkPromotion, onCheckedChange = viewModel::setAllowNetworkPromotion)
                     }
                 }
             }

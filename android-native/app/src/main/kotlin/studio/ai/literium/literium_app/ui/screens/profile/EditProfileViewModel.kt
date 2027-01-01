@@ -17,6 +17,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.model.UserRole
+import studio.ai.literium.literium_app.data.model.CreatorService
 import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
 import java.io.File
@@ -37,6 +38,12 @@ data class EditProfileUiState(
     val socialYoutube: String = "",
     val socialWhatsapp: String = "",
     val socialTelegram: String = "",
+    val creatorServices: List<CreatorService> = emptyList(),
+    val newServiceTitle: String = "",
+    val newServiceDescription: String = "",
+    val newServiceCategory: String = "",
+    val newServicePriceType: String = "quote",
+    val newServicePrice: String = "",
     val uploadConfigured: Boolean = false,
     val isUploadingAvatar: Boolean = false,
     val isSaving: Boolean = false,
@@ -98,13 +105,57 @@ class EditProfileViewModel(
             socialFacebook = user.socialLinks?.facebook ?: "",
             socialYoutube = user.socialLinks?.youtube ?: "",
             socialWhatsapp = user.socialLinks?.whatsapp ?: "",
-            socialTelegram = user.socialLinks?.telegram ?: ""
+            socialTelegram = user.socialLinks?.telegram ?: "",
+            creatorServices = user.creatorServices.orEmpty()
         )
     }
 
     fun onNameChange(v: String) { _state.value = _state.value.copy(name = v) }
     fun onBioChange(v: String) { _state.value = _state.value.copy(bio = v.take(BIO_MAX_LENGTH)) }
     fun onAvatarUrlChange(v: String) { _state.value = _state.value.copy(avatarUrl = v) }
+    fun onNewServiceTitleChange(v: String) { _state.value = _state.value.copy(newServiceTitle = v.take(80), error = null) }
+    fun onNewServiceDescriptionChange(v: String) { _state.value = _state.value.copy(newServiceDescription = v.take(500), error = null) }
+    fun onNewServiceCategoryChange(v: String) { _state.value = _state.value.copy(newServiceCategory = v.take(60), error = null) }
+    fun onNewServicePriceTypeChange(v: String) {
+        _state.value = _state.value.copy(newServicePriceType = if (v == "fixed") "fixed" else "quote", error = null)
+    }
+    fun onNewServicePriceChange(v: String) { _state.value = _state.value.copy(newServicePrice = v.take(16), error = null) }
+    fun addCreatorService() {
+        val current = _state.value
+        if (current.creatorServices.size >= 8) {
+            _state.value = current.copy(error = "يمكنك عرض 8 خدمات كحد أقصى.")
+            return
+        }
+        if (current.newServiceTitle.isBlank() || current.newServiceDescription.isBlank()) {
+            _state.value = current.copy(error = "اكتب اسم الخدمة ووصفاً واضحاً لها.")
+            return
+        }
+        val fixedPrice = if (current.newServicePriceType == "fixed") current.newServicePrice.toDoubleOrNull() else null
+        if (current.newServicePriceType == "fixed" && (fixedPrice == null || !fixedPrice.isFinite() || fixedPrice < 0.0 || fixedPrice > 100000.0)) {
+            _state.value = current.copy(error = "أدخل سعراً استرشادياً صحيحاً بين 0 و100000 دولار، أو اختر السعر بعد الاتفاق.")
+            return
+        }
+        val service = CreatorService(
+            id = java.util.UUID.randomUUID().toString(),
+            title = current.newServiceTitle.trim().take(80),
+            description = current.newServiceDescription.trim().take(500),
+            category = current.newServiceCategory.trim().take(60).ifBlank { null },
+            priceType = current.newServicePriceType,
+            price = fixedPrice,
+            active = true
+        )
+        _state.value = current.copy(
+            creatorServices = current.creatorServices + service,
+            newServiceTitle = "", newServiceDescription = "", newServiceCategory = "",
+            newServicePrice = "", newServicePriceType = "quote", error = null
+        )
+    }
+    fun toggleCreatorService(id: String) {
+        _state.value = _state.value.copy(creatorServices = _state.value.creatorServices.map { if (it.id == id) it.copy(active = !it.active) else it })
+    }
+    fun removeCreatorService(id: String) {
+        _state.value = _state.value.copy(creatorServices = _state.value.creatorServices.filterNot { it.id == id })
+    }
     fun onSocialChange(field: String, v: String) {
         _state.value = when (field) {
             "website" -> _state.value.copy(socialWebsite = v)
@@ -166,7 +217,8 @@ class EditProfileViewModel(
                 penName = if (role == UserRole.WRITER) s.name.trim() else null,
                 companyName = if (role == UserRole.ADVERTISER) s.name.trim() else null,
                 bio = s.bio.trim(),
-                avatarUrl = s.avatarUrl.trim()
+                avatarUrl = s.avatarUrl.trim(),
+                creatorServices = if (role == UserRole.WRITER) s.creatorServices else null
             )
             if (profileResult.isFailure) {
                 _state.value = _state.value.copy(isSaving = false, error = profileResult.exceptionOrNull()?.message ?: "تعذر حفظ التعديلات.")

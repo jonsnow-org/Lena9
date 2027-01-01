@@ -291,6 +291,7 @@ class ArticleRepository(
         "tags" to article.tags,
         "videoUrl" to article.videoUrl,
         "uploadedVideoUrl" to article.uploadedVideoUrl,
-        "sourceUrl" to article.sourceUrl
+        "sourceUrl" to article.sourceUrl,
+        "allowNetworkPromotion" to article.allowNetworkPromotion
     ).filterValues { it != null }
 }

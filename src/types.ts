@@ -14,7 +14,7 @@ export type PaymentMethod =
 
 export interface KycDetails {
   idType: string;
-  idNumber: string;
+  idNumber?: string;
   selfieUrl?: string;
   status: 'none' | 'pending' | 'verified' | 'rejected';
   submittedAt?: string;
@@ -28,8 +28,11 @@ export interface AiQuota {
   lastResetTime: string; // ISO string
   isSubscriber: boolean;
   plan: AiPlanType;
-  planLimit?: number; // -1 for unlimited or custom number
+  planLimit?: number; // 200 for monthly, -1 for unlimited annual
   planExpiresAt?: string;
+  /** Uses consumed during the currently paid subscription period. */
+  usedThisPeriod?: number;
+  periodStartTime?: string;
 }
 
 export interface SubscriptionPlan {
@@ -42,6 +45,16 @@ export interface SubscriptionPlan {
   aiLimitLabel: string;
   features: string[];
   popular?: boolean;
+}
+
+export interface CreatorService {
+  id: string;
+  title: string;
+  description: string;
+  category?: string;
+  priceType: 'fixed' | 'quote';
+  price?: number;
+  active: boolean;
 }
 
 export interface User {
@@ -70,6 +83,8 @@ export interface User {
     telegram?: string;
   };
   specialties?: string[];
+  /** خدمات الكاتب التي يعرضها طوعاً للعملاء. */
+  creatorServices?: CreatorService[];
   badges?: Array<{
     id: string;
     name: string;
@@ -318,6 +333,8 @@ export interface Article {
   /** رابط مرجعي/مصدر يُعرض داخل المقال كإحالة (وليس كوسيط عرض) — مثلاً
    *  رابط الدراسة أو الخبر الذي استند إليه الكاتب. */
   sourceUrl?: string;
+  /** موافقة صريحة على توزيع بيانات تعريف المقال فقط عبر قنوات Sham AI العامة. */
+  allowNetworkPromotion?: boolean;
 }
 
 export type PricingModel = 'fixed' | 'cpm' | 'cpc';

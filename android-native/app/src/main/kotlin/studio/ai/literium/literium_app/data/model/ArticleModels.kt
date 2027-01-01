@@ -59,7 +59,9 @@ data class Article(
      *  (unlike ad-creative video, which is capped at 60s). */
     var uploadedVideoUrl: String? = null,
     /** Reference/source link shown as a citation inside the article (not an embed medium). */
-    var sourceUrl: String? = null
+    var sourceUrl: String? = null,
+    /** Explicit author consent for metadata-only distribution via Sham AI channels. */
+    var allowNetworkPromotion: Boolean = false
 )
 
 /** The 15 supported categories + the generic fallback (spec §4.1). */

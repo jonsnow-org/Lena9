@@ -32,6 +32,7 @@ import {
   Search
 } from 'lucide-react';
 import { Article, ArticleCategory, User } from '../types';
+import { getAiAuthorizationHeader } from '../firebase';
 import { VideoUrlInput, VideoEmbed } from './VideoEmbed';
 import { MediaUploadInput } from './MediaUploadInput';
 import { VideoPlayer } from './VideoPlayer';
@@ -103,6 +104,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
   const [uploadedVideoUrl, setUploadedVideoUrl] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
   const [isLocked, setIsLocked] = useState(false);
+  const [allowNetworkPromotion, setAllowNetworkPromotion] = useState(false);
   const [lockedPrice, setLockedPrice] = useState<number>(3.0);
   const [tagsInput, setTagsInput] = useState('أدب, فكر, قراءات');
 
@@ -127,6 +129,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       setUploadedVideoUrl(initialArticle.uploadedVideoUrl || '');
       setSourceUrl(initialArticle.sourceUrl || '');
       setIsLocked(initialArticle.isLocked || false);
+      setAllowNetworkPromotion(initialArticle.allowNetworkPromotion === true);
       setLockedPrice(initialArticle.lockedPrice || 3.0);
       setTagsInput(
         Array.isArray(initialArticle.tags) ? initialArticle.tags.join(', ') : 'أدب, فكر, قراءات'
@@ -143,6 +146,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       setUploadedVideoUrl(savedDraft.uploadedVideoUrl || '');
       setSourceUrl(savedDraft.sourceUrl || '');
       setIsLocked(savedDraft.isLocked || false);
+      setAllowNetworkPromotion(savedDraft.allowNetworkPromotion === true);
       setLockedPrice(savedDraft.lockedPrice || 3.0);
       setTagsInput(
         Array.isArray(savedDraft.tags) ? savedDraft.tags.join(', ') : 'أدب, فكر, قراءات'
@@ -192,6 +196,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           uploadedVideoUrl,
           sourceUrl,
           isLocked,
+          allowNetworkPromotion,
           lockedPrice,
           tags: tagsInput.split(',').map((s) => s.trim()).filter(Boolean)
         };
@@ -204,13 +209,12 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
 
       return () => clearTimeout(timer);
     }
-  }, [draftKey, title, description, content, category, subCategory, featuredImage, videoUrl, uploadedVideoUrl, sourceUrl, isLocked, lockedPrice, tagsInput, initialArticle]);
+  }, [draftKey, title, description, content, category, subCategory, featuredImage, videoUrl, uploadedVideoUrl, sourceUrl, isLocked, allowNetworkPromotion, lockedPrice, tagsInput, initialArticle]);
   useEscapeToClose(onClose, isOpen);
 
   if (!isOpen) return null;
 
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
-  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : true;
 
   const handleAiAction = async (
     actionType:
@@ -231,14 +235,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       return;
     }
 
-    // 2. Quota check
-    if (isOutOfQuota) {
-      setAiErrorMessage('لقد استنفدت حد الاستخدام المجاني لليوم (10 استخدامات). اشترك في باقة Pro للمتابعة.');
-      onOpenSubscription();
-      return;
-    }
-
-    // 3. Deduct usage
+    // Quota is authoritative on the server; this callback only verifies authentication.
     const allowed = onConsumeAiQuota();
     if (!allowed) {
       onOpenSubscription();
@@ -259,20 +256,27 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/writing-assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': await getAiAuthorizationHeader() },
         signal: controller.signal,
         body: JSON.stringify({
           action: actionType,
           title,
           text: content || description,
-          category,
-          userId: currentUser.id,
-          isSubscriber: !!currentUser.aiQuota?.plan && currentUser.aiQuota.plan !== 'none',
-          plan: currentUser.aiQuota?.plan || 'none'
+          category
         })
       });
 
       const data = await res.json();
+      if (!res.ok && data.error === 'quota_exceeded') {
+        setAiErrorMessage(data.message || 'استنفدت الحصة المتاحة في باقتك الحالية.');
+        onOpenSubscription();
+        return;
+      }
+      if (!res.ok && data.error === 'auth_required') {
+        setAiErrorMessage(data.message || 'يرجى تسجيل الدخول أولاً.');
+        onOpenAuth();
+        return;
+      }
       if (res.ok && data.result) {
         setAiOutput(data.result);
       } else {
@@ -300,12 +304,6 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       return;
     }
 
-    if (isOutOfQuota) {
-      setAiErrorMessage('لقد استنفدت حد الاستخدام المجاني لليوم. اشترك في باقة Pro للمتابعة.');
-      onOpenSubscription();
-      return;
-    }
-
     if (!title && !content) {
       setAiErrorMessage('يرجى كتابة عنوان المقال أو جزء من محتواه أولاً لتوليد وسوم وسيو ملائم.');
       return;
@@ -321,17 +319,24 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/seo-generator', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': await getAiAuthorizationHeader() },
         body: JSON.stringify({
           title,
           content,
-          category,
-          userId: currentUser.id,
-          isSubscriber: !!currentUser.aiQuota?.plan && currentUser.aiQuota.plan !== 'none',
-          plan: currentUser.aiQuota?.plan || 'none'
+          category
         })
       });
       const data = await res.json();
+      if (!res.ok && data.error === 'quota_exceeded') {
+        setAiErrorMessage(data.message || 'استنفدت الحصة المتاحة في باقتك الحالية.');
+        onOpenSubscription();
+        return;
+      }
+      if (!res.ok && data.error === 'auth_required') {
+        setAiErrorMessage(data.message || 'يرجى تسجيل الدخول أولاً.');
+        onOpenAuth();
+        return;
+      }
       if (res.ok) {
         if (Array.isArray(data.tags) && data.tags.length > 0) {
           setTagsInput(data.tags.join(', '));
@@ -421,6 +426,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           uploadedVideoUrl: uploadedVideoUrl.trim() || undefined,
           sourceUrl: sourceUrl.trim() || undefined,
           isLocked,
+          allowNetworkPromotion,
           lockedPrice: isLocked ? Number(lockedPrice) : 0,
           tags: tagsArray.length > 0 ? tagsArray : ['أدب', 'ثقافة']
         },
@@ -533,6 +539,17 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           </div>
         )}
 
+        <section className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-5 py-3 space-y-2">
+          <div className="text-[11px] font-extrabold text-slate-600 dark:text-slate-300">أدوات Sham AI المساندة — افتحها في نافذة مستقلة</div>
+          <div className="flex flex-wrap gap-2">
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/writing-assistant" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">مساعد الكتابة العربي</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/text-analyzer" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">تلخيص وتحليل النصوص</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/image-optimizer" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">ضغط وتحسين الصور</a>
+            <a href="https://ttbik-gate.jonsnowx1r.workers.dev/free-tools/logo-generator" target="_blank" rel="noopener noreferrer" className="rounded-lg border border-sky-500/20 bg-white dark:bg-slate-900 px-3 py-2 text-[11px] font-bold text-sky-700 dark:text-sky-300">الشعارات النصية</a>
+          </div>
+          <p className="text-[10px] leading-5 text-slate-500 dark:text-slate-400">هذه الأدوات مستقلة ومجانية في Sham AI. لا تُرسل مسودة مقالك إليها تلقائياً؛ انسخ فقط النص الذي ترغب بمعالجته.</p>
+        </section>
+
         {/* AI Writing Suite Toolbar Bar */}
         <div className="px-5 py-2.5 bg-gradient-to-r from-brand-950/40 via-brand-950/30 to-slate-900 border-b border-brand-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-1.5 text-brand-300 font-bold">
@@ -613,9 +630,9 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           </div>
 
           <div className="text-[11px] text-slate-400 flex items-center gap-1">
-            <span>المتبقي اليوم:</span>
+            <span>{currentUser?.id === 'guest' ? 'حصة الزائر:' : quotaStats?.plan === 'monthly' ? 'المتبقي خلال الاشتراك:' : 'المتبقي اليوم:'}</span>
             <span className="font-bold text-brand-300">
-              {quotaStats?.isUnlimited ? '∞ غير محدود' : `${quotaStats?.remaining ?? 5}/5`}
+              {currentUser?.id === 'guest' ? 'تُحتسب عند الإرسال' : quotaStats?.isUnlimited ? '∞ غير محدود' : `${quotaStats?.remaining ?? 10}/${quotaStats?.limit ?? 10}`}
             </span>
           </div>
         </div>
@@ -924,6 +941,16 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
                     placeholder="https://example.com/source-article"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-hidden focus:border-teal-500 text-start"
                   />
+                </div>
+
+                <div className="pt-3 mt-1 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                  <label className="flex items-start gap-2.5 rounded-xl border border-teal-500/20 bg-teal-50/60 dark:bg-teal-950/20 p-3 cursor-pointer">
+                    <input type="checkbox" checked={allowNetworkPromotion} onChange={(e) => setAllowNetworkPromotion(e.target.checked)} className="mt-0.5 accent-teal-600" />
+                    <span>
+                      <span className="block text-xs font-extrabold text-slate-800 dark:text-slate-100">السماح بترويج المقال عبر قنوات Sham AI</span>
+                      <span className="mt-1 block text-[11px] leading-5 text-slate-600 dark:text-slate-300">عند التفعيل، يمكن نشر العنوان والملخص والصورة والرابط فقط على قنوات شام العامة. لا يُرسل نص المقال أو بيانات حسابك الخاصة، ويمكنك إلغاء الموافقة في أي وقت من تعديل المقال.</span>
+                    </span>
+                  </label>
                 </div>
 
                 {/* Preset image buttons */}

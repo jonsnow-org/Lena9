@@ -72,6 +72,7 @@ data class ArticleEditorUiState(
     val sourceUrl: String = "",
     val isLocked: Boolean = false,
     val lockedPrice: Double = 3.0,
+    val allowNetworkPromotion: Boolean = false,
     val tagsInput: String = "أدب, فكر, قراءات",
     val isUploadingImage: Boolean = false,
     val isUploadingVideo: Boolean = false,
@@ -154,6 +155,7 @@ class ArticleEditorViewModel(application: Application) : AndroidViewModel(applic
                             sourceUrl = article.sourceUrl ?: "",
                             isLocked = article.isLocked,
                             lockedPrice = article.lockedPrice ?: 3.0,
+                            allowNetworkPromotion = article.allowNetworkPromotion,
                             tagsInput = article.tags.joinToString(", ")
                         )
                     }
@@ -174,6 +176,7 @@ class ArticleEditorViewModel(application: Application) : AndroidViewModel(applic
     fun setTagsInput(v: String) { _uiState.value = _uiState.value.copy(tagsInput = v) }
     fun setLocked(v: Boolean) { _uiState.value = _uiState.value.copy(isLocked = v) }
     fun setLockedPrice(v: Double) { _uiState.value = _uiState.value.copy(lockedPrice = v) }
+    fun setAllowNetworkPromotion(v: Boolean) { _uiState.value = _uiState.value.copy(allowNetworkPromotion = v) }
     fun selectPresetCover(url: String) { _uiState.value = _uiState.value.copy(featuredImage = url) }
 
     /** Wraps the current selection in [openTag]/[closeTag] (e.g. `"<b>"`/`"</b>"`), or — with no
@@ -258,16 +261,12 @@ class ArticleEditorViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             try {
                 val response = NetworkModule.api.writingAssistant(
-                    AiWritingAssistantRequest(
+                    authorization = NetworkModule.authorizationHeader(),
+                    body = AiWritingAssistantRequest(
                         action = action,
                         text = _uiState.value.content.text.ifBlank { _uiState.value.description },
                         title = _uiState.value.title,
-                        category = _uiState.value.category,
-                        userId = user?.id,
-                        // `user` is nullable here (unlike generateAiSeo(), which early-returns on
-                        // null) — both safe calls below are load-bearing, not stylistic.
-                        isSubscriber = user?.aiQuota?.plan != null && user?.aiQuota?.plan != "none",
-                        plan = user?.aiQuota?.plan ?: "none"
+                        category = _uiState.value.category
                     )
                 )
                 _uiState.value = _uiState.value.copy(isAiLoading = false, aiOutput = response.result)
@@ -322,13 +321,11 @@ class ArticleEditorViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             try {
                 val response = NetworkModule.api.seoGenerator(
-                    AiSeoGeneratorRequest(
+                    authorization = NetworkModule.authorizationHeader(),
+                    body = AiSeoGeneratorRequest(
                         title = _uiState.value.title,
                         content = _uiState.value.content.text,
-                        category = _uiState.value.category,
-                        userId = user.id,
-                        isSubscriber = user.aiQuota?.plan != null && user.aiQuota?.plan != "none",
-                        plan = user.aiQuota?.plan ?: "none"
+                        category = _uiState.value.category
                     )
                 )
                 var next = _uiState.value.copy(isSeoLoading = false, seoSuccess = "تم توليد الوسوم والوصف والتصنيف بنجاح!")
@@ -376,6 +373,7 @@ class ArticleEditorViewModel(application: Application) : AndroidViewModel(applic
             sourceUrl = state.sourceUrl.trim().ifBlank { null },
             isLocked = state.isLocked,
             lockedPrice = if (state.isLocked) state.lockedPrice else 0.0,
+            allowNetworkPromotion = state.allowNetworkPromotion,
             tags = tags.ifEmpty { listOf("أدب", "ثقافة") },
             status = status,
             readingTimeMinutes = (state.wordCount / 200).coerceAtLeast(1).toLong()

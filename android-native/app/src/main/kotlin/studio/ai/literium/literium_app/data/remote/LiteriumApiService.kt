@@ -36,9 +36,9 @@ interface LiteriumApiService {
 
     // ---- AI ----
 
-    /** No auth header; server derives everything from [AiChatRequest.userId]. */
+    /** The server verifies Firebase identity and charges quota atomically. */
     @POST("/api/ai/chat")
-    suspend fun aiChat(@Body body: AiChatRequest): AiChatResponse
+    suspend fun aiChat(@Header("Authorization") authorization: String, @Body body: AiChatRequest): AiChatResponse
 
     /** Requires `Authorization: Bearer <idToken>` — the only AI endpoint that actually verifies the caller. */
     @POST("/api/ai/generate-image")
@@ -47,13 +47,13 @@ interface LiteriumApiService {
         @Body body: AiGenerateImageRequest
     ): AiGenerateImageResponse
 
-    /** No auth header; server derives everything from [AiWritingAssistantRequest.userId]. */
+    /** The server verifies Firebase identity and charges quota atomically. */
     @POST("/api/ai/writing-assistant")
-    suspend fun writingAssistant(@Body body: AiWritingAssistantRequest): AiWritingAssistantResponse
+    suspend fun writingAssistant(@Header("Authorization") authorization: String, @Body body: AiWritingAssistantRequest): AiWritingAssistantResponse
 
-    /** No auth header; server derives everything from [AiSeoGeneratorRequest.userId]. */
+    /** The server verifies Firebase identity and charges quota atomically. */
     @POST("/api/ai/seo-generator")
-    suspend fun seoGenerator(@Body body: AiSeoGeneratorRequest): AiSeoGeneratorResponse
+    suspend fun seoGenerator(@Header("Authorization") authorization: String, @Body body: AiSeoGeneratorRequest): AiSeoGeneratorResponse
 
     // ---- Articles ----
 

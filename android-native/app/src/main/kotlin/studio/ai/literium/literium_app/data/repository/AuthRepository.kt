@@ -11,6 +11,7 @@ import studio.ai.literium.literium_app.data.firebase.FirestoreCollections
 import studio.ai.literium.literium_app.data.firebase.PlatformConstants
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.model.UserRole
+import studio.ai.literium.literium_app.data.model.CreatorService
 import java.time.Instant
 
 /**
@@ -287,7 +288,8 @@ class AuthRepository(
         penName: String? = null,
         companyName: String? = null,
         bio: String? = null,
-        avatarUrl: String? = null
+        avatarUrl: String? = null,
+        creatorServices: List<CreatorService>? = null
     ): Result<Unit> = safeCall {
         val updates = buildMap<String, Any> {
             if (!fullName.isNullOrBlank()) put("fullName", fullName.trim())
@@ -295,6 +297,20 @@ class AuthRepository(
             if (companyName != null) put("companyName", companyName.trim())
             if (bio != null) put("bio", bio.trim())
             if (!avatarUrl.isNullOrBlank()) put("avatarUrl", avatarUrl.trim())
+            if (creatorServices != null) {
+                require(creatorServices.size <= 8) { "يمكنك عرض 8 خدمات كحد أقصى." }
+                put("creatorServices", creatorServices.map { service ->
+                    mapOf(
+                        "id" to service.id.take(64),
+                        "title" to service.title.trim().take(80),
+                        "description" to service.description.trim().take(500),
+                        "category" to (service.category?.trim()?.take(60) ?: ""),
+                        "priceType" to if (service.priceType == "fixed") "fixed" else "quote",
+                        "price" to (service.price?.coerceIn(0.0, 100000.0) ?: 0.0),
+                        "active" to service.active
+                    )
+                })
+            }
         }
         if (updates.isNotEmpty()) usersCol.document(userId).update(updates).await()
         Unit

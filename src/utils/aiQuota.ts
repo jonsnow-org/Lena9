@@ -166,12 +166,13 @@ export function getRemainingAiUses(quota?: AiQuota): {
   }
 
   if (active.isSubscriber && active.plan === 'monthly') {
-    const monthlyLimit = active.planLimit || 200;
-    const remaining = Math.max(0, monthlyLimit - active.usedToday);
+    const monthlyLimit = Math.min(200, Math.max(1, active.planLimit || 200));
+    const monthlyUsed = Math.max(0, active.usedThisPeriod || 0);
+    const remaining = Math.max(0, monthlyLimit - monthlyUsed);
     return {
       remaining,
       isUnlimited: false,
-      usedToday: active.usedToday,
+      usedToday: monthlyUsed,
       limit: monthlyLimit,
       hoursUntilReset,
       plan: active.plan,
@@ -214,10 +215,9 @@ export function consumeAiQuota(user: User): {
     };
   }
 
-  const updatedQuota: AiQuota = {
-    ...currentQuota,
-    usedToday: currentQuota.usedToday + 1
-  };
+  const updatedQuota: AiQuota = currentQuota.isSubscriber && currentQuota.plan === 'monthly'
+    ? { ...currentQuota, usedThisPeriod: Math.max(0, currentQuota.usedThisPeriod || 0) + 1 }
+    : { ...currentQuota, usedToday: currentQuota.usedToday + 1 };
 
   const newStats = getRemainingAiUses(updatedQuota);
 
@@ -251,10 +251,9 @@ export function consumeAiUsage(quota?: AiQuota): {
     };
   }
 
-  const updatedQuota: AiQuota = {
-    ...currentQuota,
-    usedToday: currentQuota.usedToday + 1
-  };
+  const updatedQuota: AiQuota = currentQuota.isSubscriber && currentQuota.plan === 'monthly'
+    ? { ...currentQuota, usedThisPeriod: Math.max(0, currentQuota.usedThisPeriod || 0) + 1 }
+    : { ...currentQuota, usedToday: currentQuota.usedToday + 1 };
 
   const newStats = getRemainingAiUses(updatedQuota);
 
@@ -290,6 +289,8 @@ export function applySubscriptionUpgrade(
     isSubscriber: true,
     plan: planId,
     planLimit: planId === 'monthly' ? 200 : -1,
+    usedThisPeriod: 0,
+    periodStartTime: now.toISOString(),
     planExpiresAt: expiresAt.toISOString()
   };
 }
@@ -314,6 +315,8 @@ export function applyAiSubscription(user: User, planId: 'monthly' | 'annual'): U
     isSubscriber: true,
     plan: planId,
     planLimit: planId === 'monthly' ? 200 : -1,
+    usedThisPeriod: 0,
+    periodStartTime: now.toISOString(),
     planExpiresAt: expiresAt.toISOString()
   };
 

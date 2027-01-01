@@ -18,8 +18,9 @@ import {
   Clock
 } from 'lucide-react';
 import { User } from '../types';
+import { getAiAuthorizationHeader } from '../firebase';
 import { getRemainingAiUses } from '../utils/aiQuota';
-import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
+import { WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 
 interface AiAssistantModalProps {
@@ -48,8 +49,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   currentUser,
   onOpenAuth,
   onOpenSubscription,
-  onConsumeAiQuota,
-  guestIdentityUid
+  onConsumeAiQuota
 }) => {
   const [messages, setMessages] = useState<Message[]>([
     {
@@ -76,7 +76,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const userRole = currentUser?.role || 'reader';
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
-  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : true;
+  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : false;
 
   const handleSend = async (customPrompt?: string) => {
     if (!currentUser) {
@@ -84,20 +84,11 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       return;
     }
 
-    if (isOutOfQuota) {
-      onOpenSubscription();
-      return;
-    }
-
     const textToSend = customPrompt || inputText;
     if (!textToSend.trim() || isLoading) return;
 
-    // Deduct quota locally and verify
-    const allowed = onConsumeAiQuota();
-    if (!allowed) {
-      onOpenSubscription();
-      return;
-    }
+    // The server verifies identity and consumes quota atomically.
+    if (!onConsumeAiQuota()) return;
 
     const userMsg: Message = {
       id: `usr_${Date.now()}`,
@@ -113,26 +104,25 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: textToSend,
-          userRole,
-          language: 'ar',
-          userId: currentUser.id !== 'guest' ? currentUser.id : guestIdentityUid || 'guest',
-          isSubscriber: quotaStats?.isSubscriber,
-          plan: quotaStats?.plan
-        })
+        headers: { 'Content-Type': 'application/json', 'Authorization': await getAiAuthorizationHeader() },
+        body: JSON.stringify({ prompt: textToSend, userRole, language: 'ar' })
       });
 
       const data = await res.json();
-      if (!res.ok && data.error === 'quota_exceeded') {
-        const errorMsg: Message = {
+      if (!res.ok) {
+        const errorText = data.message || (data.error === 'quota_exceeded'
+          ? 'استنفدت الحصة المتاحة في باقتك الحالية.'
+          : data.error === 'auth_required'
+            ? 'انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مجدداً.'
+            : 'تعذر تنفيذ الطلب الذكي حالياً.');
+        setMessages((prev) => [...prev, {
           id: `ai_${Date.now()}`,
           sender: 'ai',
-          text: '⚠️ لقد استنفدت حد الاستخدام المجاني المخصص لك لليوم (10 استخدامات). يرجى الترقية إلى إحدى باقات Pro للاستمرار في المحادثة غير المحدودة.',
+          text: `⚠️ ${errorText}`,
           timestamp: new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
-        };
-        setMessages((prev) => [...prev, errorMsg]);
+        }]);
+        if (data.error === 'quota_exceeded') onOpenSubscription();
+        if (data.error === 'auth_required') onOpenAuth();
         return;
       }
 
@@ -144,15 +134,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       };
       setMessages((prev) => [...prev, aiReply]);
     } catch {
-      const fallbackMsg: Message = {
+      const errorMsg: Message = {
         id: `ai_${Date.now()}`,
         sender: 'ai',
-        text: WRITER_MONETIZATION_ENABLED
-          ? `يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد بربح ${REVENUE_SHARES.IN_ARTICLE_ADS.WRITER_PERCENT}% من الإعلانات و${REVENUE_SHARES.LOCKED_ARTICLES.WRITER_PERCENT}% من المقالات المقفولة، أو إطلاق حملة إعلانية كمعلن.`
-          : 'يسرني مساعدتك في منصة ليتيريوم! يمكنك استكشاف المقالات، كتابة مقال جديد، أو إطلاق حملة إعلانية كمعلن.',
+        text: 'تعذر الاتصال بخدمة الذكاء الاصطناعي. لم تُسجّل نتيجة ناجحة لهذا الطلب؛ تحقق من الاتصال وحاول مجدداً.',
         timestamp: 'الآن'
       };
-      setMessages((prev) => [...prev, fallbackMsg]);
+      setMessages((prev) => [...prev, errorMsg]);
     } finally {
       setIsLoading(false);
     }
@@ -201,6 +189,13 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       {quotaStats.plan === 'annual'
                         ? 'مشترك VIP السنوي (استخدام غير محدود)'
                         : `مشترك Pro (متبقي ${quotaStats.remaining} استخدام شهري)`}
+                    </span>
+                  </>
+                ) : currentUser.id === 'guest' ? (
+                  <>
+                    <Zap className="w-3.5 h-3.5 text-teal-300" />
+                    <span className="text-slate-200 text-[11px]">
+                      حصة الزائر تُحتسب بأمان عند إرسال الطلب
                     </span>
                   </>
                 ) : (
@@ -337,7 +332,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
                   <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
                   <span className="text-[11px]">
-                    استنفدت الـ 10 استخدامات المجانية لليوم. ترقية الباقة تمنحك استخداماً فورياً غير محدود.
+                    استنفدت الحصة الظاهرة في حسابك. راجع تفاصيل باقتك أو قم بالترقية للمتابعة.
                   </span>
                 </div>
                 <button
@@ -362,18 +357,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <input
                   type="text"
                   value={inputText}
-                  disabled={isOutOfQuota || isLoading}
+                  disabled={isLoading}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder={
-                    isOutOfQuota
-                      ? 'انتهت الاستخدامات المجانية لليوم. يرجى الترقية للمتابعة...'
-                      : 'اكتب استفسارك هنا وسيجيبك المساعد فوراً...'
+                    'اكتب استفسارك هنا وسيجيبك المساعد فوراً...'
                   }
                   className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm outline-hidden focus:border-teal-500 disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  disabled={!inputText.trim() || isLoading || isOutOfQuota}
+                  disabled={!inputText.trim() || isLoading}
                   className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs"
                 >
                   <span>إرسال</span>

@@ -477,6 +477,25 @@ export const WriterProfileView: React.FC<WriterProfileViewProps> = ({
               )}
             </div>
           </div>
+          {writer.creatorServices?.some((service) => service.active) && (
+            <section className="rounded-2xl border border-teal-500/20 bg-teal-50/60 dark:bg-teal-950/20 p-4 space-y-3">
+              <div><h3 className="font-extrabold text-base text-slate-900 dark:text-white">خدمات الكاتب</h3><p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">اطلب تنفيذ خدمة عبر سوق المهنيين في Sham AI. الطلب والحجز والتسوية تتم هناك، ولا يُخصم أي رصيد من Literium.</p></div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {writer.creatorServices.filter((service) => service.active).map((service) => (
+                  <div key={service.id} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3">
+                    <div className="font-bold text-sm text-slate-900 dark:text-white">{service.title}</div>
+                    {service.category && <div className="mt-1 text-[10px] font-bold text-teal-700 dark:text-teal-300">{service.category}</div>}
+                    <p className="mt-2 text-xs leading-5 text-slate-600 dark:text-slate-300">{service.description}</p>
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-teal-700 dark:text-teal-300">{service.priceType === 'quote' ? 'السعر بالاتفاق' : 'سعر استرشادي: ' + Number(service.price || 0).toFixed(2) + ' USD'}</span>
+                      <a href="https://t.me/Saragptbotbot?start=work" target="_blank" rel="noopener noreferrer" className="rounded-lg bg-teal-600 px-3 py-2 text-[11px] font-bold text-white hover:bg-teal-700">افتح سوق المهنيين</a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">بعد فتح قسم العمل اختر «عن مهني» وابحث باسم الكاتب أو تخصصه. السعر المعروض استرشادي، ولا يُنشأ طلب حجز باسم الكاتب تلقائياً حتى يربط حسابه في Jobs بحساب Literium.</p>
+            </section>
+          )}
           <AdTickerBar slotId="writer_about" campaigns={campaigns} viewerId={currentUserId} externalPriority minHeightPx={56} />
         </div>
       )}

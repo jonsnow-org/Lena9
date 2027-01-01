@@ -3,6 +3,7 @@ package studio.ai.literium.literium_app.data.repository
 import studio.ai.literium.literium_app.data.firebase.PlatformConstants
 import studio.ai.literium.literium_app.data.model.AiPlanType
 import studio.ai.literium.literium_app.data.model.AiQuota
+import studio.ai.literium.literium_app.data.model.CreatorService
 import studio.ai.literium.literium_app.data.model.KycDetails
 import studio.ai.literium.literium_app.data.model.Presence
 import studio.ai.literium.literium_app.data.model.SocialLinks
@@ -108,11 +109,26 @@ internal fun mapFirestoreUserDocument(id: String, data: Map<String, Any?>): User
             isSubscriber = aiQuotaMap["isSubscriber"] as? Boolean ?: false,
             plan = aiQuotaMap["plan"] as? String ?: AiPlanType.NONE,
             planLimit = (aiQuotaMap["planLimit"] as? Number)?.toLong(),
+            usedThisPeriod = (aiQuotaMap["usedThisPeriod"] as? Number)?.toLong() ?: 0L,
+            periodStartTime = aiQuotaMap["periodStartTime"] as? String,
             planExpiresAt = aiQuotaMap["planExpiresAt"] as? String
         )
     } else {
         AiQuota(freeDailyLimit = 10, usedToday = 0, lastResetTime = Instant.now().toString(), isSubscriber = false, plan = AiPlanType.NONE)
     }
+
+    val creatorServices = (data["creatorServices"] as? List<*>)?.mapNotNull { raw ->
+        val service = raw as? Map<*, *> ?: return@mapNotNull null
+        CreatorService(
+            id = service["id"] as? String ?: "",
+            title = (service["title"] as? String ?: "").take(80),
+            description = (service["description"] as? String ?: "").take(500),
+            category = (service["category"] as? String)?.take(60),
+            priceType = if (service["priceType"] == "fixed") "fixed" else "quote",
+            price = (service["price"] as? Number)?.toDouble()?.coerceIn(0.0, 100000.0),
+            active = service["active"] == true
+        )
+    }?.take(8).orEmpty()
 
     @Suppress("UNCHECKED_CAST")
     val presenceMap = data["presence"] as? Map<String, Any?>
@@ -138,6 +154,7 @@ internal fun mapFirestoreUserDocument(id: String, data: Map<String, Any?>): User
         companyIndustry = str("companyIndustry"),
         companyWebsite = str("companyWebsite"),
         specialties = stringList("specialties"),
+        creatorServices = creatorServices,
         isVerified = bool("isVerified") ?: (role == UserRole.ADMIN),
         isKycVerified = bool("isKycVerified"),
         isBanned = bool("isBanned"),

@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { getAiAuthorizationHeader } from '../firebase';
 import { User } from '../types';
 
 export interface GenerateImageParams {
@@ -28,21 +28,13 @@ export async function requestAiImageGeneration(
   const { prompt, style = 'oil_painting', aspectRatio = '16:9', user } = params;
 
   try {
-    let token: string | undefined;
-    if (auth.currentUser) {
-      try {
-        token = await auth.currentUser.getIdToken();
-      } catch {
-        // Continue with user object info
-      }
-    }
-
+    // The shared helper creates/uses an anonymous Firebase session for
+    // visitors and always returns a verified bearer token.
+    const authorization = await getAiAuthorizationHeader();
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      Authorization: authorization
     };
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
 
     // ملاحظة: لا يُرسَل userId/userEmail بعد الآن — السيرفر يشتق هوية
     // المستخدم من توكن Firebase الحقيقي في الترويسة فقط (verifyRequestAuth)،
@@ -67,6 +59,7 @@ export async function requestAiImageGeneration(
     return {
       success: true,
       imageUrl: data.imageUrl,
+      isAiGenerated: data.isAiGenerated,
       charged: data.charged,
       cost: data.cost,
       remainingFreeUses: data.remainingFreeUses,

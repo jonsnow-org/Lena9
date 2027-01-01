@@ -276,6 +276,29 @@ fun WriterProfileScreen(navController: NavController, userId: String) {
                         l?.instagram?.takeIf { it.isNotBlank() }?.let { LinkRow(Lu.Instagram, "إنستغرام", Color(0xFFEC4899), if (dark) Tw.slate300 else Tw.slate700) { open(it) } }
                     }
                 }
+                writer.creatorServices.orEmpty().filter { it.active }.take(8).let { services ->
+                    if (services.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(cardBg).border(1.dp, cardBorder, RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("خدمات الكاتب", style = twText(15, FontWeight.Bold, 22), color = if (dark) Tw.white else Tw.slate900)
+                            services.forEach { service ->
+                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(btnBg).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(service.title, style = twText(12, FontWeight.Bold, 18), color = if (dark) Tw.white else Tw.slate900)
+                                    Text(service.description, style = twText(10, FontWeight.Normal, 16), color = if (dark) Tw.slate300 else Tw.slate600)
+                                    service.category?.takeIf { it.isNotBlank() }?.let { Text(it, style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600) }
+                                    if (service.priceType == "fixed") {
+                                        Text("سعر استرشادي: " + "$" + "%.2f".format(service.price), style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600)
+                                    } else {
+                                        Text("السعر بعد الاتفاق", style = twText(10, FontWeight.Bold, 14), color = if (dark) Tw.teal300 else Tw.teal600)
+                                    }
+                                }
+                            }
+                            Text("افتح سوق المهنيين وابحث باسم الكاتب أو تخصصه. الربط المباشر بالحساب والحجز الآلي لم يفعّلا بعد.", style = twText(10, FontWeight.Normal, 16), color = Tw.slate500)
+                            Row(Modifier.clip(RoundedCornerShape(12.dp)).background(Tw.teal600).twClickable { open("https://t.me/Saragptbotbot?start=work") }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("افتح سوق المهنيين", style = twText(11, FontWeight.Bold, 16), color = Tw.white)
+                            }
+                        }
+                    }
+                }
                 AdTickerBar(slotId = "writer_about", externalPriority = true, minHeightDp = 56.dp, modifier = Modifier.fillMaxWidth())
             }
         }
