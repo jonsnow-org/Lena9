@@ -383,6 +383,7 @@ async function finalizeDeposit(
     const ledgerSnap = await tx.get(ledgerRef);
 
     let hashClaimRef: DocumentReference | null = null;
+    let hashClaimExists = false;
     if (request.method === 'usdt_crypto') {
       const hash = String(request.reference || '').trim().toLowerCase().replace(/^0x/, '');
       if (!verification || verification.status !== 'verified' || !TX_HASH.test(hash)) {
@@ -392,16 +393,22 @@ async function finalizeDeposit(
       verifiedUsdtBlockTimeMs = verification.blockTimeMs || null;
       hashClaimRef = db.collection('paymentHashClaims').doc(hash);
       const claimSnap = await tx.get(hashClaimRef);
+      hashClaimExists = claimSnap.exists;
       if (claimSnap.exists && String(claimSnap.data()?.requestId || '') !== requestId) {
         result = { ok: false, reason: 'transaction_hash_already_used' }; return;
-      }
-      if (!claimSnap.exists) {
-        tx.create(hashClaimRef, { requestId, userId, method: 'usdt_crypto', createdAt: now });
       }
     }
 
     if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
     if (ledgerSnap.exists) { result = { ok: false, reason: 'ledger_conflict' }; return; }
+
+    // Do not claim a transaction hash until every other settlement precondition
+    // has passed. Firestore commits writes even when the callback returns a
+    // business-level failure result, so staging this earlier could strand a
+    // valid TXID without crediting the user's wallet.
+    if (hashClaimRef && !hashClaimExists) {
+      tx.create(hashClaimRef, { requestId, userId, method: 'usdt_crypto', createdAt: now });
+    }
 
     // For USDT-TRC20, credit the confirmed on-chain amount, not merely the
     // requested amount. This preserves any verified overpayment for the user
