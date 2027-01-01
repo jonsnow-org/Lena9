@@ -56,7 +56,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Gradle 8.9
+        run: |
+          curl -fsSL "https://services.gradle.org/distributions/gradle-8.9-bin.zip" -o "$RUNNER_TEMP/gradle-8.9-bin.zip"
+          unzip -q "$RUNNER_TEMP/gradle-8.9-bin.zip" -d "$RUNNER_TEMP"
       - name: Install Android command-line tools and API 36
         run: |
           SDK_ROOT="$RUNNER_TEMP/android-sdk"
@@ -73,4 +76,4 @@ jobs:
           sdkmanager --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
       - name: Compile native Android app
         working-directory: android-native
-        run: ./gradlew :app:compileDebugKotlin
+        run: "$RUNNER_TEMP/gradle-8.9/bin/gradle" :app:compileDebugKotlin --no-daemon
