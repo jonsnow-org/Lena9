@@ -111,6 +111,12 @@ class AiAssistantViewModel(
 
         viewModelScope.launch {
             val result = runCatching {
+                // Preserve the web guest experience: obtain a Firebase anonymous
+                // identity when no registered session exists, then let the server
+                // enforce the visitor's independent daily quota.
+                if (authRepository.currentFirebaseUser == null) {
+                    authRepository.ensureGuestIdentity().getOrThrow()
+                }
                 api.aiChat(
                     authorization = NetworkModule.authorizationHeader(),
                     body = AiChatRequest(prompt = prompt, language = "ar")
