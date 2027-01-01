@@ -50,6 +50,7 @@ data class User(
     var aiQuota: AiQuota? = null,
     var socialLinks: SocialLinks? = null,
     var specialties: List<String>? = null,
+    var creatorServices: List<CreatorService>? = null,
     var badges: List<UserBadge>? = null,
     var rating: Double? = null,
     var followersCount: Long = 0,
@@ -126,15 +127,27 @@ object KycStatus {
  * server restart); only the *lifetime* free-image count
  * ([User.freeImagesUsedTotal]) is persisted in Firestore.
  */
+data class CreatorService(
+    var id: String = "",
+    var title: String = "",
+    var description: String = "",
+    var category: String? = null,
+    var priceType: String = "quote",
+    var price: Double? = null,
+    var active: Boolean = true
+)
+
 data class AiQuota(
     /** Default 10. */
     var freeDailyLimit: Long = 10,
     var usedToday: Long = 0,
+    var usedThisPeriod: Long = 0,
+    var periodStartTime: String? = null,
     /** ISO string. */
     var lastResetTime: String = "",
     var isSubscriber: Boolean = false,
     var plan: String = AiPlanType.NONE,
-    /** -1 for unlimited, or a custom number. */
+    /** 200 per monthly subscription term, -1 for annual unlimited. */
     var planLimit: Long? = null,
     var planExpiresAt: String? = null
 )

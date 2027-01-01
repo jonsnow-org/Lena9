@@ -14,7 +14,6 @@ import studio.ai.literium.literium_app.data.remote.AiChatRequest
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
 import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
-import studio.ai.literium.literium_app.data.repository.WalletRepository
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -38,25 +37,13 @@ data class AiQuotaStats(
 private const val DEFAULT_FREE_DAILY_LIMIT = 10L
 
 /**
- * Backs [AiAssistantScreen] — Compose port of `AiAssistantModal.tsx`. Talks
- * to `POST /api/ai/chat` via [LiteriumApiService.aiChat] exactly per its
- * documented shape: no `Authorization` header, the server derives
- * everything from [AiChatRequest.userId] instead (see that method's KDoc).
- *
- * Quota bookkeeping note (see [AiQuota]'s own file KDoc): the *daily chat*
- * quota is server-side, in-memory only — there is no `GET` endpoint to read
- * a live count before sending. This mirrors the source's own approach: an
- * optimistic local estimate seeded from the user's persisted [AiQuota]
- * (with the same 24h-rolling-reset rule `checkAndRefreshQuota`/
- * `getRemainingAiUses` implement in `src/utils/aiQuota.ts`, ported locally
- * here rather than left unbuilt), persisted back to Firestore after each
- * send via [WalletRepository.updateUserAiQuota] so the count survives
- * across app sessions/devices the same way the web client's local state do
- * once written back.
+ * Backs [AiAssistantScreen] — Compose port of `AiAssistantModal.tsx`.
+ * The Firebase ID token is sent to the API; the server verifies identity,
+ * enforces quota and persists usage atomically. This client never writes
+ * AI quota fields to Firestore.
  */
 class AiAssistantViewModel(
     private val authRepository: AuthRepository = AuthRepository(),
-    private val walletRepository: WalletRepository = WalletRepository(),
     private val api: LiteriumApiService = NetworkModule.api
 ) : ViewModel() {
 
@@ -88,9 +75,10 @@ class AiAssistantViewModel(
             return AiQuotaStats(remaining = 9999, isUnlimited = true, usedToday = quota.usedToday.toInt(), limit = 9999, plan = quota.plan, isSubscriber = true)
         }
         if (quota.isSubscriber && quota.plan == "monthly") {
-            val limit = (quota.planLimit ?: 200L)
-            val remaining = maxOf(0L, limit - quota.usedToday)
-            return AiQuotaStats(remaining.toInt(), false, quota.usedToday.toInt(), limit.toInt(), quota.plan, true)
+            val limit = (quota.planLimit ?: 200L).coerceIn(1L, 200L)
+            val used = quota.usedThisPeriod
+            val remaining = maxOf(0L, limit - used)
+            return AiQuotaStats(remaining.toInt(), false, used.toInt(), limit.toInt(), quota.plan, true)
         }
         val limit = if (quota.freeDailyLimit > 0) quota.freeDailyLimit else DEFAULT_FREE_DAILY_LIMIT
         val remaining = maxOf(0L, limit - quota.usedToday)
@@ -107,13 +95,11 @@ class AiAssistantViewModel(
         existing.planExpiresAt?.let { expiresAt ->
             runCatching { Instant.parse(expiresAt) }.getOrNull()?.let { if (now.isAfter(it)) { isSubscriber = false; plan = "none" } }
         }
+        if (isSubscriber && plan == "monthly") return existing.copy(isSubscriber = true, plan = plan)
         val lastReset = runCatching { Instant.parse(existing.lastResetTime) }.getOrDefault(now)
         val hoursPassed = ChronoUnit.MINUTES.between(lastReset, now) / 60.0
-        return if (hoursPassed >= 24) {
-            existing.copy(isSubscriber = isSubscriber, plan = plan, usedToday = 0, lastResetTime = now.toString())
-        } else {
-            existing.copy(isSubscriber = isSubscriber, plan = plan)
-        }
+        return if (hoursPassed >= 24) existing.copy(isSubscriber = isSubscriber, plan = plan, usedToday = 0, lastResetTime = now.toString())
+        else existing.copy(isSubscriber = isSubscriber, plan = plan)
     }
 
     fun sendMessage(prompt: String, user: User) {
@@ -126,22 +112,10 @@ class AiAssistantViewModel(
         _isLoading.value = true
 
         viewModelScope.launch {
-            // Optimistically consume one use and persist it — matches source's onConsumeAiQuota,
-            // which deducts locally before the network call rather than waiting on the response.
-            val refreshed = refreshedQuota(user.aiQuota)
-            val updatedQuota = refreshed.copy(usedToday = refreshed.usedToday + 1)
-            walletRepository.updateUserAiQuota(user.id, updatedQuota)
-
             val result = runCatching {
                 api.aiChat(
-                    AiChatRequest(
-                        prompt = prompt,
-                        userRole = user.role,
-                        language = "ar",
-                        userId = user.id,
-                        isSubscriber = stats.isSubscriber,
-                        plan = stats.plan
-                    )
+                    authorization = NetworkModule.authorizationHeader(),
+                    body = AiChatRequest(prompt = prompt, language = "ar")
                 )
             }
             val replyText = result.fold(

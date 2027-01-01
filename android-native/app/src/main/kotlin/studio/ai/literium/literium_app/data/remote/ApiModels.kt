@@ -35,14 +35,7 @@ data class HealthResponse(
 // ---- AI: chat ----
 
 @Serializable
-data class AiChatRequest(
-    val prompt: String,
-    val userRole: String? = null,
-    val language: String? = null,
-    val userId: String? = null,
-    val isSubscriber: Boolean? = null,
-    val plan: String? = null
-)
+data class AiChatRequest(val prompt: String, val language: String? = null)
 
 @Serializable
 data class AiChatResponse(
@@ -83,10 +76,7 @@ data class AiWritingAssistantRequest(
     val action: String,
     val text: String? = null,
     val title: String? = null,
-    val category: String? = null,
-    val userId: String? = null,
-    val isSubscriber: Boolean? = null,
-    val plan: String? = null
+    val category: String? = null
 )
 
 @Serializable
@@ -101,10 +91,7 @@ data class AiWritingAssistantResponse(
 data class AiSeoGeneratorRequest(
     val title: String? = null,
     val content: String? = null,
-    val category: String? = null,
-    val userId: String? = null,
-    val isSubscriber: Boolean? = null,
-    val plan: String? = null
+    val category: String? = null
 )
 
 @Serializable
