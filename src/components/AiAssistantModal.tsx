@@ -76,6 +76,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
 
   const userRole = currentUser?.role || 'reader';
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
+  const isOutOfQuota = quotaStats ? !quotaStats.isUnlimited && quotaStats.remaining <= 0 : false;
 
   const handleSend = async (customPrompt?: string) => {
     if (!currentUser) {
@@ -349,18 +350,16 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                 <input
                   type="text"
                   value={inputText}
-                  disabled={isOutOfQuota || isLoading}
+                  disabled={isLoading}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder={
-                    isOutOfQuota
-                      ? 'انتهت الاستخدامات المجانية لليوم. يرجى الترقية للمتابعة...'
-                      : 'اكتب استفسارك هنا وسيجيبك المساعد فوراً...'
+                    'اكتب استفسارك هنا وسيجيبك المساعد فوراً...'
                   }
                   className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs sm:text-sm outline-hidden focus:border-teal-500 disabled:opacity-60"
                 />
                 <button
                   type="submit"
-                  disabled={!inputText.trim() || isLoading || isOutOfQuota}
+                  disabled={!inputText.trim() || isLoading}
                   className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs"
                 >
                   <span>إرسال</span>
