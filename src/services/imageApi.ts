@@ -1,4 +1,4 @@
-import { auth } from '../firebase';
+import { auth, ensureGuestIdentity } from '../firebase';
 import { User } from '../types';
 
 export interface GenerateImageParams {
@@ -28,21 +28,32 @@ export async function requestAiImageGeneration(
   const { prompt, style = 'oil_painting', aspectRatio = '16:9', user } = params;
 
   try {
-    let token: string | undefined;
-    if (auth.currentUser) {
-      try {
-        token = await auth.currentUser.getIdToken();
-      } catch {
-        // Continue with user object info
+    // Image generation is available to visitors too. Create the same anonymous
+    // Firebase identity used by other guest features before requesting a token;
+    // never fall back to an unauthenticated request or client-supplied user ID.
+    if (!auth.currentUser) {
+      const guestUid = await ensureGuestIdentity();
+      if (!guestUid || !auth.currentUser) {
+        return {
+          success: false,
+          error: 'auth_required',
+          message: 'تعذر إنشاء جلسة زائر آمنة. أعد المحاولة أو سجّل الدخول.'
+        };
       }
+    }
+    const token = await auth.currentUser.getIdToken();
+    if (!token) {
+      return {
+        success: false,
+        error: 'auth_required',
+        message: 'تعذر التحقق من جلسة المستخدم. سجّل الدخول ثم أعد المحاولة.'
+      };
     }
 
     const headers: Record<string, string> = {
-      'Content-Type': 'application/json'
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
     };
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
 
     // ملاحظة: لا يُرسَل userId/userEmail بعد الآن — السيرفر يشتق هوية
     // المستخدم من توكن Firebase الحقيقي في الترويسة فقط (verifyRequestAuth)،
