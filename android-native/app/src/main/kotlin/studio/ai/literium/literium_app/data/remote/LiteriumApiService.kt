@@ -151,6 +151,7 @@ interface LiteriumApiService {
     @POST("/api/payments/payout/create")
     suspend fun createPayout(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): CreatePayoutResponse
 
