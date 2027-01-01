@@ -7,10 +7,8 @@ name: Client Error Reports
 # المخزَّنة في Firestore عبر الخادم ويفتح/يحدّث Issue واحد بمحتواها بدل ذلك
 # — نفس أسلوب health-check.yml تماماً (gh CLI + GITHUB_TOKEN الافتراضي).
 
-# ⚠️ ترشيد ساعات Render المجانية (750 ساعة/شهر مشتركة بين كل خدمات الحساب):
-# كل طلب يوقظ الخدمة ويبقيها تعمل 15 دقيقة على الأقل، لذا تُجمَع كل السيرات
-# التي تطرق Render في نافذتين يومياً فقط (07:00 و17:00 UTC) لتتشارك نفس
-# فترة الاستيقاظ بدل إيقاظ الخدمة عشرات المرات يومياً.
+# تُجمع تقارير أخطاء العملاء من خادم AI Studio الأساسي. Render نسخة احتياطية
+# ولا تُستدعى بالتوازي؛ تقارير العملاء وبياناتها محفوظة في Firestore المشترك.
 
 on:
   workflow_dispatch:
@@ -29,7 +27,7 @@ jobs:
         run: |
           status=$(curl -sS -o /tmp/body.json -w "%{http_code}" --max-time 30 \
             -H "x-bots-cron-secret: ${{ secrets.BOTS_CRON_SECRET }}" \
-            https://literium-wjct.onrender.com/api/client-errors/pending || echo "000")
+            https://literium.ai.studio/api/client-errors/pending || echo "000")
           echo "HTTP $status"
           cat /tmp/body.json || true
           if [ "$status" != "200" ]; then
