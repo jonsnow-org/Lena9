@@ -424,6 +424,10 @@ async function reviewMoneyRequest(req: Request, res: Response) {
     const requestId = String(req.body?.requestId || '').trim();
     const status = String(req.body?.status || '');
     const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
+    const providerRef = String(req.body?.providerRef || '').trim().slice(0, 200);
+    if (collectionName === 'payoutRequests' && status === 'paid' && !providerRef) {
+      return res.status(400).json({ error: 'payout_reference_required', message: 'أدخل مرجع التحويل الفعلي قبل تسجيل السحب كمدفوع.' });
+    }
     if (!['depositRequests', 'payoutRequests'].includes(collectionName) || !requestId || !['approved', 'rejected', 'paid'].includes(status)) {
       return res.status(400).json({ error: 'invalid_review_request' });
     }
@@ -477,7 +481,12 @@ async function reviewMoneyRequest(req: Request, res: Response) {
         const userRef = db.collection('users').doc(userId);
         const userSnap = await tx.get(userRef);
         if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
-        const reserved = request.balanceReserved === true && Number(request.reservedAmount || 0) >= amount;
+        const hadReservation = request.balanceReserved === true;
+        const reservedAmount = Number(request.reservedAmount || 0);
+        if (hadReservation && Math.abs(reservedAmount - amount) > 0.000001) {
+          result = { ok: false, reason: 'reservation_amount_mismatch' }; return;
+        }
+        const reserved = hadReservation && Math.abs(reservedAmount - amount) <= 0.000001;
 
         if (status === 'paid' && !reserved) {
           const available = Number(userSnap.data()?.availableBalance || 0);
@@ -504,9 +513,16 @@ async function reviewMoneyRequest(req: Request, res: Response) {
           reviewedAt: now,
           reviewedBy: admin.uid,
           ...(adminNote ? { adminNote } : {}),
-          ...(status === 'paid' ? { paidAt: now, paidBy: admin.uid } : {}),
+          ...(status === 'paid' ? { paidAt: now, paidBy: admin.uid, providerRef } : {}),
           ...(status === 'rejected' && reserved ? { balanceReserved: false, reserveStatus: 'refunded' } : {})
         });
+        if (status === 'paid') {
+          tx.create(db.collection('financeLedger').doc(`payout_settled_${requestId}`), {
+            userId, requestId, kind: 'PAYOUT_SETTLED', amount, currency: 'USD',
+            direction: 'settlement', method: String(request.method || ''), providerRef,
+            status: 'completed', performedBy: admin.uid, createdAt: now
+          });
+        }
       } else {
         if (currentStatus !== 'pending' || !['approved', 'rejected'].includes(status)) {
           result = { ok: false, reason: 'invalid_status_transition' }; return;
