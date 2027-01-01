@@ -39,6 +39,7 @@ import studio.ai.literium.literium_app.data.model.PurchaseRequest
 import studio.ai.literium.literium_app.data.model.ThemeSettingsData
 import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.remote.AnalyticsSummaryResponse
+import studio.ai.literium.literium_app.data.remote.AdminMoneyRequestReviewBody
 import studio.ai.literium.literium_app.data.remote.CampaignReviewRequest
 import studio.ai.literium.literium_app.data.remote.KycDocumentResponse
 import studio.ai.literium.literium_app.data.remote.LiteriumApiService
@@ -127,6 +128,10 @@ class AdminViewModel(
      * web's `useRef<Set>` check happening in the same synchronous tick as the click handler.
      */
     private val processingRequestIds = mutableSetOf<String>()
+    private val _financeActionError = MutableStateFlow<String?>(null)
+    val financeActionError: StateFlow<String?> = _financeActionError.asStateFlow()
+
+    fun clearFinanceActionError() { _financeActionError.value = null }
     val campaigns: StateFlow<List<AdCampaign>> = campaignRepository.observeCampaigns().asState(emptyList())
     val promotions: StateFlow<List<ArticlePromotion>> =
         campaignRepository.observePromotions(writerId = null, isAdmin = true).asState(emptyList())
@@ -331,38 +336,49 @@ class AdminViewModel(
      */
     fun setDepositRequestStatus(requestId: String, status: String) {
         val req = depositRequests.value.find { it.id == requestId } ?: return
-        if (req.status != "pending" || !processingRequestIds.add(requestId)) return
+        if (req.status != "pending" || status !in listOf("approved", "rejected") || !processingRequestIds.add(requestId)) return
         viewModelScope.launch {
+            _financeActionError.value = null
             try {
-                walletRepository.setDepositRequestStatus(requestId, status)
-                if (status == "approved") {
-                    val target = users.value.find { it.id == req.userId }
-                    if (target != null) {
-                        val newWallet = (target.walletBalance ?: 0.0) + req.amount
-                        walletRepository.adminAdjustUserBalance(req.userId, mapOf("walletBalance" to newWallet))
-                    }
-                }
-                notifyMoneyRequestResult(userId = req.userId, amount = req.amount, isDeposit = true, status = status)
+                api.reviewManualMoneyRequest(
+                    NetworkModule.authorizationHeader(),
+                    AdminMoneyRequestReviewBody(
+                        collectionName = "depositRequests",
+                        requestId = requestId,
+                        status = status
+                    )
+                )
+                // The server applies the status, wallet credit, ledger, audit and notification atomically.
+            } catch (e: Exception) {
+                _financeActionError.value = e.message ?: "تعذر معالجة طلب الإيداع؛ لم يتغير الرصيد."
             } finally {
                 processingRequestIds.remove(requestId)
             }
         }
     }
 
-    fun setPayoutRequestStatus(requestId: String, status: String) {
+    fun setPayoutRequestStatus(requestId: String, status: String, providerRef: String = "") {
         val req = payoutRequests.value.find { it.id == requestId } ?: return
-        if (req.status != "pending" || !processingRequestIds.add(requestId)) return
+        val canTransition = req.status == "pending" ||
+            (req.status == "approved" && status in listOf("paid", "rejected"))
+        if (!canTransition || status !in listOf("approved", "paid", "rejected") ||
+            (status == "paid" && providerRef.isBlank()) || !processingRequestIds.add(requestId)
+        ) return
         viewModelScope.launch {
+            _financeActionError.value = null
             try {
-                walletRepository.setPayoutRequestStatus(requestId, status)
-                if (status == "paid") {
-                    val target = users.value.find { it.id == req.userId }
-                    if (target != null) {
-                        val newAvailable = maxOf(0.0, (target.availableBalance ?: 0.0) - req.amount)
-                        walletRepository.adminAdjustUserBalance(req.userId, mapOf("availableBalance" to newAvailable))
-                    }
-                }
-                notifyMoneyRequestResult(userId = req.userId, amount = req.amount, isDeposit = false, status = status)
+                api.reviewManualMoneyRequest(
+                    NetworkModule.authorizationHeader(),
+                    AdminMoneyRequestReviewBody(
+                        collectionName = "payoutRequests",
+                        requestId = requestId,
+                        status = status,
+                        providerRef = providerRef.trim().takeIf { status == "paid" }
+                    )
+                )
+                // Reservation/refund/settlement are performed only by the server transaction.
+            } catch (e: Exception) {
+                _financeActionError.value = e.message ?: "تعذر معالجة طلب السحب؛ لم يتغير الرصيد."
             } finally {
                 processingRequestIds.remove(requestId)
             }
