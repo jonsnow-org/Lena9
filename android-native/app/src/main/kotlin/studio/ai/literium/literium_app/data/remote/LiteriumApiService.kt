@@ -174,6 +174,7 @@ interface LiteriumApiService {
     @POST("/api/payments/nowpayments/create-invoice")
     suspend fun createNowPaymentsInvoice(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): NowPaymentsInvoiceResponse
 
@@ -181,6 +182,7 @@ interface LiteriumApiService {
     @POST("/api/payments/nowpayments/create-direct-payment")
     suspend fun createNowPaymentsDirectPayment(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): NowPaymentsDirectPaymentResponse
 
