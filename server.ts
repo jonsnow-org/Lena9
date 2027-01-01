@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { activeProvider } from './server/paymentProvider';
+import { registerFinanceRoutes } from './server/finance';
 import {
   isAdminConfigured,
   getAdminInitError,
@@ -289,6 +290,9 @@ async function startServer() {
   );
 
   app.use(express.json());
+
+  // Central server-authoritative finance operations for web and Android clients.
+  registerFinanceRoutes(app);
 
   // Health check API
   // Metadata-only feed: articles enter the Sham AI promotion cycle only after
