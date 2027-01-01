@@ -329,7 +329,7 @@ export function useAdminAndUserActions(params: {
   };
 
   const handleSaveProfile = async (updates: {
-    fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string;
+    fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string; creatorServices?: User['creatorServices'];
   }) => {
     if (!requireAuth()) return;
     try {

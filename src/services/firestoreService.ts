@@ -1861,15 +1861,27 @@ export async function updateUserSocialLinks(
  */
 export async function updateUserProfileInFirestore(
   userId: string,
-  updates: { fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string }
+  updates: { fullName?: string; penName?: string; companyName?: string; bio?: string; avatarUrl?: string; creatorServices?: User['creatorServices'] }
 ): Promise<void> {
   try {
-    const clean: Record<string, string> = {};
-    if (typeof updates.fullName === 'string' && updates.fullName.trim()) clean.fullName = updates.fullName.trim();
-    if (typeof updates.penName === 'string') clean.penName = updates.penName.trim();
-    if (typeof updates.companyName === 'string') clean.companyName = updates.companyName.trim();
-    if (typeof updates.bio === 'string') clean.bio = updates.bio.trim();
+    const clean: Record<string, unknown> = {};
+    if (typeof updates.fullName === 'string' && updates.fullName.trim()) clean.fullName = updates.fullName.trim().slice(0, 90);
+    if (typeof updates.penName === 'string') clean.penName = updates.penName.trim().slice(0, 90);
+    if (typeof updates.companyName === 'string') clean.companyName = updates.companyName.trim().slice(0, 120);
+    if (typeof updates.bio === 'string') clean.bio = updates.bio.trim().slice(0, 500);
     if (typeof updates.avatarUrl === 'string' && updates.avatarUrl.trim()) clean.avatarUrl = updates.avatarUrl.trim();
+    if (Array.isArray(updates.creatorServices)) {
+      clean.creatorServices = updates.creatorServices.slice(0, 8).map((service) => ({
+        id: String(service.id || '').slice(0, 64),
+        title: String(service.title || '').trim().slice(0, 80),
+        description: String(service.description || '').trim().slice(0, 500),
+        category: String(service.category || '').trim().slice(0, 60),
+        priceType: service.priceType === 'fixed' ? 'fixed' : 'quote',
+        ...(service.priceType === 'fixed' ? { price: Math.max(0, Math.min(100000, Number(service.price) || 0)) } : {}),
+        active: service.active === true
+      })).filter((service) => service.id && service.title && service.description);
+    }
+    if (Object.keys(clean).length === 0) return;
     await updateDoc(doc(db, 'users', userId), clean);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);

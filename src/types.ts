@@ -44,6 +44,16 @@ export interface SubscriptionPlan {
   popular?: boolean;
 }
 
+export interface CreatorService {
+  id: string;
+  title: string;
+  description: string;
+  category?: string;
+  priceType: 'fixed' | 'quote';
+  price?: number;
+  active: boolean;
+}
+
 export interface User {
   id: string;
   email: string;
@@ -70,6 +80,8 @@ export interface User {
     telegram?: string;
   };
   specialties?: string[];
+  /** خدمات الكاتب التي يعرضها طوعاً للعملاء. */
+  creatorServices?: CreatorService[];
   badges?: Array<{
     id: string;
     name: string;
@@ -318,6 +330,8 @@ export interface Article {
   /** رابط مرجعي/مصدر يُعرض داخل المقال كإحالة (وليس كوسيط عرض) — مثلاً
    *  رابط الدراسة أو الخبر الذي استند إليه الكاتب. */
   sourceUrl?: string;
+  /** موافقة صريحة على توزيع بيانات تعريف المقال فقط عبر قنوات Sham AI العامة. */
+  allowNetworkPromotion?: boolean;
 }
 
 export type PricingModel = 'fixed' | 'cpm' | 'cpc';
