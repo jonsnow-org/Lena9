@@ -292,89 +292,66 @@ def build_ui(gr, inference: OneCoreV3Inference, info: dict[str, Any]):
             return None, run_multimodal_probe("all")
 
         model = getattr(inference, "model", None)
-
-        def _find_codec(attr_names, class_hints):
-            if model is None:
-                return None, None
-            for attr in attr_names:
-                obj = getattr(model, attr, None)
-                if obj is not None:
-                    return attr, obj
-            for name, module in model.named_modules():
-                cls_name = type(module).__name__
-                if any(hint.lower() in cls_name.lower() for hint in class_hints):
-                    return name or cls_name, module
-            return None, None
-
-        def _codec_methods(codec):
-            if codec is None:
-                return []
-            return sorted(m for m in ("encode", "decode", "forward", "generate", "decode_tokens") if callable(getattr(codec, m, None)))
-
+        if model is None:
+            return None, {"ok": False, "modality": selected, "prompt": prompt, "error": "inference.model is None"}
         if selected == "image":
-            codec_name, codec = _find_codec(("image_codec", "vision_codec"), ("VariableResolutionImageCodec", "ImageCodec", "VisionCodec"))
-            codec_class = type(codec).__name__ if codec is not None else None
-            methods = _codec_methods(codec)
-            if codec is None:
-                return None, {"ok": False, "modality": "image", "codec_class": None, "methods": [], "prompt": clean_prompt, "shape": None, "error": "No image_codec, vision_codec, or VariableResolutionImageCodec found on inference.model"}
-            has_decode = callable(getattr(codec, "decode", None))
-            if has_decode and clean_prompt:
-                try:
-                    import numpy as np
-                    tok = getattr(inference, "tokenizer", None)
-                    token_ids = None
-                    if tok is not None and callable(getattr(tok, "encode", None)):
-                        encoded = tok.encode(clean_prompt)
-                        token_ids = encoded.ids if hasattr(encoded, "ids") else list(encoded)
-                    if token_ids is not None:
-                        prompt_tensor = torch.tensor([token_ids], dtype=torch.long)
-                        gen_out = None
-                        for fn_name in ("generate_image", "text_to_image", "encode_text"):
-                            fn = getattr(model, fn_name, None)
-                            if callable(fn):
-                                with torch.no_grad():
-                                    gen_out = fn(prompt_tensor)
-                                break
-                        if gen_out is not None:
-                            with torch.no_grad():
-                                decoded = codec.decode(gen_out)
-                            if isinstance(decoded, (tuple, list)):
-                                decoded = decoded[0]
-                            arr = decoded.detach().cpu().float().numpy() if torch.is_tensor(decoded) else np.asarray(decoded, dtype=np.float32)
-                            if arr.ndim == 4:
-                                arr = arr[0]
-                            if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[-1] not in (1, 3, 4):
-                                arr = np.transpose(arr, (1, 2, 0))
-                            if arr.ndim == 3 and arr.shape[-1] == 1:
-                                arr = np.repeat(arr, 3, axis=-1)
-                            if arr.ndim == 3 and arr.shape[-1] == 4:
-                                arr = arr[..., :3]
-                            if arr.max() <= 1.0 and arr.min() >= 0.0:
-                                arr = arr * 255.0
-                            elif arr.min() < 0.0:
-                                arr = (arr + 1.0) * 127.5
-                            img_u8 = np.clip(arr, 0, 255).astype(np.uint8)
-                            return img_u8, {"ok": True, "modality": "image", "codec_name": codec_name, "codec_class": codec_class, "methods": methods, "prompt": clean_prompt, "shape": list(img_u8.shape), "note": "Decoded image tensor from live model codec."}
-                except Exception as exc:
-                    return None, {"ok": False, "modality": "image", "codec_name": codec_name, "codec_class": codec_class, "methods": methods, "prompt": clean_prompt, "shape": None, "error": f"{type(exc).__name__}: {exc}"}
-            missing = []
-            if not has_decode:
-                missing.append("codec.decode method")
-            if not clean_prompt:
-                missing.append("non-empty prompt")
-            if has_decode and clean_prompt:
-                missing.append("direct text-to-image/latent bridge method on inference.model")
-            return None, {"ok": False, "modality": "image", "codec_name": codec_name, "codec_class": codec_class, "methods": methods, "prompt": clean_prompt, "shape": None, "note": f"Direct text-to-image decoding is not yet wired. Missing: {', '.join(missing)}."}
-
+            if not hasattr(model, "generate_image"):
+                return None, {"ok": False, "modality": "image", "prompt": prompt, "error": "model has no generate_image()"}
+            try:
+                import inspect
+                import numpy as np
+                import torch
+                sig = inspect.signature(model.generate_image)
+                kw = {}
+                for k, v in (("max_new_tokens", 64), ("temperature", 0.8), ("top_k", 40)):
+                    if k in sig.parameters:
+                        kw[k] = v
+                model.eval()
+                with torch.no_grad():
+                    out = model.generate_image(**kw)
+                tensor = None
+                if isinstance(out, torch.Tensor):
+                    tensor = out
+                elif isinstance(out, (tuple, list)):
+                    tensor = next((x for x in out if isinstance(x, torch.Tensor)), None)
+                elif isinstance(out, dict):
+                    tensor = next((x for x in out.values() if isinstance(x, torch.Tensor)), None)
+                if tensor is None:
+                    return None, {"ok": False, "modality": "image", "prompt": prompt, "error": f"No tensor returned (got {type(out).__name__})"}
+                arr = tensor.detach().float().cpu().numpy()
+                while arr.ndim > 3:
+                    arr = arr[0]
+                if arr.ndim == 3 and arr.shape[0] in (1, 3, 4) and arr.shape[-1] not in (1, 3, 4):
+                    arr = np.transpose(arr, (1, 2, 0))
+                if arr.ndim == 2:
+                    arr = np.stack([arr, arr, arr], axis=-1)
+                if arr.ndim == 3 and arr.shape[-1] == 1:
+                    arr = np.repeat(arr, 3, axis=-1)
+                if arr.ndim == 3 and arr.shape[-1] > 3:
+                    arr = arr[..., :3]
+                amin, amax = float(arr.min()), float(arr.max())
+                if 0.0 <= amin and amax <= 1.0:
+                    img_np = np.clip(arr * 255.0, 0, 255).astype(np.uint8)
+                else:
+                    span = amax - amin if amax > amin else 1.0
+                    img_np = np.clip((arr - amin) / span * 255.0, 0, 255).astype(np.uint8)
+                return img_np, {
+                    "ok": True,
+                    "modality": "image",
+                    "source": "OneCoreV3.generate_image",
+                    "prompt": prompt,
+                    "shape": list(img_np.shape),
+                    "min": amin,
+                    "max": amax,
+                    "note": "core.py generate_image() currently runs unconditionally from [BOS, IMAGE_START] (no prompt_ids yet).",
+                }
+            except Exception as e:
+                avail = [m for m in ("generate_image", "decode_image_codes", "generate_audio", "generate_video") if hasattr(model, m)]
+                return None, {"ok": False, "modality": "image", "prompt": prompt, "error": f"{type(e).__name__}: {e}", "available_methods": avail}
         if selected in ("audio", "video"):
-            probe = run_multimodal_probe(selected)
-            if selected == "audio":
-                codec_name, codec = _find_codec(("audio_codec",), ("NeuralAudioCodec", "AudioCodec"))
-            else:
-                codec_name, codec = _find_codec(("video_codec",), ("TemporalVideoCodec", "VideoCodec"))
-            return None, {**(probe if isinstance(probe, dict) else {"probe": probe}), "prompt": clean_prompt, "codec_name": codec_name, "codec_class": type(codec).__name__ if codec is not None else None, "codec_methods": _codec_methods(codec)}
-
-        return None, {"ok": False, "modality": selected, "prompt": clean_prompt, "error": f"Unsupported modality: {selected}"}
+            avail = [m for m in dir(model) if not m.startswith("_") and selected in m.lower()]
+            return None, {"ok": True, "modality": selected, "prompt": prompt, "model_methods": avail}
+        return None, run_multimodal_probe(selected)            
 
     with gr.Blocks(title="OneCore V3 Chat | محادثة OneCore V3") as demo:
         gr.Markdown("# OneCore V3 Chat | واجهة محادثة OneCore V3")
