@@ -742,15 +742,38 @@ export async function logOut(): Promise<void> {
  * حساب مسجّل — يبقى بنظر التطبيق زائراً تماماً (انظر معالجة isAnonymous
  * في مستمع onAuthStateChanged بملف App.tsx).
  */
+let guestIdentityInFlight: Promise<string | null> | null = null;
+
 export async function ensureGuestIdentity(): Promise<string | null> {
   if (auth.currentUser) return auth.currentUser.uid;
-  try {
-    const cred = await signInAnonymously(auth);
-    return cred.user.uid;
-  } catch (error) {
-    console.error('تعذر إنشاء هوية زائر مؤقتة:', error);
-    return null;
+  if (guestIdentityInFlight) return guestIdentityInFlight;
+
+  guestIdentityInFlight = signInAnonymously(auth)
+    .then((cred) => cred.user.uid)
+    .catch((error) => {
+      console.error('تعذر إنشاء هوية زائر مؤقتة:', error);
+      return null;
+    })
+    .finally(() => { guestIdentityInFlight = null; });
+
+  return guestIdentityInFlight;
+}
+
+/**
+ * Obtain a verified Firebase bearer token for AI endpoints. Visitors receive
+ * a real anonymous session so server-side quotas can be enforced per visitor;
+ * clients never send a user ID or subscription claim as identity.
+ */
+export async function getAiAuthorizationHeader(): Promise<string> {
+  if (!auth.currentUser) {
+    const uid = await ensureGuestIdentity();
+    if (!uid || !auth.currentUser) {
+      throw new Error('تعذر إنشاء جلسة زائر آمنة. أعد المحاولة أو سجّل الدخول.');
+    }
   }
+  const token = await auth.currentUser.getIdToken();
+  if (!token) throw new Error('تعذر التحقق من جلسة المستخدم.');
+  return `Bearer ${token}`;
 }
 
 // Update Role in Firestore
