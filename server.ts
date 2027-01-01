@@ -510,6 +510,44 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
 
       const freeUsedTotal = Math.max(0, Math.floor(Number(userData.freeImagesUsedTotal ?? 0) || 0));
 
+      // Fast preflight avoids spending provider resources when the latest
+      // known account state already has no free allowance and no wallet funds.
+      // The post-generation Firestore transaction below remains authoritative
+      // and rechecks every condition to handle concurrent requests safely.
+      const preflightQuota = userData.aiQuota || {};
+      const preflightExpiry = preflightQuota.planExpiresAt ? new Date(preflightQuota.planExpiresAt).getTime() : null;
+      const preflightSubscriber =
+        !isOwner &&
+        !isAnonymous &&
+        preflightQuota.isSubscriber === true &&
+        (preflightExpiry === null || (Number.isFinite(preflightExpiry) && preflightExpiry > Date.now()));
+      const preflightPlan = preflightSubscriber &&
+        (preflightQuota.plan === 'monthly' || preflightQuota.plan === 'annual')
+          ? preflightQuota.plan
+          : 'none';
+      const preflightImageQuota = userData.aiImageQuota || {};
+      const preflightReset = new Date(preflightImageQuota.lastResetTime || Date.now()).getTime();
+      const preflightUsedToday =
+        Number.isFinite(Number(preflightImageQuota.usedToday)) &&
+        Date.now() - preflightReset < 24 * 60 * 60 * 1000 &&
+        Date.now() >= preflightReset
+          ? Math.max(0, Math.floor(Number(preflightImageQuota.usedToday)))
+          : 0;
+      const preflightDailyLimit = preflightPlan === 'annual' ? 9999 : 10;
+      const hasSubscriberAllowance = preflightSubscriber && preflightUsedToday < preflightDailyLimit;
+      const needsWalletCharge = !isOwner && !hasSubscriberAllowance && freeUsedTotal >= FREE_LIFETIME_IMAGE_GENERATIONS;
+      const preflightBalanceValue = Number(userData.walletBalance ?? 0);
+      const preflightBalance = Number.isFinite(preflightBalanceValue) ? preflightBalanceValue : 0;
+
+      if (needsWalletCharge && preflightBalance < IMAGE_GENERATION_COST) {
+        return res.status(402).json({
+          error: 'insufficient_balance',
+          message: `رصيدك الحالي ($${preflightBalance.toFixed(2)}) غير كافٍ. تكلفة توليد الصورة هي $${IMAGE_GENERATION_COST.toFixed(2)}. يرجى شحن المحفظة للمتابعة.`,
+          requiredAmount: IMAGE_GENERATION_COST,
+          currentBalance: preflightBalance
+        });
+      }
+
       // 2. Generate Image with Gemini API
       const client = getGeminiClient();
       let generatedImageUrl: string | null = null;
