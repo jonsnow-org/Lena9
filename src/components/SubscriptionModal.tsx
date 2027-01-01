@@ -57,7 +57,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<'monthly' | 'annual'>(initialSelectedPlan);
   const [viewMode, setViewMode] = useState<'plans' | 'comparison'>('plans');
-  const [paymentMethod] = useState<'wallet'>('wallet');
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [step, setStep] = useState<'plans' | 'checkout' | 'success'>('plans');
