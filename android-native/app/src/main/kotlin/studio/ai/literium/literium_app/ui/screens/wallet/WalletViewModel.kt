@@ -207,7 +207,11 @@ class WalletViewModel(
     // ---- Withdraw tab ----
 
     fun onWithdrawAmountChange(amount: Double) {
-        _state.value = _state.value.copy(withdrawAmount = amount, pendingLargeWithdrawConfirm = false)
+        _state.value = _state.value.copy(
+            withdrawAmount = amount,
+            pendingLargeWithdrawConfirm = false,
+            automatedPayoutIdempotencyKey = UUID.randomUUID().toString()
+        )
     }
 
     fun onWithdrawMethodChange(method: String) {
