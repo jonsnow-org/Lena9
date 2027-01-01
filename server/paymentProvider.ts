@@ -22,6 +22,8 @@ export interface PayoutResult {
   ok: boolean;
   providerRef?: string;
   reason?: string;
+  /** True when the provider may have accepted the transfer but the response was lost/ambiguous. */
+  uncertain?: boolean;
 }
 
 export interface ConnectedAccountStatus {
@@ -56,7 +58,7 @@ export interface PaymentProvider {
 
   getPayoutAccountStatus(accountId: string): Promise<ConnectedAccountStatus>;
 
-  createPayout(params: { accountId: string; amount: number; currency: string; uid: string }): Promise<PayoutResult>;
+  createPayout(params: { accountId: string; amount: number; currency: string; uid: string; idempotencyKey: string }): Promise<PayoutResult>;
 }
 
 export type PaymentWebhookEvent =
@@ -206,7 +208,7 @@ class StripeProvider implements PaymentProvider {
     return { connected: true, payoutsEnabled: !!account.payouts_enabled };
   }
 
-  async createPayout(params: { accountId: string; amount: number; currency: string; uid: string }): Promise<PayoutResult> {
+  async createPayout(params: { accountId: string; amount: number; currency: string; uid: string; idempotencyKey: string }): Promise<PayoutResult> {
     const stripe = this.getClient();
     try {
       // تحويل من رصيد المنصة إلى حساب المستخدم المرتبط — بعدها يتولى
@@ -216,11 +218,18 @@ class StripeProvider implements PaymentProvider {
         amount: Math.round(params.amount * 100),
         currency: params.currency,
         destination: params.accountId,
-        metadata: { uid: params.uid }
-      });
+        metadata: { uid: params.uid, idempotency_key: params.idempotencyKey }
+      }, { idempotencyKey: params.idempotencyKey });
       return { ok: true, providerRef: transfer.id };
     } catch (err: any) {
-      return { ok: false, reason: err?.message || 'فشل تحويل مستحقات السحب.' };
+      const uncertain = err?.type === 'StripeConnectionError' ||
+        err?.type === 'StripeAPIError' ||
+        Number(err?.statusCode || 0) >= 500;
+      return {
+        ok: false,
+        uncertain,
+        reason: err?.message || 'فشل تحويل مستحقات السحب.'
+      };
     }
   }
 }
