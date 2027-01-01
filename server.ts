@@ -301,6 +301,33 @@ async function startServer() {
           return res.json({ received: true, credited: false });
         }
 
+        // Some NOWPayments configurations can report a short payment as FINISHED.
+        // When their fiat valuation is supplied and below the requested USD amount,
+        // fail closed: save a reconciliation case and do not credit the wallet.
+        // If the provider omits the fiat valuation (0), the signed FINISHED status
+        // remains the authoritative settlement signal; configure partial payments
+        // to remain Partially Paid in the NOWPayments dashboard.
+        const actuallyPaidFiat = Number(payload.actually_paid_at_fiat || 0);
+        if (status === 'finished' && actuallyPaidFiat > 0 && actuallyPaidFiat + 0.01 < expectedUsd) {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status: 'partially_paid',
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            actuallyPaidAtFiatUsd: actuallyPaidFiat,
+            payCurrency: String(payload.pay_currency || ''),
+            payAddress: String(payload.pay_address || ''),
+            updatedAt: receivedAt,
+            credited: false,
+            providerStatus: 'finished',
+            reason: 'settled fiat value is below requested amount'
+          }, { merge: true });
+          return res.json({ received: true, credited: false, reconciliationRequired: true });
+        }
+
         // FINISHED is the settlement-complete status; CONFIRMED/SENDING alone
         // do not trigger a wallet credit. A later FINISHED retry can settle a
         // previously partially-paid reconciliation because it isn't an event marker.
