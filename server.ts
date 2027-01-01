@@ -73,96 +73,42 @@ function getGeminiClient(): GoogleGenAI | null {
   return aiClient;
 }
 
-// Server-side AI Quota Tracking per user
-interface ServerQuotaRecord {
-  usedToday: number;
-  lastResetTime: number;
-  isSubscriber: boolean;
-  plan: 'none' | 'monthly' | 'annual';
-}
-const userQuotas = new Map<string, ServerQuotaRecord>();
-
-setInterval(() => {
-  const cutoff = Date.now() - 48 * 60 * 60 * 1000;
-  for (const [uid, rec] of userQuotas) {
-    if (rec.lastResetTime < cutoff) userQuotas.delete(uid);
-  }
-}, 6 * 60 * 60 * 1000);
-
-// الحد اليومي المجاني — مصدر واحد للرقم حتى لا يتكرر في الرسائل
+// Server-side AI quota: Firebase identity + durable Firestore transaction.
 const freeDailyLimitForMessage = 10;
+type AuthenticatedQuotaResult = { allowed: boolean; remaining: number; reason?: string; uid?: string; role?: string };
 
-function verifyAndConsumeServerQuota(
-  userId?: string,
-  userIsSubscriber?: boolean,
-  userPlan?: 'none' | 'monthly' | 'annual'
-): { allowed: boolean; remaining: number; reason?: string } {
-  if (!userId) {
-    return {
-      allowed: false,
-      remaining: 0,
-      reason: 'auth_required'
-    };
-  }
-
-  const now = Date.now();
-  let record = userQuotas.get(userId);
-
-  if (!record) {
-    record = {
-      usedToday: 0,
-      lastResetTime: now,
-      isSubscriber: !!userIsSubscriber,
-      plan: userPlan || 'none'
-    };
-    userQuotas.set(userId, record);
-  }
-
-  // Update subscriber status if passed
-  if (userIsSubscriber !== undefined) {
-    record.isSubscriber = userIsSubscriber;
-    record.plan = userPlan || 'none';
-  }
-
-  // Check 24 hour reset
-  if (now - record.lastResetTime >= 24 * 60 * 60 * 1000) {
-    record.usedToday = 0;
-    record.lastResetTime = now;
-  }
-
-  // Check unlimited annual subscribers
-  if (record.isSubscriber && record.plan === 'annual') {
-    record.usedToday += 1;
-    return { allowed: true, remaining: 9999 };
-  }
-
-  // Check monthly plan (limit 200)
-  if (record.isSubscriber && record.plan === 'monthly') {
-    if (record.usedToday >= 200) {
-      return {
-        allowed: false,
-        remaining: 0,
-        reason: 'monthly_quota_exceeded'
-      };
+async function consumeAuthenticatedAiQuota(authHeader?: string): Promise<AuthenticatedQuotaResult> {
+  let identity: { uid: string; isAnonymous: boolean };
+  try { identity = await verifyRequestAuth(authHeader); }
+  catch { return { allowed: false, remaining: 0, reason: 'auth_required' }; }
+  const db = getAdminDb();
+  const reference = identity.isAnonymous ? db.collection('aiUsage').doc(identity.uid) : db.collection('users').doc(identity.uid);
+  let result: AuthenticatedQuotaResult = { allowed: false, remaining: 0, reason: 'auth_required', uid: identity.uid };
+  await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(reference);
+    if (!identity.isAnonymous && !snapshot.exists) return;
+    const data = snapshot.exists ? snapshot.data() || {} : {};
+    const saved = identity.isAnonymous ? (data.quota || {}) : (data.aiQuota || {});
+    const now = Date.now();
+    const parsedReset = new Date(saved.lastResetTime || now).getTime();
+    let usedToday = Number.isFinite(Number(saved.usedToday)) ? Math.max(0, Number(saved.usedToday)) : 0;
+    let lastResetTime = Number.isFinite(parsedReset) ? parsedReset : now;
+    let isSubscriber = !identity.isAnonymous && saved.isSubscriber === true;
+    let plan: 'none' | 'monthly' | 'annual' = isSubscriber && (saved.plan === 'monthly' || saved.plan === 'annual') ? saved.plan : 'none';
+    if (saved.planExpiresAt && now > new Date(saved.planExpiresAt).getTime()) { isSubscriber = false; plan = 'none'; }
+    if (now - lastResetTime >= 24 * 60 * 60 * 1000 || now < lastResetTime) { usedToday = 0; lastResetTime = now; }
+    const limit = isSubscriber && plan === 'annual' ? Number.MAX_SAFE_INTEGER : isSubscriber && plan === 'monthly' ? Math.max(1, Math.min(200, Number(saved.planLimit) || 200)) : Math.max(1, Math.min(10, Number(saved.freeDailyLimit) || freeDailyLimitForMessage));
+    if (usedToday >= limit) {
+      result = { allowed: false, remaining: 0, reason: 'quota_exceeded', uid: identity.uid, role: typeof data.role === 'string' ? data.role : 'reader' };
+      return;
     }
-    record.usedToday += 1;
-    return { allowed: true, remaining: Math.max(0, 200 - record.usedToday) };
-  }
-
-  // الحصة المجانية اليومية لكل مستخدم.
-  // ملاحظة: كل استدعاء يستهلك من حصة مالك المنصة في Gemini API،
-  // ولهذا يوجد حد يومي — الاشتراك يجعل المستخدم الكثيف يغطي استهلاكه.
-  const freeLimit = freeDailyLimitForMessage;
-  if (record.usedToday >= freeLimit) {
-    return {
-      allowed: false,
-      remaining: 0,
-      reason: 'free_quota_exceeded'
-    };
-  }
-
-  record.usedToday += 1;
-  return { allowed: true, remaining: Math.max(0, freeLimit - record.usedToday) };
+    usedToday += 1;
+    const nextQuota = { ...saved, freeDailyLimit: freeDailyLimitForMessage, usedToday, lastResetTime: new Date(lastResetTime).toISOString(), isSubscriber, plan };
+    if (identity.isAnonymous) transaction.set(reference, { quota: nextQuota, updatedAt: new Date().toISOString() }, { merge: true });
+    else transaction.update(reference, { aiQuota: nextQuota });
+    result = { allowed: true, remaining: plan === 'annual' ? 9999 : Math.max(0, limit - usedToday), uid: identity.uid, role: typeof data.role === 'string' ? data.role : 'reader' };
+  });
+  return result;
 }
 
 async function startServer() {
@@ -323,6 +269,40 @@ async function startServer() {
   app.use(express.json());
 
   // Health check API
+  // Metadata-only feed: articles enter the Sham AI promotion cycle only after
+  // explicit author consent. Never return full article text or account PII.
+  app.get('/api/public/promo-feed', async (req, res) => {
+    try {
+      if (!isAdminConfigured()) return res.status(503).json({ error: 'not_configured' });
+      const limit = Math.max(1, Math.min(12, Number(req.query.limit) || 8));
+      const snapshot = await getAdminDb().collection('articles').orderBy('publishedAt', 'desc').limit(100).get();
+      const items = snapshot.docs
+        .filter((doc) => {
+          const data = doc.data();
+          return data.status === 'published' && data.allowNetworkPromotion === true;
+        })
+        .slice(0, limit)
+        .map((doc) => {
+          const data = doc.data();
+          return {
+            id: doc.id,
+            title: String(data.title || '').trim().slice(0, 100),
+            description: String(data.description || '').trim().slice(0, 240),
+            category: String(data.category || '').slice(0, 40),
+            image: typeof data.featuredImage === 'string' && /^https:\/\//i.test(data.featuredImage) ? data.featuredImage : '',
+            url: 'https://literium.ai.studio/?article=' + encodeURIComponent(doc.id) + '&utm_source=sham_telegram',
+            publishedAt: String(data.publishedAt || '')
+          };
+        })
+        .filter((item) => item.title && item.url);
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=300');
+      res.json({ items });
+    } catch (error) {
+      console.error('Public promo feed error:', error);
+      res.status(503).json({ error: 'promo_feed_unavailable' });
+    }
+  });
+
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
@@ -335,25 +315,17 @@ async function startServer() {
   // AI Assistant Endpoint for chat and platform help
   app.post('/api/ai/chat', async (req, res) => {
     try {
-      const { prompt, userRole, language, userId, isSubscriber, plan } = req.body;
+      const { prompt, language } = req.body;
 
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
         return res.status(400).json({ error: 'invalid_prompt', message: 'يرجى كتابة سؤال أو استفسار.' });
       }
 
       // 1. Mandatory Login & Quota Check
-      const quotaCheck = verifyAndConsumeServerQuota(userId, isSubscriber, plan);
+      const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
-        if (quotaCheck.reason === 'auth_required') {
-          return res.status(401).json({
-            error: 'auth_required',
-            message: 'يتطلب استخدام المساعد الذكي تسجيل الدخول إلى حسابك أولاً.'
-          });
-        }
-        return res.status(429).json({
-          error: 'quota_exceeded',
-          message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة دون انقطاع.`
-        });
+        if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يتطلب استخدام المساعد الذكي تسجيل الدخول إلى حسابك أولاً.' });
+        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة دون انقطاع.` });
       }
 
       const client = getGeminiClient();
@@ -361,7 +333,7 @@ async function startServer() {
       if (client) {
         const systemInstruction = `أنت المساعد الذكي الرسمي لمنصة "ليتيريوم" (LITERIUM) للأدب والثقافة العربية.
 
-دور المستخدم الحالي: ${userRole || 'reader'}
+دور المستخدم الحالي: ${quotaCheck.role || 'reader'}
 اللغة المطلوبة: ${language || 'ar'}
 
 === معلومات المنصة (استخدمها للإجابة عن أسئلة المنصة) ===
@@ -2340,21 +2312,13 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
   // AI Writing Suite endpoint for writers
   app.post('/api/ai/writing-assistant', async (req, res) => {
     try {
-      const { action, text, title, category, userId, isSubscriber, plan } = req.body;
+      const { action, text, title, category } = req.body;
 
       // 1. Mandatory Login & Quota Check
-      const quotaCheck = verifyAndConsumeServerQuota(userId, isSubscriber, plan);
+      const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
-        if (quotaCheck.reason === 'auth_required') {
-          return res.status(401).json({
-            error: 'auth_required',
-            message: 'يتطلب استخدام أدوات الكتابة بالذكاء الاصطناعي تسجيل الدخول أولاً.'
-          });
-        }
-        return res.status(429).json({
-          error: 'quota_exceeded',
-          message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة.`
-        });
+        if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يتطلب استخدام أدوات الكتابة بالذكاء الاصطناعي تسجيل الدخول أولاً.' });
+        return res.status(429).json({ error: 'quota_exceeded', message: `لقد استنفدت حد الاستخدام المجاني لليوم (${freeDailyLimitForMessage}/${freeDailyLimitForMessage}). يرجى الاشتراك في إحدى باقات Pro للمتابعة.` });
       }
 
       // Smart fallback generator helper
@@ -2440,18 +2404,16 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
   // AI SEO & Smart Tags Generator (توليد الكلمات المفتاحية والوسوم والوصف التعريفي بنقرة واحدة)
   app.post('/api/ai/seo-generator', async (req, res) => {
     try {
-      const { title, content, category, userId, isSubscriber, plan } = req.body;
+      const { title, content, category } = req.body;
 
       if (!title && !content) {
         return res.status(400).json({ error: 'invalid_input', message: 'يرجى تقديم عنوان أو نص المقال.' });
       }
 
-      const quotaCheck = verifyAndConsumeServerQuota(userId, isSubscriber, plan);
+      const quotaCheck = await consumeAuthenticatedAiQuota(req.headers.authorization);
       if (!quotaCheck.allowed) {
-        return res.status(429).json({
-          error: 'quota_exceeded',
-          message: 'استنفدت حد الاستخدام اليومي للذكاء الاصطناعي.'
-        });
+        if (quotaCheck.reason === 'auth_required') return res.status(401).json({ error: 'auth_required', message: 'يرجى تسجيل الدخول لاستخدام أدوات الذكاء الاصطناعي.' });
+        return res.status(429).json({ error: 'quota_exceeded', message: 'استنفدت حد الاستخدام اليومي للذكاء الاصطناعي.' });
       }
 
       const client = getGeminiClient();
@@ -3047,7 +3009,7 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       // 4. تحديث حالة التوثيق العامة على حساب المستخدم — بلا أي أثر لصورة
       // الوثيقة أو الاسم المستخرَج هنا (هذا المستند قابل للقراءة من الجميع).
       await userRef.update({
-        kycDetails: { idType, idNumber, status: decision === 'auto_verified' ? 'verified' : 'pending', submittedAt },
+        kycDetails: { idType, status: decision === 'auto_verified' ? 'verified' : 'pending', submittedAt },
         ...(decision === 'auto_verified' ? { isKycVerified: true } : {})
       });
 

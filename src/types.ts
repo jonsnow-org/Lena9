@@ -14,7 +14,7 @@ export type PaymentMethod =
 
 export interface KycDetails {
   idType: string;
-  idNumber: string;
+  idNumber?: string;
   selfieUrl?: string;
   status: 'none' | 'pending' | 'verified' | 'rejected';
   submittedAt?: string;

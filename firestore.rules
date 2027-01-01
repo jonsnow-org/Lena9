@@ -84,6 +84,8 @@ service cloud.firestore {
         && (!('pendingEarnings' in request.resource.data) || request.resource.data.pendingEarnings == 0)
         && (!('lifetimeEarnings' in request.resource.data) || request.resource.data.lifetimeEarnings == 0)
         && (!('isVerified' in request.resource.data) || request.resource.data.isVerified == false)
+        && (!('aiQuota' in request.resource.data) || (request.resource.data.aiQuota.plan == 'none' && request.resource.data.aiQuota.isSubscriber == false && request.resource.data.aiQuota.usedToday == 0))
+        && (!('kycDetails' in request.resource.data) || request.resource.data.kycDetails.status == 'none')
         && !('stripeConnectedAccountId' in request.resource.data)
       );
 
@@ -106,6 +108,10 @@ service cloud.firestore {
              // بشرط عدد المتابعين لأهلية منشئي المحتوى (100 متابع).
              'followersCount',
              'isKycVerified',
+             // حالة التوثيق لا تتغير من العميل مطلقاً.
+             'kycDetails',
+             // حصص AI والاشتراك يحدّثهما الخادم بعد التحقق من Firebase token.
+             'aiQuota',
              // معرّف حساب Stripe Connect المرتبط لاستلام السحوبات الآلية —
              // يُكتب حصراً من الخادم عبر Firebase Admin SDK (يتجاوز هذه
              // القواعد أصلاً) بعد التحقق الفعلي من Stripe. لو سُمح للمستخدم
