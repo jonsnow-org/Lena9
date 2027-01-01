@@ -173,3 +173,132 @@ export function rotateWalletPaymentDraftKey(
       return { ...draft, automatedPayoutKey: createKey() };
   }
 }
+
+
+export type ManualFinanceRequestMode = 'deposit' | 'payout';
+
+export interface ManualFinanceRequestPayload {
+  amount: number;
+  method: string;
+  referenceOrDestination: string;
+}
+
+interface StoredManualFinanceRequestKey {
+  payloadHash: string;
+  idempotencyKey: string;
+}
+
+/**
+ * Hash the complete request in memory. We persist only this digest and the
+ * idempotency key: never the user's transfer reference or payout destination.
+ */
+async function manualFinancePayloadHash(
+  userId: string,
+  mode: ManualFinanceRequestMode,
+  payload: ManualFinanceRequestPayload
+): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle || typeof TextEncoder === 'undefined') {
+    throw new Error('Secure request fingerprinting is unavailable.');
+  }
+  const canonical = JSON.stringify([
+    'literium-manual-finance-v1',
+    userId,
+    mode,
+    Math.round(Number(payload.amount) * 100) / 100,
+    String(payload.method || '').trim(),
+    String(payload.referenceOrDestination || '').trim()
+  ]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function manualFinanceStorageKey(userId: string, mode: ManualFinanceRequestMode): string {
+  return `${STORAGE_PREFIX}${encodeURIComponent(userId)}:manual:${mode}`;
+}
+
+export async function getManualFinanceRequestKey(
+  storage: WalletPaymentDraftStorage | null,
+  userId: string,
+  mode: ManualFinanceRequestMode,
+  payload: ManualFinanceRequestPayload
+): Promise<string> {
+  const uid = String(userId || '').trim();
+  if (!uid) throw new Error('يجب تسجيل الدخول أولاً.');
+  const payloadHash = await manualFinancePayloadHash(uid, mode, payload);
+  const keyName = manualFinanceStorageKey(uid, mode);
+
+  if (storage) {
+    try {
+      const raw = storage.getItem(keyName);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<StoredManualFinanceRequestKey>;
+        if (saved.payloadHash === payloadHash && typeof saved.idempotencyKey === 'string' && KEY_PATTERN.test(saved.idempotencyKey)) {
+          return saved.idempotencyKey;
+        }
+      }
+    } catch {
+      // Invalid or unavailable storage falls back to a fresh in-memory key.
+    }
+  }
+
+  const idempotencyKey = createKey();
+  if (storage) {
+    try {
+      storage.setItem(keyName, JSON.stringify({ payloadHash, idempotencyKey } satisfies StoredManualFinanceRequestKey));
+    } catch {
+      // Session storage is an optional retry aid, never a finance authority.
+    }
+  }
+  return idempotencyKey;
+}
+
+export async function clearManualFinanceRequestKey(
+  storage: WalletPaymentDraftStorage | null,
+  userId: string,
+  mode: ManualFinanceRequestMode,
+  payload: ManualFinanceRequestPayload,
+  expectedKey: string
+): Promise<void> {
+  if (!storage || !userId) return;
+  try {
+    const keyName = manualFinanceStorageKey(userId, mode);
+    const raw = storage.getItem(keyName);
+    if (!raw) return;
+    const saved = JSON.parse(raw) as Partial<StoredManualFinanceRequestKey>;
+    const payloadHash = await manualFinancePayloadHash(userId, mode, payload);
+    if (saved.payloadHash === payloadHash && saved.idempotencyKey === expectedKey) {
+      storage.removeItem(keyName);
+    }
+  } catch {
+    // A cleanup failure must never turn a completed request into a retry with a new key.
+  }
+}
+
+export async function getBrowserManualFinanceRequestKey(
+  userId: string,
+  mode: ManualFinanceRequestMode,
+  payload: ManualFinanceRequestPayload
+): Promise<string> {
+  let storage: WalletPaymentDraftStorage | null = null;
+  try {
+    if (typeof window !== 'undefined') storage = window.sessionStorage;
+  } catch {
+    storage = null;
+  }
+  return getManualFinanceRequestKey(storage, userId, mode, payload);
+}
+
+export async function clearBrowserManualFinanceRequestKey(
+  userId: string,
+  mode: ManualFinanceRequestMode,
+  payload: ManualFinanceRequestPayload,
+  expectedKey: string
+): Promise<void> {
+  let storage: WalletPaymentDraftStorage | null = null;
+  try {
+    if (typeof window !== 'undefined') storage = window.sessionStorage;
+  } catch {
+    storage = null;
+  }
+  await clearManualFinanceRequestKey(storage, userId, mode, payload, expectedKey);
+}

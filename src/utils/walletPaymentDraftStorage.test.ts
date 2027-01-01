@@ -76,3 +76,69 @@ test('rotating a completed checkout key preserves other in-flight operations', (
   assert.equal(next.cardBridgeKey, initial.cardBridgeKey);
   assert.equal(next.automatedPayoutKey, initial.automatedPayoutKey);
 });
+
+
+test('manual finance request key survives reload for the exact same user and payload', async () => {
+  const { getManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const payload = { amount: 125, method: 'usdt_crypto', referenceOrDestination: 'tx-reference-001' };
+
+  const first = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', payload);
+  const afterReload = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', payload);
+  assert.equal(afterReload, first);
+});
+
+test('manual request keys are isolated by user and request mode', async () => {
+  const { getManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const payload = { amount: 75, method: 'bank_transfer', referenceOrDestination: 'private-value' };
+
+  const userA = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', payload);
+  const userB = await getManualFinanceRequestKey(storage, 'user-b', 'deposit', payload);
+  const payout = await getManualFinanceRequestKey(storage, 'user-a', 'payout', payload);
+  assert.notEqual(userA, userB);
+  assert.notEqual(userA, payout);
+});
+
+test('changing amount, method or reference creates a different manual request key', async () => {
+  const { getManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const base = { amount: 100, method: 'bank_transfer', referenceOrDestination: 'ref-100' };
+  const first = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', base);
+  const amountChanged = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', { ...base, amount: 101 });
+  const methodChanged = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', { ...base, method: 'usdt_crypto' });
+  const referenceChanged = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', { ...base, referenceOrDestination: 'ref-101' });
+
+  assert.notEqual(first, amountChanged);
+  assert.notEqual(first, methodChanged);
+  assert.notEqual(first, referenceChanged);
+});
+
+test('confirmed manual request cleanup permits a new later request with the same payload', async () => {
+  const { getManualFinanceRequestKey, clearManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const payload = { amount: 100, method: 'bank_transfer', referenceOrDestination: 'ref-later' };
+  const first = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', payload);
+  await clearManualFinanceRequestKey(storage, 'user-a', 'deposit', payload, first);
+  const next = await getManualFinanceRequestKey(storage, 'user-a', 'deposit', payload);
+
+  assert.notEqual(next, first);
+});
+
+test('manual request storage contains no raw transfer reference or payout destination', async () => {
+  const { getManualFinanceRequestKey } = await import('./walletPaymentDraftStorage');
+  const storage = new MemoryStorage();
+  const secretValue = 'TRX_PRIVATE_REFERENCE_987654321';
+  await getManualFinanceRequestKey(
+    storage,
+    'user-a',
+    'payout',
+    { amount: 90, method: 'usdt_crypto', referenceOrDestination: secretValue }
+  );
+  const serialized = (storage as any).values as Map<string, string>;
+  const values = Array.from(serialized.values()).join('\n');
+
+  assert.equal(values.includes(secretValue), false);
+  assert.match(values, /payloadHash/);
+  assert.match(values, /idempotencyKey/);
+});

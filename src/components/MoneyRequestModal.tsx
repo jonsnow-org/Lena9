@@ -13,6 +13,10 @@ import { User } from '../types';
 import { createManualDepositRequest, createManualPayoutRequest, fetchPaymentMethods, verifyManualUsdtDeposit, type ConfiguredPaymentMethod, type PaymentMethodsResponse } from '../services/paymentsApi';
 import { MIN_PAYOUT_USD, MIN_DEPOSIT_USD } from '../constants/payoutRules';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
+import {
+  getBrowserManualFinanceRequestKey,
+  clearBrowserManualFinanceRequestKey
+} from '../utils/walletPaymentDraftStorage';
 
 interface MoneyRequestModalProps {
   isOpen: boolean;
@@ -104,13 +108,18 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
   const handleSubmit = async () => {
     setError(null);
     setIsSubmitting(true);
-    const key = idempotencyKey || (
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `lit_${Date.now()}_${Math.random().toString(36).slice(2)}`
-    );
-    setIdempotencyKey(key);
+    const requestPayload = {
+      amount: Number(amount),
+      method,
+      referenceOrDestination: isDeposit ? reference.trim() : destination.trim()
+    };
     try {
+      const key = await getBrowserManualFinanceRequestKey(
+        currentUser.id,
+        mode,
+        requestPayload
+      );
+      setIdempotencyKey(key);
       if (isDeposit) {
         const created = await createManualDepositRequest({
           amount,
@@ -118,6 +127,8 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
           reference: reference.trim(),
           idempotencyKey: key
         });
+        await clearBrowserManualFinanceRequestKey(currentUser.id, mode, requestPayload, key);
+        setIdempotencyKey('');
         if (method === 'usdt_crypto') {
           try {
             const verification = await verifyManualUsdtDeposit(created.requestId);
@@ -139,6 +150,8 @@ export const MoneyRequestModal: React.FC<MoneyRequestModalProps> = ({
           destination: destination.trim(),
           idempotencyKey: key
         });
+        await clearBrowserManualFinanceRequestKey(currentUser.id, mode, requestPayload, key);
+        setIdempotencyKey('');
         setSuccessMessage('تم حجز المبلغ من أرباحك المتاحة وتسجيل طلب السحب. لن يُرسل التحويل إلا بعد مراجعته وتنفيذه من الإدارة.');
       }
       setIsDone(true);
