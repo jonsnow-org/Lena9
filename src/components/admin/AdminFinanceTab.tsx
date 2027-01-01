@@ -330,6 +330,55 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                 </div>
               </div>
             )}
+
+            {!!financeSummary.partialPayments?.length && (
+              <div className="border-t border-rose-500/30 pt-3 space-y-2">
+                <p className="text-[11px] font-black text-rose-300">دفعات تحتاج مطابقة يدوية — لا يوجد رصيد مضاف حتى الآن</p>
+                <div className="space-y-2">
+                  {financeSummary.partialPayments.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-[10px] text-slate-300">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="font-bold text-rose-200">{item.payCurrency || 'Crypto'} · {item.status}</span>
+                        <span className="font-mono text-slate-400">{item.providerRef}</span>
+                      </div>
+                      <div className="mt-1">المطلوب: {Number(item.expectedAmountUsd || 0).toFixed(2)} USD · المدفوع حسب تقييم المزود: {Number(item.actuallyPaidAtFiatUsd || 0).toFixed(2)} USD</div>
+                      <div className="mt-1 break-all">UID: {item.userId} · Order: {item.orderId}</div>
+                      {item.reason && <div className="mt-1 text-rose-200">{item.reason}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!!financeSummary.recentLedger?.length && (
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <p className="text-[10px] font-bold text-slate-400">آخر الحركات المثبتة في دفتر الخزينة</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[620px] text-[10px] text-start">
+                    <thead className="text-slate-500">
+                      <tr>
+                        <th className="px-2 py-1 text-start">النوع</th>
+                        <th className="px-2 py-1 text-start">المستخدم</th>
+                        <th className="px-2 py-1 text-start">المبلغ</th>
+                        <th className="px-2 py-1 text-start">الوسيلة</th>
+                        <th className="px-2 py-1 text-start">مرجع المزود</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {financeSummary.recentLedger.slice(0, 12).map((entry) => (
+                        <tr key={entry.id} className="border-t border-slate-800 text-slate-300">
+                          <td className="px-2 py-2 font-semibold">{entry.kind}</td>
+                          <td className="px-2 py-2 font-mono">{entry.userId.slice(0, 12)}</td>
+                          <td className="px-2 py-2 font-mono">{Number(entry.amount || 0).toFixed(2)} {entry.currency}</td>
+                          <td className="px-2 py-2">{entry.method || '—'}</td>
+                          <td className="px-2 py-2 font-mono">{entry.providerRef || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </>
         ) : (
           !financeSummaryLoading && !financeSummaryError && <p className="text-xs text-slate-500">لا توجد بيانات تسوية متاحة بعد.</p>
