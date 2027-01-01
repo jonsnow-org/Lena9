@@ -797,7 +797,9 @@ async function financeSummary(_req: Request, res: Response) {
       db.collection('financeLedger').orderBy('createdAt', 'desc').limit(500).get(),
       db.collection('depositRequests').where('status', '==', 'pending').limit(200).get(),
       db.collection('payoutRequests').where('status', 'in', ['pending', 'approved', 'processing']).limit(200).get(),
-      db.collection('paymentReconciliation').where('status', '==', 'partially_paid').limit(100).get()
+      db.collection('paymentReconciliation')
+        .where('status', 'in', ['partially_paid', 'duplicate_payment_for_order'])
+        .limit(100).get()
     ]);
     const totals = { depositCreditsUsd: 0, payoutReservationsUsd: 0, payoutRefundsUsd: 0, payoutSettledUsd: 0, payoutLegacyDebitsUsd: 0 };
     const byMethod: Record<string, { count: number; amountUsd: number }> = {};
