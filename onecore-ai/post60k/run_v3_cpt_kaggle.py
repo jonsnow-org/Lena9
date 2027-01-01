@@ -70,11 +70,18 @@ def find_start_checkpoint() -> tuple[Path, bool]:
 
 
 def find_tokenizer_path() -> Path | None:
+    patterns = (
+        "onecore-v3-tokenizer-run605-vocab32000.json",
+        "*onecore*tokenizer*.json",
+        "tokenizer.json",
+        "onecore_v3_tokenizer.json",
+        "*tokenizer*.json",
+    )
     for root in (Path("/kaggle/input"), Path("/kaggle/working"), REPO_ROOT):
         if not root.exists():
             continue
-        for name in ("tokenizer.json", "onecore_v3_tokenizer.json"):
-            matches = list(root.rglob(name))
+        for pat in patterns:
+            matches = sorted(root.rglob(pat))
             if matches:
                 return matches[0]
     return None
