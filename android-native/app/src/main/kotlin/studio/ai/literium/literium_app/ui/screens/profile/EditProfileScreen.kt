@@ -131,7 +131,7 @@ fun EditProfileScreen(navController: NavController, viewModel: EditProfileViewMo
                                 Column(Modifier.weight(1f)) {
                                     Text(service.title, style = twText(11, FontWeight.Bold, 16), color = txt)
                                     Text(service.description, style = twText(10, FontWeight.Normal, 15), color = Tw.slate500)
-                                    Text(if (service.priceType == "fixed") "سعر استرشادي: $" + "%.2f".format(service.price ?: 0.0) + " USD" else "السعر بعد الاتفاق", style = twText(10, FontWeight.Bold, 14), color = Tw.teal600)
+                                    Text(if (service.priceType == "fixed") "سعر استرشادي: " + "%.2f".format(service.price ?: 0.0) + " USD" else "السعر بعد الاتفاق", style = twText(10, FontWeight.Bold, 14), color = Tw.teal600)
                                 }
                                 Text(if (service.active) "إخفاء" else "إظهار", Modifier.twClickable { viewModel.toggleCreatorService(service.id) }.padding(6.dp), style = twText(10, FontWeight.Bold, 14), color = Tw.teal600)
                                 Text("حذف", Modifier.twClickable { viewModel.removeCreatorService(service.id) }.padding(6.dp), style = twText(10, FontWeight.Bold, 14), color = Tw.rose500)
