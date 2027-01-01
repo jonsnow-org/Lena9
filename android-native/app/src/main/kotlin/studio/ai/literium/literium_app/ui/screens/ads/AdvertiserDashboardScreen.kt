@@ -104,6 +104,24 @@ fun AdvertiserDashboardScreen(navController: NavController, viewModel: Advertise
                 }
             }
         }
+        item {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Tw.slate900).border(1.dp, brand.s500.copy(alpha = 0.25f), RoundedCornerShape(18.dp)).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("مخزون الإعلانات في شبكة Sham AI", style = twText(13, FontWeight.Bold, 18), color = Tw.white)
+                Text("أعلن عبر قنوات وأدوات وبوتات الشبكة. كل منتج يُكمل الدفع والتقارير في نظامه الأصلي، دون دمج المحافظ.", style = twText(10, FontWeight.Normal, 16), color = Tw.slate400)
+                listOf(
+                    "بنرات ورعاية الأدوات" to "https://ttbik-gate.jonsnowx1r.workers.dev/advertise",
+                    "بورصة قنوات Telegram" to "https://ttbik-gate.jonsnowx1r.workers.dev/channels",
+                    "حملات شاهد واربح" to "https://t.me/Sham_test0_bot",
+                    "تمييز الوظائف والخدمات" to "https://t.me/Saragptbotbot?start=work"
+                ).forEach { (label, url) ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Tw.slate800).twClickable {
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, style = twText(11, FontWeight.Bold, 16), color = Tw.white)
+                    }
+                }
+            }
+        }
         // التبويبات
         item {
             val tb = RoundedCornerShape(16.dp)
