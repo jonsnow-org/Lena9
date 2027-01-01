@@ -18,6 +18,7 @@ import {
   Clock
 } from 'lucide-react';
 import { User } from '../types';
+import { auth } from '../firebase';
 import { getRemainingAiUses } from '../utils/aiQuota';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
@@ -113,15 +114,8 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
     try {
       const res = await fetch('/api/ai/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: textToSend,
-          userRole,
-          language: 'ar',
-          userId: currentUser.id !== 'guest' ? currentUser.id : guestIdentityUid || 'guest',
-          isSubscriber: quotaStats?.isSubscriber,
-          plan: quotaStats?.plan
-        })
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await auth.currentUser?.getIdToken() || ''}` },
+        body: JSON.stringify({ prompt: textToSend, userRole, language: 'ar' })
       });
 
       const data = await res.json();

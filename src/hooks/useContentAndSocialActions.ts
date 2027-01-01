@@ -52,7 +52,6 @@ import {
   deleteArticleFromFirestore,
   createDepositRequest,
   createPayoutRequest,
-  updateUserAiQuotaInFirestore,
   createPurchaseRequest,
   saveCampaignToFirestore,
   setCampaignStatusInFirestore,
@@ -1065,9 +1064,6 @@ export function useContentAndSocialActions(params: {
     }
     setUsers((prev) =>
       prev.map((u) => (u.id === currentUser.id ? { ...u, aiQuota: updatedQuota } : u))
-    );
-    updateUserAiQuotaInFirestore(currentUser.id, updatedQuota).catch((err) =>
-      console.error('تعذر حفظ حصة استخدام الذكاء الاصطناعي:', err)
     );
     return true;
   };

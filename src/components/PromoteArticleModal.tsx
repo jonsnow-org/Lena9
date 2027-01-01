@@ -57,6 +57,9 @@ export const PromoteArticleModal: React.FC<PromoteArticleModalProps> = ({
   // إن لم يكن هناك رصيد، يُعرض صفر ولا يُخترع أي رقم.
   const availableBalance = (currentUser as any).walletBalance ?? 0;
   const hasEnoughBalance = availableBalance >= cost;
+  const articleUrl = `https://literium.ai.studio/?article=${encodeURIComponent(article.id)}&utm_source=sham_channels`;
+  const networkAdText = `مقال من ليتيريوم: ${article.title}. ${article.description || 'اقرأ المقال كاملاً على المنصة.'}`;
+  const networkPromotionUrl = `https://ttbik-gate.jonsnowx1r.workers.dev/channels?source=literium&adText=${encodeURIComponent(networkAdText.slice(0, 1400))}&targetUrl=${encodeURIComponent(articleUrl)}`;
 
   const handleSubmit = async () => {
     setError(null);
@@ -260,6 +263,8 @@ export const PromoteArticleModal: React.FC<PromoteArticleModalProps> = ({
                 تتم مراجعة طلبات الترويج يدوياً من إدارة المنصة خلال 24 إلى 48 ساعة.
                 لا يُخصم أي مبلغ من رصيدك قبل اعتماد الطلب.
               </div>
+
+              <a href={networkPromotionUrl} target="_blank" rel="noopener noreferrer" className="block rounded-xl border border-sky-500/30 bg-sky-50/70 dark:bg-sky-950/20 p-3 hover:border-sky-500/60"><span className="block text-xs font-extrabold text-sky-800 dark:text-sky-200">📣 ترويج المقال في قنوات Sham AI</span><span className="mt-1 block text-[11px] leading-5 text-slate-600 dark:text-slate-300">افتح بورصة القنوات، وسيُملأ نص الإعلان ورابط مقالك تلقائياً. تختار القناة والسعر وتدفع في نظام Sham بضمان النشر؛ هذا منفصل عن رصيد Literium.</span></a>
 
               <button
                 onClick={handleSubmit}

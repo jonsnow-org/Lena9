@@ -32,6 +32,7 @@ import {
   Search
 } from 'lucide-react';
 import { Article, ArticleCategory, User } from '../types';
+import { auth } from '../firebase';
 import { VideoUrlInput, VideoEmbed } from './VideoEmbed';
 import { MediaUploadInput } from './MediaUploadInput';
 import { VideoPlayer } from './VideoPlayer';
@@ -103,6 +104,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
   const [uploadedVideoUrl, setUploadedVideoUrl] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
   const [isLocked, setIsLocked] = useState(false);
+  const [allowNetworkPromotion, setAllowNetworkPromotion] = useState(false);
   const [lockedPrice, setLockedPrice] = useState<number>(3.0);
   const [tagsInput, setTagsInput] = useState('أدب, فكر, قراءات');
 
@@ -127,6 +129,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       setUploadedVideoUrl(initialArticle.uploadedVideoUrl || '');
       setSourceUrl(initialArticle.sourceUrl || '');
       setIsLocked(initialArticle.isLocked || false);
+      setAllowNetworkPromotion(initialArticle.allowNetworkPromotion === true);
       setLockedPrice(initialArticle.lockedPrice || 3.0);
       setTagsInput(
         Array.isArray(initialArticle.tags) ? initialArticle.tags.join(', ') : 'أدب, فكر, قراءات'
@@ -143,6 +146,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
       setUploadedVideoUrl(savedDraft.uploadedVideoUrl || '');
       setSourceUrl(savedDraft.sourceUrl || '');
       setIsLocked(savedDraft.isLocked || false);
+      setAllowNetworkPromotion(savedDraft.allowNetworkPromotion === true);
       setLockedPrice(savedDraft.lockedPrice || 3.0);
       setTagsInput(
         Array.isArray(savedDraft.tags) ? savedDraft.tags.join(', ') : 'أدب, فكر, قراءات'
@@ -192,6 +196,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           uploadedVideoUrl,
           sourceUrl,
           isLocked,
+          allowNetworkPromotion,
           lockedPrice,
           tags: tagsInput.split(',').map((s) => s.trim()).filter(Boolean)
         };
@@ -204,7 +209,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
 
       return () => clearTimeout(timer);
     }
-  }, [draftKey, title, description, content, category, subCategory, featuredImage, videoUrl, uploadedVideoUrl, sourceUrl, isLocked, lockedPrice, tagsInput, initialArticle]);
+  }, [draftKey, title, description, content, category, subCategory, featuredImage, videoUrl, uploadedVideoUrl, sourceUrl, isLocked, allowNetworkPromotion, lockedPrice, tagsInput, initialArticle]);
   useEscapeToClose(onClose, isOpen);
 
   if (!isOpen) return null;
@@ -259,16 +264,13 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/writing-assistant', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await auth.currentUser?.getIdToken() || ''}` },
         signal: controller.signal,
         body: JSON.stringify({
           action: actionType,
           title,
           text: content || description,
-          category,
-          userId: currentUser.id,
-          isSubscriber: !!currentUser.aiQuota?.plan && currentUser.aiQuota.plan !== 'none',
-          plan: currentUser.aiQuota?.plan || 'none'
+          category
         })
       });
 
@@ -321,14 +323,11 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
     try {
       const res = await fetch('/api/ai/seo-generator', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await auth.currentUser?.getIdToken() || ''}` },
         body: JSON.stringify({
           title,
           content,
-          category,
-          userId: currentUser.id,
-          isSubscriber: !!currentUser.aiQuota?.plan && currentUser.aiQuota.plan !== 'none',
-          plan: currentUser.aiQuota?.plan || 'none'
+          category
         })
       });
       const data = await res.json();
@@ -421,6 +420,7 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
           uploadedVideoUrl: uploadedVideoUrl.trim() || undefined,
           sourceUrl: sourceUrl.trim() || undefined,
           isLocked,
+          allowNetworkPromotion,
           lockedPrice: isLocked ? Number(lockedPrice) : 0,
           tags: tagsArray.length > 0 ? tagsArray : ['أدب', 'ثقافة']
         },
@@ -924,6 +924,16 @@ export const ArticleEditorModal: React.FC<ArticleEditorModalProps> = ({
                     placeholder="https://example.com/source-article"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-hidden focus:border-teal-500 text-start"
                   />
+                </div>
+
+                <div className="pt-3 mt-1 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                  <label className="flex items-start gap-2.5 rounded-xl border border-teal-500/20 bg-teal-50/60 dark:bg-teal-950/20 p-3 cursor-pointer">
+                    <input type="checkbox" checked={allowNetworkPromotion} onChange={(e) => setAllowNetworkPromotion(e.target.checked)} className="mt-0.5 accent-teal-600" />
+                    <span>
+                      <span className="block text-xs font-extrabold text-slate-800 dark:text-slate-100">السماح بترويج المقال عبر قنوات Sham AI</span>
+                      <span className="mt-1 block text-[11px] leading-5 text-slate-600 dark:text-slate-300">عند التفعيل، يمكن نشر العنوان والملخص والصورة والرابط فقط على قنوات شام العامة. لا يُرسل نص المقال أو بيانات حسابك الخاصة، ويمكنك إلغاء الموافقة في أي وقت من تعديل المقال.</span>
+                    </span>
+                  </label>
                 </div>
 
                 {/* Preset image buttons */}

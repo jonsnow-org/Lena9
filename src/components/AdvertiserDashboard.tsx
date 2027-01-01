@@ -93,6 +93,16 @@ export const AdvertiserDashboard: React.FC<AdvertiserDashboardProps> = ({
         </div>
       </div>
 
+      <section className="rounded-3xl border border-brand-500/20 bg-slate-900 p-4 sm:p-5 space-y-3">
+        <div><h3 className="font-extrabold text-sm text-white">مخزون الإعلانات في شبكة Sham AI</h3><p className="mt-1 text-xs leading-5 text-slate-400">وسّع حملتك إلى قنوات وأدوات وبوتات الشبكة. كل منتج يفتح نظامه الأصلي للدفع والتقارير؛ لا يوجد دمج محافظ أو خصم من رصيد Literium هنا.</p></div>
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <a href="https://ttbik-gate.jonsnowx1r.workers.dev/advertise" target="_blank" rel="noopener noreferrer" className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 hover:border-brand-400"><span className="block text-sm font-bold text-white">بنرات ورعاية أدوات</span><span className="mt-1 block text-[11px] text-slate-400">مساحات شام AI وباقات مدة ثابتة.</span></a>
+          <a href="https://ttbik-gate.jonsnowx1r.workers.dev/channels" target="_blank" rel="noopener noreferrer" className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 hover:border-brand-400"><span className="block text-sm font-bold text-white">بورصة قنوات Telegram</span><span className="mt-1 block text-[11px] text-slate-400">قنوات مفحوصة وتسوية بعد إثبات النشر.</span></a>
+          <a href="https://t.me/Sham_test0_bot" target="_blank" rel="noopener noreferrer" className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 hover:border-brand-400"><span className="block text-sm font-bold text-white">حملات شاهد واربح</span><span className="mt-1 block text-[11px] text-slate-400">مهام تفاعل موثّقة عبر بوت الإعلان.</span></a>
+          <a href="https://t.me/Saragptbotbot?start=work" target="_blank" rel="noopener noreferrer" className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 hover:border-brand-400"><span className="block text-sm font-bold text-white">ترويج الوظائف والخدمات</span><span className="mt-1 block text-[11px] text-slate-400">تمييز الوظائف والخدمات في سوق Jobs.</span></a>
+        </div>
+      </section>
+
       {/* Sub Tabs Bar */}
       <div className="flex items-center gap-2 p-1.5 rounded-2xl bg-slate-900 border border-brand-500/20 overflow-x-auto scrollbar-none">
         {[
