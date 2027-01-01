@@ -1,0 +1,651 @@
+import type { Express, Request, Response } from 'express';
+import { createHash } from 'crypto';
+import {
+  FieldValue,
+  getAdminDb,
+  isAdminConfigured,
+  verifyAdminRequest,
+  verifyRequestAuth
+} from './firebaseAdmin';
+import { activeProvider } from './paymentProvider';
+import { isNowPaymentsConfigured, isNowPaymentsIpnConfigured } from './nowPayments';
+
+type FinanceMethod = {
+  id: string;
+  label: string;
+  kind: 'manual' | 'gateway';
+  instructions?: string;
+  address?: string;
+  url?: string;
+  network?: string;
+};
+
+const TRON_ADDRESS = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const TX_HASH = /^[0-9a-f]{64}$/i;
+const USDT_TRC20_CONTRACT = 'a614f803b6fd780986a42c78ec9c7f77e6ded13c';
+const TRANSFER_TOPIC = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+function isEnabled(name: string): boolean {
+  return String(process.env[name] || '').trim().toLowerCase() === 'true';
+}
+
+function safeHttpsUrl(value: string | undefined): string {
+  const raw = String(value || '').trim();
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' ? url.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function roundedUsd(value: unknown): number | null {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0 || n > 50000) return null;
+  const rounded = Math.round(n * 100) / 100;
+  return Math.abs(rounded - n) < 0.000001 ? rounded : null;
+}
+
+function idempotencyDocId(uid: string, key: string): string {
+  const digest = createHash('sha256').update(key).digest('hex');
+  return `${uid}_${digest}`;
+}
+
+function cleanIdempotencyKey(req: Request): string {
+  const bodyKey = String(req.body?.idempotencyKey || '');
+  const headerKey = String(req.header('Idempotency-Key') || '');
+  const key = (headerKey || bodyKey).trim();
+  return /^[A-Za-z0-9_-]{16,100}$/.test(key) ? key : '';
+}
+
+function decodeTronAddress(hex20: string): string {
+  const clean = String(hex20 || '').replace(/^0x/i, '').replace(/^41(?=[0-9a-f]{40}$)/i, '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(clean)) return '';
+  const payload = Buffer.concat([Buffer.from([0x41]), Buffer.from(clean, 'hex')]);
+  const sha = (value: Buffer) => createHash('sha256').update(value).digest();
+  const checksum = sha(sha(payload)).subarray(0, 4);
+  const bytes = Buffer.concat([payload, checksum]);
+  let n = BigInt(`0x${bytes.toString('hex')}`);
+  let out = '';
+  while (n > 0n) {
+    out = BASE58[Number(n % 58n)] + out;
+    n /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte === 0) out = '1' + out;
+    else break;
+  }
+  return out;
+}
+
+type Trc20Verification =
+  | { status: 'verified'; amount: number; blockTimeMs?: number; from: string }
+  | { status: 'pending'; reason: string }
+  | { status: 'invalid'; reason: string };
+
+async function tronPost(path: string, body: unknown): Promise<any> {
+  const response = await fetch(`https://api.trongrid.io${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`TronGrid HTTP ${response.status}`);
+  return response.json();
+}
+
+/**
+ * Confirms the actual USDT-TRC20 Transfer event on TRON, not a user-supplied
+ * explorer URL or screenshot. Only a solidified receipt can be credited.
+ */
+async function verifyUsdtTrc20(hashInput: string, recipient: string, expectedUsd: number, createdAt?: string): Promise<Trc20Verification> {
+  const hash = String(hashInput || '').trim().toLowerCase().replace(/^0x/, '');
+  if (!TX_HASH.test(hash)) return { status: 'invalid', reason: 'رقم معاملة TRON غير صالح؛ يجب أن يتكون من 64 خانة hex.' };
+  if (!TRON_ADDRESS.test(recipient)) return { status: 'invalid', reason: 'عنوان استقبال USDT-TRC20 غير مضبوط على الخادم.' };
+
+  const [solid, full] = await Promise.all([
+    tronPost('/walletsolidity/gettransactioninfobyid', { value: hash }).catch(() => null),
+    tronPost('/wallet/gettransactioninfobyid', { value: hash }).catch(() => null)
+  ]);
+
+  const info = solid && solid.id ? solid : full;
+  if (!info || !info.id) return { status: 'pending', reason: 'لم تظهر المعاملة على الشبكة بعد؛ أعد التحقق لاحقاً.' };
+  if (!solid || !solid.id) return { status: 'pending', reason: 'ظهرت المعاملة لكنها لم تصل بعد إلى تأكيد الشبكة النهائي.' };
+  if (String(info.result || '').toUpperCase() === 'FAILED' || String(info.receipt?.result || '').toUpperCase() !== 'SUCCESS') {
+    return { status: 'invalid', reason: 'فشلت معاملة التحويل على شبكة TRON.' };
+  }
+
+  const logs: any[] = Array.isArray(info.log) ? info.log : [];
+  const transfers = logs.filter((log) =>
+    String(log?.address || '').toLowerCase().replace(/^41/, '') === USDT_TRC20_CONTRACT &&
+    Array.isArray(log?.topics) &&
+    String(log.topics[0] || '').toLowerCase() === TRANSFER_TOPIC &&
+    log.topics.length >= 3
+  );
+
+  const matching = transfers
+    .map((log) => ({
+      from: decodeTronAddress(String(log.topics[1] || '').slice(-40)),
+      to: decodeTronAddress(String(log.topics[2] || '').slice(-40)),
+      atomic: /^[0-9a-f]+$/i.test(String(log.data || '')) ? BigInt(`0x${String(log.data)}`) : 0n
+    }))
+    .filter((item) => item.to === recipient && item.atomic > 0n);
+
+  if (matching.length === 0) return { status: 'invalid', reason: 'لم نعثر على تحويل USDT-TRC20 إلى عنوان ليتيريوم المحدد داخل هذه المعاملة.' };
+  const atomic = matching.reduce((sum, item) => sum + item.atomic, 0n);
+  const amount = Number(atomic) / 1_000_000;
+  if (amount + 0.000001 < expectedUsd) {
+    return { status: 'invalid', reason: `المبلغ الواصل ${amount.toFixed(6)} USDT أقل من المبلغ المطلوب ${expectedUsd.toFixed(2)} USDT.` };
+  }
+
+  const blockTimeMs = Number(info.blockTimeStamp || 0) || undefined;
+  const requestTime = createdAt ? new Date(createdAt).getTime() : 0;
+  if (requestTime > 0 && blockTimeMs && blockTimeMs < requestTime - 120000) {
+    return { status: 'invalid', reason: 'المعاملة أقدم من طلب الإيداع الحالي.' };
+  }
+
+  return { status: 'verified', amount, blockTimeMs, from: matching[0].from };
+}
+
+function configuredDepositMethods(): FinanceMethod[] {
+  const methods: FinanceMethod[] = [];
+  const trc20Address = String(process.env.LITERIUM_USDT_TRC20_ADDRESS || '').trim();
+  if (TRON_ADDRESS.test(trc20Address)) {
+    methods.push({
+      id: 'usdt_crypto',
+      label: 'USDT — شبكة TRON (TRC20)',
+      kind: 'manual',
+      network: 'TRC20',
+      address: trc20Address,
+      instructions: 'أرسل USDT على شبكة TRON / TRC20 فقط إلى العنوان المعروض، ثم أدخل TxID. لا ترسل USDT على BEP20 أو ERC20 إلى هذا العنوان.'
+    });
+  }
+
+  const bankDetails = String(process.env.LITERIUM_BANK_TRANSFER_DETAILS || '').trim();
+  if (bankDetails) methods.push({ id: 'bank_wire', label: 'تحويل بنكي', kind: 'manual', instructions: bankDetails });
+
+  const paypalUrl = safeHttpsUrl(process.env.LITERIUM_PAYPAL_PAYMENT_URL);
+  if (paypalUrl) methods.push({ id: 'paypal', label: 'PayPal', kind: 'manual', url: paypalUrl, instructions: 'أكمل الدفع عبر رابط PayPal ثم أدخل رقم العملية أو مرجع الدفع.' });
+
+  const payoneerUrl = safeHttpsUrl(process.env.LITERIUM_PAYONEER_PAYMENT_URL);
+  if (payoneerUrl) methods.push({ id: 'payoneer', label: 'Payoneer', kind: 'manual', url: payoneerUrl, instructions: 'أكمل الدفع عبر رابط Payoneer ثم أدخل رقم العملية أو مرجع الدفع.' });
+  return methods;
+}
+
+function configuredPayoutMethods(): FinanceMethod[] {
+  const methods: FinanceMethod[] = [];
+  if (isEnabled('LITERIUM_MANUAL_USDT_PAYOUTS_ENABLED')) {
+    methods.push({ id: 'usdt_crypto', label: 'USDT — TRC20 (مراجعة وتحويل يدوي)', kind: 'manual', network: 'TRC20', instructions: 'أدخل عنوان TRON / TRC20 صحيحاً لاستلام USDT.' });
+  }
+  if (isEnabled('LITERIUM_MANUAL_BANK_PAYOUTS_ENABLED')) {
+    methods.push({ id: 'bank_wire', label: 'تحويل بنكي', kind: 'manual', instructions: 'أدخل بيانات الحساب البنكي / IBAN لاستلام الحوالة.' });
+  }
+  if (isEnabled('LITERIUM_MANUAL_PAYPAL_PAYOUTS_ENABLED')) {
+    methods.push({ id: 'paypal', label: 'PayPal', kind: 'manual', instructions: 'أدخل البريد أو معرّف حساب PayPal.' });
+  }
+  if (isEnabled('LITERIUM_MANUAL_PAYONEER_PAYOUTS_ENABLED')) {
+    methods.push({ id: 'payoneer', label: 'Payoneer', kind: 'manual', instructions: 'أدخل البريد أو بيانات حساب Payoneer.' });
+  }
+  return methods;
+}
+
+export function getLiteriumPaymentMethods() {
+  const stripeReady = activeProvider.isConfigured() && isAdminConfigured();
+  const cryptoReady = isNowPaymentsConfigured() && isNowPaymentsIpnConfigured() && isAdminConfigured();
+  const deposits = configuredDepositMethods();
+  const payouts = configuredPayoutMethods();
+
+  return {
+    deposit: {
+      manual: deposits,
+      automated: [
+        ...(stripeReady ? [{ id: 'stripe_card', label: 'بطاقة بنكية عبر Stripe', kind: 'gateway' as const }] : []),
+        ...(cryptoReady ? [{ id: 'nowpayments_crypto', label: 'عملات رقمية عبر NOWPayments', kind: 'gateway' as const }] : []),
+        ...(cryptoReady ? [{ id: 'card_bridge', label: 'بطاقة عبر وسيط Guardarian إلى USDT-TRC20', kind: 'gateway' as const }] : [])
+      ]
+    },
+    payout: {
+      manual: payouts,
+      automated: stripeReady ? [{ id: 'stripe_connect', label: 'سحب بنكي عبر Stripe Connect', kind: 'gateway' as const }] : []
+    },
+    minimums: { depositUsd: 20, payoutUsd: 50 },
+    currency: 'USD'
+  };
+}
+
+function sendAuthError(res: Response, error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error || '');
+  if (message === 'missing_auth_token' || message === 'admin_auth_required') {
+    res.status(401).json({ error: 'auth_required', message: 'يرجى تسجيل الدخول بحساب صالح.' });
+    return true;
+  }
+  if (message === 'admin_required') {
+    res.status(403).json({ error: 'admin_required', message: 'هذا الإجراء مخصص لإدارة المنصة.' });
+    return true;
+  }
+  return false;
+}
+
+async function createMoneyRequest(req: Request, res: Response, kind: 'deposit' | 'payout') {
+  if (!isAdminConfigured()) {
+    return res.status(503).json({ error: 'finance_not_configured', message: 'الخدمة المالية غير مهيأة على الخادم.' });
+  }
+  try {
+    const identity = await verifyRequestAuth(req.headers.authorization);
+    if (identity.isAnonymous) return res.status(403).json({ error: 'account_required', message: 'يجب استخدام حساب مسجل لإجراء معاملة مالية.' });
+
+    const amount = roundedUsd(req.body?.amount);
+    const method = String(req.body?.method || '').trim();
+    const idempotencyKey = cleanIdempotencyKey(req);
+    if (!amount || amount < (kind === 'deposit' ? 20 : 50)) {
+      return res.status(400).json({ error: 'invalid_amount', message: `الحد الأدنى ${kind === 'deposit' ? 20 : 50}$ والمبلغ بحد أقصى 50,000$ وبمنزلتين عشريتين.` });
+    }
+    if (!idempotencyKey) {
+      return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد الطلب بشكل آمن. أعد المحاولة من التطبيق.' });
+    }
+
+    const methods = kind === 'deposit' ? configuredDepositMethods() : configuredPayoutMethods();
+    if (!methods.some((item) => item.id === method)) {
+      return res.status(409).json({ error: 'payment_method_unavailable', message: 'طريقة الدفع المحددة غير مفعّلة حالياً. حدّث الصفحة لاختيار الطرق المتاحة.' });
+    }
+
+    const reference = String(req.body?.reference || '').trim().slice(0, 200);
+    const destination = String(req.body?.destination || '').trim().slice(0, 500);
+    if (kind === 'deposit' && !reference) {
+      return res.status(400).json({ error: 'payment_reference_required', message: 'أدخل رقم العملية أو مرجع التحويل بعد الدفع.' });
+    }
+    if (kind === 'deposit' && method === 'usdt_crypto' && !TX_HASH.test(reference.replace(/^0x/i, ''))) {
+      return res.status(400).json({ error: 'invalid_txid', message: 'أدخل TxID صحيحاً لمعاملة TRON مكوّناً من 64 خانة hex.' });
+    }
+    if (kind === 'payout' && !destination) {
+      return res.status(400).json({ error: 'payout_destination_required', message: 'أدخل عنوان المحفظة أو بيانات الاستلام.' });
+    }
+    if (kind === 'payout' && method === 'usdt_crypto' && !TRON_ADDRESS.test(destination)) {
+      return res.status(400).json({ error: 'invalid_tron_address', message: 'أدخل عنوان TRON / TRC20 صحيحاً.' });
+    }
+
+    const db = getAdminDb();
+    const requestCollection = kind === 'deposit' ? 'depositRequests' : 'payoutRequests';
+    const requestRef = db.collection(requestCollection).doc();
+    const markerRef = db.collection('financeIdempotency').doc(idempotencyDocId(identity.uid, idempotencyKey));
+    const userRef = db.collection('users').doc(identity.uid);
+    const createdAt = new Date().toISOString();
+    let response: { requestId: string; duplicate: boolean } | null = null;
+
+    await db.runTransaction(async (tx) => {
+      const markerSnap = await tx.get(markerRef);
+      if (markerSnap.exists) {
+        const marker = markerSnap.data() || {};
+        if (marker.kind !== kind || marker.userId !== identity.uid) throw new Error('idempotency_conflict');
+        response = { requestId: String(marker.requestId), duplicate: true };
+        return;
+      }
+
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new Error('user_not_found');
+      const userData = userSnap.data() || {};
+
+      const requestData: Record<string, unknown> = {
+        userId: identity.uid,
+        amount,
+        currency: 'USD',
+        method,
+        status: 'pending',
+        createdAt,
+        idempotencyKeyHash: createHash('sha256').update(idempotencyKey).digest('hex'),
+        ...(kind === 'deposit' ? { reference } : { destination, reservedAmount: amount, balanceReserved: true })
+      };
+
+      if (kind === 'payout') {
+        if (userData.kycDetails?.status !== 'verified' && userData.isKycVerified !== true) {
+          throw new Error('kyc_required');
+        }
+        const available = Number(userData.availableBalance || 0);
+        if (!Number.isFinite(available) || available < amount) throw new Error('insufficient_balance');
+        tx.update(userRef, { availableBalance: FieldValue.increment(-amount) });
+        tx.set(db.collection('financeLedger').doc(`payout_reserve_${requestRef.id}`), {
+          userId: identity.uid, requestId: requestRef.id, kind: 'PAYOUT_RESERVED',
+          amount, currency: 'USD', direction: 'debit', method, status: 'reserved',
+          description: 'حجز مبلغ طلب السحب عند تقديم الطلب', createdAt
+        });
+      }
+
+      tx.create(requestRef, requestData);
+      tx.create(markerRef, { userId: identity.uid, kind, requestId: requestRef.id, createdAt });
+      tx.set(db.collection('notifications').doc(), {
+        userId: identity.uid,
+        type: kind === 'deposit' ? 'system' : 'withdrawal',
+        title: kind === 'deposit' ? '📥 تم استلام طلب الإيداع' : '📤 تم حجز مبلغ طلب السحب',
+        message: kind === 'deposit'
+          ? `استلمنا طلب إيداع ${amount.toFixed(2)}$ عبر ${method}. لن يُضاف الرصيد قبل التحقق من وصول الدفعة.`
+          : `تم حجز ${amount.toFixed(2)}$ من أرباحك المتاحة لطلب السحب. سيظهر القرار في سجل العمليات.`,
+        isRead: false,
+        createdAt
+      });
+      response = { requestId: requestRef.id, duplicate: false };
+    });
+
+    if (!response) return res.status(500).json({ error: 'request_failed' });
+    return res.status(response.duplicate ? 200 : 201).json({ ...response, status: 'pending' });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    const message = error instanceof Error ? error.message : '';
+    if (message === 'idempotency_conflict') return res.status(409).json({ error: message, message: 'مفتاح الطلب مستخدم لعملية مالية مختلفة.' });
+    if (message === 'kyc_required') return res.status(403).json({ error: message, message: 'يجب إكمال التحقق من الهوية قبل السحب.' });
+    if (message === 'insufficient_balance') return res.status(409).json({ error: message, message: 'الرصيد المتاح أقل من المبلغ المطلوب؛ لم يتم إنشاء طلب أو حجز مبلغ.' });
+    if (message === 'user_not_found') return res.status(404).json({ error: message });
+    console.error(`Manual ${kind} request failed:`, message);
+    return res.status(500).json({ error: 'finance_request_failed', message: 'تعذر تسجيل الطلب المالي. لم يتم اعتماد أي مبلغ؛ حاول مجدداً بنفس الطلب.' });
+  }
+}
+
+async function finalizeDeposit(
+  requestId: string,
+  verification: Trc20Verification | null,
+  reviewedBy: string,
+  source: 'user_verification' | 'admin_review'
+): Promise<{ ok: boolean; duplicate?: boolean; reason?: string }> {
+  const db = getAdminDb();
+  const requestRef = db.collection('depositRequests').doc(requestId);
+  const now = new Date().toISOString();
+  const auditRef = db.collection('financeAudit').doc();
+  let result: { ok: boolean; duplicate?: boolean; reason?: string } = { ok: false };
+
+  await db.runTransaction(async (tx) => {
+    const requestSnap = await tx.get(requestRef);
+    if (!requestSnap.exists) { result = { ok: false, reason: 'request_not_found' }; return; }
+    const request = requestSnap.data() || {};
+    if (request.status === 'approved') { result = { ok: true, duplicate: true }; return; }
+    if (request.status !== 'pending') { result = { ok: false, reason: 'request_not_pending' }; return; }
+
+    const userId = String(request.userId || '');
+    const amount = Number(request.amount || 0);
+    if (!userId || !Number.isFinite(amount) || amount <= 0) { result = { ok: false, reason: 'invalid_request' }; return; }
+    const userRef = db.collection('users').doc(userId);
+    const ledgerRef = db.collection('financeLedger').doc(`deposit_${requestId}`);
+    const userSnap = await tx.get(userRef);
+    const ledgerSnap = await tx.get(ledgerRef);
+
+    let hashClaimRef: FirebaseFirestore.DocumentReference | null = null;
+    if (request.method === 'usdt_crypto') {
+      const hash = String(request.reference || '').trim().toLowerCase().replace(/^0x/, '');
+      if (!verification || verification.status !== 'verified' || !TX_HASH.test(hash)) {
+        result = { ok: false, reason: 'chain_verification_required' }; return;
+      }
+      hashClaimRef = db.collection('paymentHashClaims').doc(hash);
+      const claimSnap = await tx.get(hashClaimRef);
+      if (claimSnap.exists && String(claimSnap.data()?.requestId || '') !== requestId) {
+        result = { ok: false, reason: 'transaction_hash_already_used' }; return;
+      }
+      if (!claimSnap.exists) {
+        tx.create(hashClaimRef, { requestId, userId, method: 'usdt_crypto', createdAt: now });
+      }
+    }
+
+    if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
+    if (ledgerSnap.exists) { result = { ok: false, reason: 'ledger_conflict' }; return; }
+
+    tx.update(userRef, { walletBalance: FieldValue.increment(amount) });
+    tx.update(requestRef, {
+      status: 'approved',
+      reviewedAt: now,
+      reviewedBy,
+      ...(request.method === 'usdt_crypto' && verification ? {
+        chainVerified: true,
+        verifiedAmount: verification.amount,
+        verifiedAt: now,
+        providerRef: String(request.reference || '').trim().toLowerCase().replace(/^0x/, ''),
+        chainBlockTimeMs: verification.blockTimeMs || null
+      } : {})
+    });
+    tx.create(ledgerRef, {
+      userId, requestId, kind: 'DEPOSIT_CREDIT', amount, currency: 'USD',
+      direction: 'credit', method: String(request.method || ''), status: 'completed',
+      providerRef: request.method === 'usdt_crypto' ? String(request.reference || '').trim() : String(request.reference || ''),
+      source, performedBy: reviewedBy, createdAt: now
+    });
+    tx.create(auditRef, {
+      userId, requestId, collection: 'depositRequests', action: 'approved',
+      amount, method: request.method, performedBy: reviewedBy, createdAt: now
+    });
+    tx.set(db.collection('notifications').doc(), {
+      userId, type: 'system', title: '💰 تم اعتماد إيداعك وإضافة الرصيد',
+      message: `تم التحقق من إيداع ${amount.toFixed(2)}$ وإضافته إلى محفظتك.`,
+      isRead: false, createdAt: now
+    });
+    result = { ok: true, duplicate: false };
+  });
+  return result;
+}
+
+async function reviewMoneyRequest(req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    const admin = await verifyAdminRequest(req.headers.authorization);
+    const collectionName = String(req.body?.collectionName || '');
+    const requestId = String(req.body?.requestId || '').trim();
+    const status = String(req.body?.status || '');
+    const adminNote = String(req.body?.adminNote || '').trim().slice(0, 500);
+    if (!['depositRequests', 'payoutRequests'].includes(collectionName) || !requestId || !['approved', 'rejected', 'paid'].includes(status)) {
+      return res.status(400).json({ error: 'invalid_review_request' });
+    }
+    if (collectionName === 'depositRequests' && status === 'paid') return res.status(400).json({ error: 'invalid_deposit_transition' });
+
+    const db = getAdminDb();
+    const requestRef = db.collection(collectionName).doc(requestId);
+    const existing = await requestRef.get();
+    if (!existing.exists) return res.status(404).json({ error: 'request_not_found' });
+    const requestData = existing.data() || {};
+
+    if (collectionName === 'depositRequests' && status === 'approved') {
+      let verification: Trc20Verification | null = null;
+      if (requestData.method === 'usdt_crypto') {
+        const address = String(process.env.LITERIUM_USDT_TRC20_ADDRESS || '').trim();
+        try {
+          verification = await verifyUsdtTrc20(String(requestData.reference || ''), address, Number(requestData.amount), String(requestData.createdAt || ''));
+        } catch (e) {
+          return res.status(503).json({ error: 'chain_verification_unavailable', message: 'تعذر الاتصال بشبكة TRON الآن. بقي الطلب معلّقاً ولم يتغير الرصيد.' });
+        }
+        if (verification.status !== 'verified') {
+          return res.status(409).json({ error: 'chain_verification_not_complete', message: verification.reason });
+        }
+      }
+      const result = await finalizeDeposit(requestId, verification, admin.uid, 'admin_review');
+      if (!result.ok) return res.status(409).json({ error: result.reason || 'deposit_review_failed' });
+      return res.json({ ok: true, duplicate: !!result.duplicate, status: 'approved' });
+    }
+
+    const auditRef = db.collection('financeAudit').doc();
+    const now = new Date().toISOString();
+    let result: { ok: boolean; duplicate?: boolean; reason?: string } = { ok: false };
+    await db.runTransaction(async (tx) => {
+      const requestSnap = await tx.get(requestRef);
+      if (!requestSnap.exists) { result = { ok: false, reason: 'request_not_found' }; return; }
+      const request = requestSnap.data() || {};
+      const currentStatus = String(request.status || 'pending');
+      if (currentStatus === status) { result = { ok: true, duplicate: true }; return; }
+
+      if (collectionName === 'payoutRequests') {
+        const allowed = status === 'approved'
+          ? currentStatus === 'pending'
+          : status === 'paid'
+            ? currentStatus === 'pending' || currentStatus === 'approved'
+            : (currentStatus === 'pending' || currentStatus === 'approved');
+        if (!allowed) { result = { ok: false, reason: 'invalid_status_transition' }; return; }
+
+        const userId = String(request.userId || '');
+        const amount = Number(request.amount || 0);
+        if (!userId || !Number.isFinite(amount) || amount <= 0) { result = { ok: false, reason: 'invalid_request' }; return; }
+        const userRef = db.collection('users').doc(userId);
+        const userSnap = await tx.get(userRef);
+        if (!userSnap.exists) { result = { ok: false, reason: 'user_not_found' }; return; }
+        const reserved = request.balanceReserved === true && Number(request.reservedAmount || 0) >= amount;
+
+        if (status === 'paid' && !reserved) {
+          const available = Number(userSnap.data()?.availableBalance || 0);
+          if (available < amount) { result = { ok: false, reason: 'insufficient_balance_for_legacy_payout' }; return; }
+          tx.update(userRef, { availableBalance: FieldValue.increment(-amount) });
+          tx.create(db.collection('financeLedger').doc(`payout_legacy_paid_${requestId}`), {
+            userId, requestId, kind: 'PAYOUT_PAID_LEGACY_DEBIT', amount, currency: 'USD',
+            direction: 'debit', method: String(request.method || ''), status: 'completed',
+            performedBy: admin.uid, createdAt: now
+          });
+        }
+
+        if (status === 'rejected' && reserved) {
+          tx.update(userRef, { availableBalance: FieldValue.increment(amount) });
+          tx.create(db.collection('financeLedger').doc(`payout_refund_${requestId}`), {
+            userId, requestId, kind: 'PAYOUT_RESERVATION_REFUND', amount, currency: 'USD',
+            direction: 'credit', method: String(request.method || ''), status: 'completed',
+            performedBy: admin.uid, createdAt: now
+          });
+        }
+
+        tx.update(requestRef, {
+          status,
+          reviewedAt: now,
+          reviewedBy: admin.uid,
+          ...(adminNote ? { adminNote } : {}),
+          ...(status === 'paid' ? { paidAt: now, paidBy: admin.uid } : {}),
+          ...(status === 'rejected' && reserved ? { balanceReserved: false, reserveStatus: 'refunded' } : {})
+        });
+      } else {
+        if (currentStatus !== 'pending' || !['approved', 'rejected'].includes(status)) {
+          result = { ok: false, reason: 'invalid_status_transition' }; return;
+        }
+        if (status === 'rejected') {
+          tx.update(requestRef, { status, reviewedAt: now, reviewedBy: admin.uid, ...(adminNote ? { adminNote } : {}) });
+          const userId = String(request.userId || '');
+          tx.set(db.collection('notifications').doc(), {
+            userId, type: 'system', title: '❌ تم رفض طلب الإيداع',
+            message: adminNote || 'تعذر اعتماد طلب الإيداع. تواصل مع الدعم عند الحاجة.',
+            isRead: false, createdAt: now
+          });
+        } else {
+          // Deposit approval is handled above because it must credit walletBalance exactly once.
+          result = { ok: false, reason: 'deposit_approval_requires_credit_path' }; return;
+        }
+      }
+
+      tx.create(auditRef, {
+        userId: String(request.userId || ''), requestId, collection: collectionName,
+        action: status, amount: Number(request.amount || 0), method: String(request.method || ''),
+        adminNote, performedBy: admin.uid, createdAt: now
+      });
+      if (collectionName === 'payoutRequests') {
+        tx.set(db.collection('notifications').doc(), {
+          userId: String(request.userId || ''),
+          type: 'withdrawal',
+          title: status === 'approved' ? '✅ تمت الموافقة على طلب السحب' : status === 'paid' ? '💸 تم تنفيذ طلب السحب' : '❌ تم رفض طلب السحب',
+          message: status === 'approved'
+            ? 'تمت الموافقة على طلب السحب. ستصلك حالة التحويل بعد التنفيذ.'
+            : status === 'paid'
+              ? `تم تسجيل تحويل ${Number(request.amount || 0).toFixed(2)}$ كمدفوع. احتفظ بمرجع التحويل إن وُجد.`
+              : adminNote || 'تم رفض طلب السحب وإرجاع المبلغ المحجوز إلى رصيدك المتاح.',
+          isRead: false, createdAt: now
+        });
+      }
+      result = { ok: true, duplicate: false };
+    });
+    if (!result.ok) return res.status(409).json({ error: result.reason || 'finance_review_failed' });
+    return res.json({ ok: true, duplicate: !!result.duplicate, status });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    console.error('Finance review failed:', error instanceof Error ? error.message : error);
+    return res.status(500).json({ error: 'finance_review_failed', message: 'تعذر تحديث الطلب المالي. لم يُعتمد أي تحويل خارج الخادم.' });
+  }
+}
+
+async function verifyUserUsdtDeposit(req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    const identity = await verifyRequestAuth(req.headers.authorization);
+    if (identity.isAnonymous) return res.status(403).json({ error: 'account_required' });
+    const requestId = String(req.body?.requestId || '').trim();
+    if (!requestId) return res.status(400).json({ error: 'request_id_required' });
+    const db = getAdminDb();
+    const requestRef = db.collection('depositRequests').doc(requestId);
+    const snap = await requestRef.get();
+    if (!snap.exists) return res.status(404).json({ error: 'request_not_found' });
+    const request = snap.data() || {};
+    if (String(request.userId || '') !== identity.uid) return res.status(403).json({ error: 'forbidden' });
+    if (request.method !== 'usdt_crypto') return res.status(400).json({ error: 'not_a_trc20_request' });
+    if (request.status === 'approved') return res.json({ ok: true, duplicate: true, status: 'approved' });
+    if (request.status !== 'pending') return res.status(409).json({ error: 'request_not_pending' });
+
+    let verification: Trc20Verification;
+    try {
+      verification = await verifyUsdtTrc20(
+        String(request.reference || ''),
+        String(process.env.LITERIUM_USDT_TRC20_ADDRESS || '').trim(),
+        Number(request.amount),
+        String(request.createdAt || '')
+      );
+    } catch {
+      return res.status(503).json({ error: 'chain_verification_unavailable', message: 'تعذر الاتصال بشبكة TRON الآن. أعد المحاولة لاحقاً؛ لم يُضف أي رصيد.' });
+    }
+    if (verification.status === 'pending') return res.status(202).json({ ok: false, status: 'pending', message: verification.reason });
+    if (verification.status === 'invalid') return res.status(400).json({ error: 'chain_payment_invalid', message: verification.reason });
+
+    const result = await finalizeDeposit(requestId, verification, identity.uid, 'user_verification');
+    if (!result.ok) return res.status(409).json({ error: result.reason || 'deposit_credit_failed' });
+    return res.json({ ok: true, duplicate: !!result.duplicate, status: 'approved' });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    console.error('USDT deposit verification failed:', error instanceof Error ? error.message : error);
+    return res.status(500).json({ error: 'deposit_verification_failed' });
+  }
+}
+
+async function financeSummary(_req: Request, res: Response) {
+  if (!isAdminConfigured()) return res.status(503).json({ error: 'finance_not_configured' });
+  try {
+    await verifyAdminRequest(_req.headers.authorization);
+    const db = getAdminDb();
+    const [ledger, deposits, payouts, reconciliations] = await Promise.all([
+      db.collection('financeLedger').orderBy('createdAt', 'desc').limit(500).get(),
+      db.collection('depositRequests').where('status', '==', 'pending').limit(200).get(),
+      db.collection('payoutRequests').where('status', 'in', ['pending', 'approved']).limit(200).get(),
+      db.collection('paymentReconciliation').where('status', '==', 'partially_paid').limit(100).get()
+    ]);
+    const totals = { depositCreditsUsd: 0, payoutReservationsUsd: 0, payoutRefundsUsd: 0, payoutLegacyDebitsUsd: 0 };
+    const byMethod: Record<string, { count: number; amountUsd: number }> = {};
+    for (const doc of ledger.docs) {
+      const row = doc.data();
+      const amount = Number(row.amount || 0);
+      if (row.kind === 'DEPOSIT_CREDIT') totals.depositCreditsUsd += amount;
+      if (row.kind === 'PAYOUT_RESERVED') totals.payoutReservationsUsd += amount;
+      if (row.kind === 'PAYOUT_RESERVATION_REFUND') totals.payoutRefundsUsd += amount;
+      if (row.kind === 'PAYOUT_PAID_LEGACY_DEBIT') totals.payoutLegacyDebitsUsd += amount;
+      const method = String(row.method || 'unknown');
+      byMethod[method] ||= { count: 0, amountUsd: 0 };
+      byMethod[method].count += 1;
+      byMethod[method].amountUsd += amount;
+    }
+    return res.json({
+      pendingDeposits: deposits.size,
+      pendingPayouts: payouts.size,
+      partialPaymentsAwaitingReview: reconciliations.size,
+      ledgerEntries: ledger.size,
+      totals: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, Number(v.toFixed(2))])),
+      byMethod
+    });
+  } catch (error) {
+    if (sendAuthError(res, error)) return;
+    return res.status(500).json({ error: 'finance_summary_failed' });
+  }
+}
+
+export function registerFinanceRoutes(app: Express): void {
+  app.get('/api/payments/methods', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getLiteriumPaymentMethods());
+  });
+
+  app.post('/api/payments/manual/deposit-request', (req, res) => createMoneyRequest(req, res, 'deposit'));
+  app.post('/api/payments/manual/payout-request', (req, res) => createMoneyRequest(req, res, 'payout'));
+  app.post('/api/payments/manual/deposit/verify', verifyUserUsdtDeposit);
+  app.post('/api/admin/finance/money-requests/review', reviewMoneyRequest);
+  app.get('/api/admin/finance/summary', financeSummary);
+}
