@@ -104,11 +104,17 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   // Deposit state
   const [depositAmount, setDepositAmount] = useState<number>(MIN_DEPOSIT_USD);
   const [depositCheckoutIdempotencyKey, setDepositCheckoutIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [cryptoInvoiceIdempotencyKey, setCryptoInvoiceIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [cardBridgeIdempotencyKey, setCardBridgeIdempotencyKey] = useState(() => crypto.randomUUID());
 
   const updateDepositAmount = (amount: number) => {
     setDepositAmount(amount);
-    // A different amount is a different financial operation and must have a fresh key.
+    // A different amount is a different financial operation and must have fresh keys.
     setDepositCheckoutIdempotencyKey(crypto.randomUUID());
+    setCryptoInvoiceIdempotencyKey(crypto.randomUUID());
+    setCardBridgeIdempotencyKey(crypto.randomUUID());
+    setCardBridgeAddress('');
+    setCardBridgeError('');
   };
   const [depositSuccess, setDepositSuccess] = useState(false);
 
@@ -162,7 +168,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
     setIsCryptoBusy(true);
     try {
-      const { checkoutUrl } = await createNowPaymentsInvoice(Number(depositAmount));
+      const { checkoutUrl } = await createNowPaymentsInvoice(Number(depositAmount), cryptoInvoiceIdempotencyKey);
+      // Rotate only after the server returns a confirmed invoice. Ambiguous failures keep the key.
+      setCryptoInvoiceIdempotencyKey(crypto.randomUUID());
       window.location.href = checkoutUrl;
     } catch (err: any) {
       setCryptoError(err?.message || 'تعذر بدء عملية الدفع بالعملة الرقمية.');
@@ -179,7 +187,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     }
     setIsCardBridgeBusy(true);
     try {
-      const result = await createNowPaymentsDirectPayment(Number(depositAmount));
+      const result = await createNowPaymentsDirectPayment(Number(depositAmount), cardBridgeIdempotencyKey);
       setCardBridgeAddress(result.payAddress);
     } catch (err: any) {
       setCardBridgeError(err?.message || 'تعذر إنشاء عنوان استلام الدفع.');
