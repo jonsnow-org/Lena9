@@ -101,7 +101,7 @@ export function AppModalsLayer(props: {
   setIsAiAssistantOpen: React.Dispatch<React.SetStateAction<boolean>>;
   guestIdentityUid: string;
   isSubscriptionOpen: boolean;
-  handleUpgradeSuccess: (plan: 'monthly' | 'annual', paymentMethod: PaymentMethod) => { ok: boolean; error?: string };
+  handleUpgradeSuccess: (plan: 'monthly' | 'annual', paymentMethod: PaymentMethod, paymentReference?: string) => Promise<{ ok: boolean; error?: string; requestId?: string }>;
   isDirectMessagesOpen: boolean;
   setIsDirectMessagesOpen: React.Dispatch<React.SetStateAction<boolean>>;
   conversations: Conversation[];

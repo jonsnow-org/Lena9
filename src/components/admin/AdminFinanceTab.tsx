@@ -508,7 +508,8 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
               {purchaseRequests.map((req) => {
                 const buyer: any = users.find((x) => x.id === req.buyerId || x.id === req.userId);
                 const writer: any = users.find((x) => x.id === req.writerId);
-                const writerShare = (req.amount || 0) * REVENUE_SHARES.LOCKED_ARTICLES.WRITER;
+                const isSubscriptionRequest = typeof req.articleId === 'string' && req.articleId.startsWith('subscription_');
+                const writerShare = isSubscriptionRequest ? 0 : (req.amount || 0) * REVENUE_SHARES.LOCKED_ARTICLES.WRITER;
                 return (
                   <div
                     key={req.id}
@@ -534,9 +535,15 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                         {req.articleTitle || req.articleId}
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5">
-                        المشتري: {buyer ? buyer.fullName : req.buyerId} • الكاتب:{' '}
-                        {writer ? writer.fullName : req.writerId}
+                        المشتري: {buyer ? buyer.fullName : req.buyerId}
+                        {isSubscriptionRequest ? ' • اشتراك الذكاء الاصطناعي' : <> • الكاتب: {writer ? writer.fullName : req.writerId}</>}
                       </div>
+                      {typeof req.paymentReference === 'string' && req.paymentReference.trim() && (
+                        <div className="mt-2 rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-xs text-slate-300">
+                          <span className="font-bold text-slate-400">مرجع الدفع:</span>{' '}
+                          <code className="break-all select-all">{req.paymentReference}</code>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
@@ -545,7 +552,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                           ${(req.amount || 0).toFixed(2)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          حصة الكاتب 85%: ${writerShare.toFixed(2)}
+                          {isSubscriptionRequest ? 'اشتراك منصة — لا توجد حصة كاتب' : `حصة الكاتب 85%: ${writerShare.toFixed(2)}`}
                         </div>
                       </div>
 

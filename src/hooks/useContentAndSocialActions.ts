@@ -1067,10 +1067,11 @@ export function useContentAndSocialActions(params: {
    * "تم استلام الطلب — قيد المراجعة" عند النجاح، أو رسالة خطأ داخلية عند
    * عدم كفاية الرصيد، دون إغلاق مفاجئ ودون رسالة متصفح افتراضية.
    */
-  const handleUpgradeSuccess = (
+  const handleUpgradeSuccess = async (
     plan: 'monthly' | 'annual',
-    paymentMethod: PaymentMethod
-  ): { ok: boolean; error?: string } => {
+    paymentMethod: PaymentMethod,
+    paymentReference?: string
+  ): Promise<{ ok: boolean; error?: string; requestId?: string }> => {
     const planPrice = plan === 'monthly' ? 9.99 : 79.99;
 
     const isWalletPay =
@@ -1090,17 +1091,16 @@ export function useContentAndSocialActions(params: {
       }
     }
 
-    // طلب معلّق بانتظار مراجعة الأدمن — لا يُفعَّل الاشتراك ولا يُخصم أي
-    // رصيد إلا بعد الاعتماد الفعلي (انظر handleUpdatePurchaseRequest).
-    createPurchaseRequest({
+    const requestId = await createPurchaseRequest({
       buyerId: currentUser.id,
       articleId: `subscription_${plan}_${Date.now()}`,
       articleTitle: `اشتراك المساعد الذكي (${plan === 'monthly' ? 'شهري' : 'سنوي'}) عبر ${paymentMethod}`,
       writerId: '',
-      price: planPrice
-    }).catch((err) => console.error('تعذر إنشاء طلب الاشتراك:', err));
+      price: planPrice,
+      paymentReference: paymentReference?.trim().slice(0, 160)
+    });
 
-    return { ok: true };
+    return { ok: true, requestId };
   };
 
   // Advertiser Create Campaign
