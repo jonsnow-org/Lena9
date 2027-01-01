@@ -48,8 +48,9 @@ class AiAssistantViewModel(
     private val api: LiteriumApiService = NetworkModule.api
 ) : ViewModel() {
 
+    private val initialFirebaseUser = FirebaseAuth.getInstance().currentUser
     val currentUser: StateFlow<User?> =
-        (FirebaseAuth.getInstance().currentUser?.uid?.let { authRepository.observeUser(it) }
+        (initialFirebaseUser?.takeIf { !it.isAnonymous }?.uid?.let { authRepository.observeUser(it) }
             ?: MutableStateFlow<User?>(null))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
