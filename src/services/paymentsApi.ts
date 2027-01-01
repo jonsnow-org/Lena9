@@ -247,11 +247,14 @@ export async function fetchNowPaymentsStatus(): Promise<{ automated: boolean }> 
   }
 }
 
-export async function createNowPaymentsInvoice(amount: number): Promise<{ checkoutUrl: string }> {
+export async function createNowPaymentsInvoice(amount: number, idempotencyKey: string): Promise<{ checkoutUrl: string }> {
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
+    throw new Error('مفتاح عملية الدفع غير صالح. أعد المحاولة.');
+  }
   const headers = await authHeaders();
   const res = await fetch('/api/payments/nowpayments/create-invoice', {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ amount })
   });
   const data = await res.json();
@@ -270,11 +273,14 @@ export interface NowPaymentsDirectPayment {
  * بطاقة↔كريبتو خارجي (Guardarian) يلصق فيها العنوان يدوياً. لا يوجد تعبئة
  * تلقائية موثوقة عبر رابط جاهز (اختُبر ولم يعمل مع أكثر من مزوّد).
  */
-export async function createNowPaymentsDirectPayment(amount: number): Promise<NowPaymentsDirectPayment> {
+export async function createNowPaymentsDirectPayment(amount: number, idempotencyKey: string): Promise<NowPaymentsDirectPayment> {
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(idempotencyKey)) {
+    throw new Error('مفتاح عملية الدفع غير صالح. أعد المحاولة.');
+  }
   const headers = await authHeaders();
   const res = await fetch('/api/payments/nowpayments/create-direct-payment', {
     method: 'POST',
-    headers,
+    headers: { ...headers, 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ amount })
   });
   const data = await res.json();
