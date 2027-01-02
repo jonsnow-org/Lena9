@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +59,7 @@ fun ImageStudioScreen(
     val viewModel: ImageStudioViewModel = viewModel()
     val state by viewModel.uiState.collectAsState()
     val clipboard = LocalClipboardManager.current
-    val uri = LocalUriHandler.current
+    val saveImage = rememberImageSaver()
     val dark = isDark
     val box = RoundedCornerShape(16.dp)
     val line = if (dark) Tw.slate800 else Tw.slate200
@@ -158,7 +157,7 @@ fun ImageStudioScreen(
             }
             state.currentImage?.let { img ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TwSecondaryButton("تحميل", { uri.openUri(img) }, Modifier.weight(1f), icon = Lu.Download)
+                    TwSecondaryButton("تحميل", { saveImage(img) }, Modifier.weight(1f), icon = Lu.Download)
                     TwSecondaryButton("نسخ الرابط", { clipboard.setText(AnnotatedString(img)) }, Modifier.weight(1f), icon = Lu.Copy)
                 }
                 if (onImageSelected != null) TwButton("استخدام كغلاف للمقال", { onImageSelected(img) }, container = Tw.teal600)
