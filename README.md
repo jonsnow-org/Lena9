@@ -1,3 +1,7 @@
+> # ⚠️ للمهندسين: اقرأ [DEPLOYMENT.md](DEPLOYMENT.md) أولاً
+> **الدمج في `main` ينشر تلقائياً** على Render وAI Studio، ويبني APK عند تغيّر `android-native/`.
+> *Merging into `main` deploys to production automatically.*
+
 <div align="center">
 <img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
 </div>

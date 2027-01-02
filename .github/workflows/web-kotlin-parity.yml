@@ -1,0 +1,26 @@
+name: Web and Android parity
+
+# واجهة الويب (src/) لا تنتقل تلقائياً إلى تطبيق كوتلين. انظر DEPLOYMENT.md.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+    paths: ['src/**']
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          TEXT: ${{ github.event.pull_request.title }} ${{ github.event.pull_request.body }}
+        run: bash scripts/check-parity.sh "$BASE" "$HEAD" "$TEXT"
