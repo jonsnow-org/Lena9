@@ -12,7 +12,7 @@ import retrofit2.http.Path
 
 /**
  * Retrofit interface for `server.ts`'s custom Express backend (spec §11),
- * base URL `https://literium-wjct.onrender.com` (Render). One method per documented
+ * primary base URL `https://literium.ai.studio` (Google AI Studio Build), with Render as safe read-only fallback. One method per documented
  * endpoint — this is a thin, faithful mirror of the actual routes; no
  * business logic lives here (see [studio.ai.literium.literium_app.data.repository]
  * for how these are actually used).
@@ -87,6 +87,59 @@ interface LiteriumApiService {
 
     // ---- Payments: status/config (no auth) ----
 
+    @GET("/api/payments/methods")
+    suspend fun paymentMethods(): PaymentMethodsResponse
+
+    @POST("/api/payments/manual/deposit-request")
+    suspend fun createManualDepositRequest(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: ManualDepositRequestBody
+    ): ManualMoneyRequestResponse
+
+    @POST("/api/payments/manual/payout-request")
+    suspend fun createManualPayoutRequest(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: ManualPayoutRequestBody
+    ): ManualMoneyRequestResponse
+
+    @POST("/api/payments/manual/deposit/verify")
+    suspend fun verifyManualUsdtDeposit(
+        @Header("Authorization") authorization: String,
+        @Body body: VerifyManualDepositBody
+    ): VerifyManualDepositResponse
+
+    @POST("/api/admin/finance/money-requests/review")
+    suspend fun reviewManualMoneyRequest(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminMoneyRequestReviewBody
+    ): ManualMoneyRequestResponse
+
+    @GET("/api/admin/finance/summary")
+    suspend fun adminFinanceSummary(
+        @Header("Authorization") authorization: String
+    ): AdminFinanceSummaryResponse
+
+    @POST("/api/admin/finance/subscription-request/review")
+    suspend fun reviewSubscriptionRequest(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminSubscriptionReviewBody
+    ): ManualMoneyRequestResponse
+
+    @POST("/api/admin/finance/balance/adjust")
+    suspend fun adjustUserBalance(
+        @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body body: AdminBalanceAdjustmentBody
+    ): AdminBalanceAdjustmentResponse
+
+    @POST("/api/admin/finance/earnings/release")
+    suspend fun releaseEarning(
+        @Header("Authorization") authorization: String,
+        @Body body: AdminEarningReleaseBody
+    ): AdminEarningReleaseResponse
+
     @GET("/api/payments/status")
     suspend fun paymentsStatus(): PaymentsStatusResponse
 
@@ -112,6 +165,7 @@ interface LiteriumApiService {
     @POST("/api/payments/payout/create")
     suspend fun createPayout(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): CreatePayoutResponse
 
@@ -120,6 +174,7 @@ interface LiteriumApiService {
     @POST("/api/payments/nowpayments/create-invoice")
     suspend fun createNowPaymentsInvoice(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): NowPaymentsInvoiceResponse
 
@@ -127,6 +182,7 @@ interface LiteriumApiService {
     @POST("/api/payments/nowpayments/create-direct-payment")
     suspend fun createNowPaymentsDirectPayment(
         @Header("Authorization") authorization: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
         @Body body: AmountRequest
     ): NowPaymentsDirectPaymentResponse
 

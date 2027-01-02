@@ -121,6 +121,9 @@ fun FeedScreen(
                             )
                         }
                     }
+                }
+
+                if (state.mode == FeedMode.BLOG) {
                     val searching = state.searchQuery.isNotBlank()
                     val shown = state.searchedArticles
                     val allCategory = state.selectedCategory == "all"

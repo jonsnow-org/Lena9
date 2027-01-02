@@ -54,6 +54,8 @@ jobs:
         run: npm ci
       - name: TypeScript check
         run: npm run lint
+      - name: Finance idempotency unit tests
+        run: npm run test:finance
       - name: Build Literium web and API bundle
         run: npm run build
 

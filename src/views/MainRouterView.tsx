@@ -21,10 +21,6 @@ import { BackgroundPresetKey } from '../constants/backgroundPresets';
 import { ExternalAdsConfig } from '../utils/externalAdsStore';
 import {
   broadcastMessageToAllUsers,
-  adminAdjustUserBalance,
-  logManualBalanceAdjustment,
-  markEarningReleasedInFirestore,
-  adminReleaseEarnings,
   setUserVerifiedInFirestore,
   setUserKycApprovedInFirestore,
   markKycDocumentReviewed,
@@ -35,6 +31,7 @@ import {
   EarningRecord
 } from '../services/firestoreService';
 import { updateUserRoleInFirestore } from '../firebase';
+import { adjustUserBalance, releaseEarning } from '../services/paymentsApi';
 
 const LANGUAGE_CYCLE: LanguageCode[] = ['ar', 'en', 'fr', 'es', 'zh'];
 
@@ -432,45 +429,25 @@ export function MainRouterView(props: {
           await resolveFraudFlagInFirestore(flagId, action);
         }}
         onAdjustBalance={async (userId, field, amount, reason) => {
-          const target = users.find((u) => u.id === userId);
-          if (!target) return;
-          const current = Number((target as any)[field] ?? 0);
-          const next = Number((current + amount).toFixed(2));
-          setUsers((prev) =>
-            prev.map((u) => (u.id === userId ? ({ ...u, [field]: next } as any) : u))
-          );
           try {
-            await adminAdjustUserBalance(userId, { [field]: next } as any);
-            await logManualBalanceAdjustment({
-              userId,
-              field,
-              amount,
-              newValue: next,
-              reason,
-              adjustedBy: currentUser.id
-            });
-          } catch (err) {
+            const result = await adjustUserBalance({ userId, field, amount, reason });
+            setUsers((prev) =>
+              prev.map((u) => (u.id === userId ? ({ ...u, [field]: result.newValue } as any) : u))
+            );
+          } catch (err: any) {
             console.error('تعذر حفظ تعديل الرصيد:', err);
-            alert('تعذر حفظ تعديل الرصيد. حاول مجدداً.');
+            alert(err?.message || 'تعذر حفظ تعديل الرصيد. لم يتغير أي رصيد.');
           }
         }}
         onReleaseEarning={async (earning) => {
-          const targetUser = users.find((u) => u.id === earning.userId);
-          if (!targetUser) {
-            alert('تعذر إيجاد بيانات هذا المستخدم لتحرير أرباحه.');
-            return;
-          }
-          const currentPending = (targetUser as any).pendingEarnings || 0;
-          const currentAvailable = (targetUser as any).availableBalance || 0;
           try {
-            await adminReleaseEarnings(earning.userId, currentPending, currentAvailable, earning.amount);
-            await markEarningReleasedInFirestore(earning.id);
+            await releaseEarning(earning.id);
             setEarningsRecords((prev) =>
               prev.map((e) => (e.id === earning.id ? { ...e, status: 'released' } : e))
             );
-          } catch (err) {
+          } catch (err: any) {
             console.error('تعذر تحرير الربح:', err);
-            alert('تعذر تحرير هذا الربح. تحقق من اتصالك ثم حاول مجدداً.');
+            alert(err?.message || 'تعذر تحرير هذا الربح. لم يتغير الرصيد.');
           }
         }}
         onSelectUser={(u) => setViewingWriterProfile(u)}

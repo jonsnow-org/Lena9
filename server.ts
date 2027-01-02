@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { activeProvider } from './server/paymentProvider';
+import { registerFinanceRoutes } from './server/finance';
 import {
   isAdminConfigured,
   getAdminInitError,
@@ -13,6 +14,7 @@ import {
   verifyRequestAuth,
   FieldValue
 } from './server/firebaseAdmin';
+import { announceToTreasury, isProofRef, PROOF_COLLECTION } from './server/shamTreasury';
 import {
   isMediaUploadConfigured,
   uploadMediaBuffer,
@@ -34,11 +36,18 @@ import {
   createNowPaymentsDirectPayment,
   verifyNowPaymentsIpnSignature
 } from './server/nowPayments';
+import {
+  buildNowPaymentsReservationIdentity,
+  normalizeNowPaymentsIdempotencyKey,
+  runNowPaymentsReservedOperation,
+  type NowPaymentsOperationKind
+} from './server/nowPaymentsIdempotency';
 import { sendPushToUser, type NotificationCategory } from './server/pushNotifications';
 import { isEligibleForMonetization } from './src/utils/creatorEligibility';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from './src/constants/revenueShares';
-import { createHash } from 'crypto';
+import { MIN_DEPOSIT_USD, MIN_PAYOUT_USD } from './src/constants/payoutRules';
 import type { User, Article } from './src/types';
+import { createHash } from 'crypto';
 
 dotenv.config();
 
@@ -47,7 +56,7 @@ dotenv.config();
 // دون المرور بمتصفح المستخدم). بدون أي منهما تبقى الميزات معطّلة بأمان
 // ويستمر المسار اليدوي الحالي (طلب ← موافقة الأدمن) يعمل كما هو تماماً.
 function isPaymentAutomationReady(): boolean {
-  return activeProvider.isConfigured() && isAdminConfigured();
+  return activeProvider.isConfigured() && !!process.env.STRIPE_WEBHOOK_SECRET && isAdminConfigured();
 }
 
 function requireAutomation(res: express.Response): boolean {
@@ -57,6 +66,94 @@ function requireAutomation(res: express.Response): boolean {
     message: 'التفعيل الآلي للدفع غير مُفعَّل على هذا الخادم بعد. استخدم مسار الطلب اليدوي الحالي.'
   });
   return false;
+}
+
+
+type NowPaymentsReservation =
+  | { action: 'create'; markerId: string; orderId: string }
+  | { action: 'cached'; response: Record<string, unknown> }
+  | { action: 'blocked'; state: string }
+  | { action: 'conflict' };
+
+function readNowPaymentsIdempotencyKey(req: express.Request): string {
+  return normalizeNowPaymentsIdempotencyKey(req.header('Idempotency-Key'), req.body?.idempotencyKey);
+}
+
+/**
+ * NOWPayments' invoice/payment endpoints do not expose the same client
+ * idempotency contract as Stripe. Reserve one stable order ID in Firestore
+ * before calling the provider and never replay an ambiguous external write.
+ */
+async function reserveNowPaymentsOperation(
+  uid: string,
+  operation: NowPaymentsOperationKind,
+  amount: number,
+  idempotencyKey: string
+): Promise<NowPaymentsReservation> {
+  const { markerId, orderId, payloadHash } = buildNowPaymentsReservationIdentity(
+    uid, operation, amount, idempotencyKey
+  );
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+
+  return db.runTransaction(async (tx): Promise<NowPaymentsReservation> => {
+    const existing = await tx.get(markerRef);
+    if (existing.exists) {
+      const data = existing.data() || {};
+      if (data.uid !== uid || data.operation !== operation || data.payloadHash !== payloadHash) {
+        return { action: 'conflict' };
+      }
+      if (data.state === 'created' && data.response && typeof data.response === 'object') {
+        return { action: 'cached', response: data.response as Record<string, unknown> };
+      }
+      return { action: 'blocked', state: String(data.state || 'unknown') };
+    }
+
+    tx.create(markerRef, {
+      uid, operation, amount, orderId, payloadHash,
+      state: 'creating',
+      createdAt: new Date().toISOString()
+    });
+    tx.create(orderRef, {
+      uid, operation, amount, orderId, markerId,
+      state: 'creating',
+      createdAt: new Date().toISOString()
+    });
+    return { action: 'create', markerId, orderId };
+  });
+}
+
+async function completeNowPaymentsOperation(
+  markerId: string,
+  orderId: string,
+  providerRef: string,
+  response: Record<string, unknown>
+): Promise<void> {
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+  await db.runTransaction(async (tx) => {
+    const markerSnap = await tx.get(markerRef);
+    if (!markerSnap.exists) throw new Error('nowpayments_idempotency_marker_missing');
+    if (markerSnap.data()?.state === 'settled') return;
+    const now = new Date().toISOString();
+    tx.update(markerRef, { state: 'created', providerRef, response, createdAtProvider: now, updatedAt: now });
+    tx.set(orderRef, { state: 'created', providerRef, updatedAt: now }, { merge: true });
+  });
+}
+
+async function markNowPaymentsOperationUncertain(markerId: string, orderId: string): Promise<void> {
+  const db = getAdminDb();
+  const markerRef = db.collection('nowPaymentsIdempotency').doc(markerId);
+  const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+  await db.runTransaction(async (tx) => {
+    const markerSnap = await tx.get(markerRef);
+    if (!markerSnap.exists || markerSnap.data()?.state === 'settled') return;
+    const now = new Date().toISOString();
+    tx.update(markerRef, { state: 'uncertain', lastErrorAt: now });
+    tx.set(orderRef, { state: 'uncertain', updatedAt: now }, { merge: true });
+  });
 }
 
 let aiClient: GoogleGenAI | null = null;
@@ -167,28 +264,49 @@ async function startServer() {
           const eventRef = db.collection('paymentWebhookEvents').doc(event.eventId);
           const userRef = db.collection('users').doc(event.uid);
           const depositRef = db.collection('depositRequests').doc();
+          const ledgerRef = db.collection('financeLedger').doc(`stripe_${event.eventId}`);
+          const processedAt = new Date().toISOString();
 
-          // معاملة Firestore ذرّية: إن وصل نفس الحدث من Stripe أكثر من مرة
-          // (سلوك "at-least-once" الموثّق لديهم)، لن يُحتسب المبلغ إلا مرة
-          // واحدة — نتحقق من عدم معالجته سابقاً ضمن المعاملة نفسها.
+          // Transactional credit + immutable ledger + duplicate-event guard.
           await db.runTransaction(async (tx) => {
             const eventSnap = await tx.get(eventRef);
-            if (eventSnap.exists) return; // مُعالَج مسبقاً — تجاهل بأمان
+            if (eventSnap.exists) return;
 
             tx.set(eventRef, {
               kind: 'deposit_completed',
+              provider: 'stripe',
+              providerRef: event.providerRef,
               uid: event.uid,
               amount: event.amount,
-              processedAt: new Date().toISOString()
+              currency: event.currency,
+              processedAt
             });
             tx.update(userRef, { walletBalance: FieldValue.increment(event.amount) });
             tx.set(depositRef, {
               userId: event.uid,
               amount: event.amount,
-              method: `stripe (${event.currency})`,
-              status: 'completed',
+              currency: 'USD',
+              method: 'stripe_card',
+              status: 'approved',
               providerRef: event.providerRef,
-              createdAt: new Date().toISOString()
+              providerEventId: event.eventId,
+              createdAt: processedAt,
+              reviewedAt: processedAt,
+              automated: true
+            });
+            tx.create(ledgerRef, {
+              userId: event.uid,
+              requestId: depositRef.id,
+              kind: 'DEPOSIT_CREDIT',
+              amount: event.amount,
+              currency: 'USD',
+              direction: 'credit',
+              method: 'stripe_card',
+              provider: 'stripe',
+              providerRef: event.providerRef,
+              providerEventId: event.eventId,
+              status: 'completed',
+              createdAt: processedAt
             });
             tx.set(db.collection('notifications').doc(), {
               userId: event.uid,
@@ -196,7 +314,7 @@ async function startServer() {
               title: '💰 تم إيداع رصيدك',
               message: `تم إضافة ${event.amount}$ إلى محفظتك تلقائياً بعد تأكيد الدفع بالبطاقة.`,
               isRead: false,
-              createdAt: new Date().toISOString()
+              createdAt: processedAt
             });
           });
         }
@@ -230,57 +348,250 @@ async function startServer() {
           return res.status(400).json({ error: 'invalid_signature' });
         }
 
-        const status = payload.payment_status as string;
-        const finished = status === 'finished' || status === 'confirmed';
-        // partially_paid: وصل مبلغ أقل من المطلوب (مثلاً رسوم اقتطعها وسيط
-        // دفع خارجي عند الدفع بالبطاقة) — نعتبرها حالة نهائية (NOWPayments
-        // لا يسمح "إكمال" نفس الدفعة لاحقاً) ونعتمد المبلغ الفعلي الواصل
-        // (actually_paid) فقط، لا المبلغ المطلوب أصلاً، تفادياً لأي اعتماد
-        // زائد عن الحقيقة.
-        const partiallyPaid = status === 'partially_paid';
-
-        if (finished || partiallyPaid) {
-          const orderId = String(payload.order_id || '');
-          const uid = orderId.split('_')[0];
-          const amount = finished ? Number(payload.price_amount) : Number(payload.actually_paid);
-
-          if (uid && Number.isFinite(amount) && amount > 0) {
-            const db = getAdminDb();
-            const eventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${payload.payment_id}`);
-            const userRef = db.collection('users').doc(uid);
-            const depositRef = db.collection('depositRequests').doc();
-
-            await db.runTransaction(async (tx) => {
-              const eventSnap = await tx.get(eventRef);
-              if (eventSnap.exists) return; // مُعالَج مسبقاً — NOWPayments قد يعيد إرسال نفس الإشعار
-
-              tx.set(eventRef, {
-                kind: 'deposit_completed',
-                uid,
-                amount,
-                processedAt: new Date().toISOString()
-              });
-              tx.update(userRef, { walletBalance: FieldValue.increment(amount) });
-              tx.set(depositRef, {
-                userId: uid,
-                amount,
-                method: `nowpayments (${payload.pay_currency || 'crypto'})`,
-                status: 'completed',
-                providerRef: String(payload.payment_id),
-                createdAt: new Date().toISOString()
-              });
-              tx.set(db.collection('notifications').doc(), {
-                userId: uid,
-                type: 'system',
-                title: '💰 تم إيداع رصيدك',
-                message: `تم إضافة ${amount}$ إلى محفظتك تلقائياً بعد تأكيد شبكة العملات الرقمية.`,
-                isRead: false,
-                createdAt: new Date().toISOString()
-              });
-            });
-          }
+        const status = String(payload.payment_status || '').toLowerCase();
+        const paymentId = String(payload.payment_id || '').trim();
+        const orderId = String(payload.order_id || '').trim();
+        const expectedUsd = Number(payload.price_amount);
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(paymentId) ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(orderId) ||
+            !Number.isFinite(expectedUsd) || expectedUsd <= 0) {
+          return res.status(400).json({ error: 'invalid_payment_payload' });
         }
 
+        const db = getAdminDb();
+        const orderRef = db.collection('nowPaymentsOrders').doc(orderId);
+        const orderSnap = await orderRef.get();
+        const orderData = orderSnap.exists ? (orderSnap.data() || {}) : null;
+        // New orders are resolved through the server-created order registry.
+        // Legacy order IDs retain the previous UID_timestamp format.
+        const uid = orderData
+          ? String(orderData.uid || '')
+          : orderId.startsWith('lit_') ? '' : orderId.split('_')[0];
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+          return res.status(400).json({ error: 'unknown_payment_order' });
+        }
+        if (orderData && Math.abs(Number(orderData.amount || 0) - expectedUsd) > 0.01) {
+          return res.status(400).json({ error: 'payment_amount_mismatch' });
+        }
+
+        const markerId = orderData ? String(orderData.markerId || '') : '';
+        const markerRef = markerId ? db.collection('nowPaymentsIdempotency').doc(markerId) : null;
+        const orderHash = createHash('sha256').update(orderId).digest('hex').slice(0, 48);
+        const orderEventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_order_${orderHash}`);
+        const reconciliationRef = db.collection('paymentReconciliation').doc(`nowpayments_${paymentId}`);
+        const receivedAt = new Date().toISOString();
+
+        // actually_paid is denominated in the selected crypto currency, not USD.
+        // Do not turn it into a dollar wallet credit. Underpayments and intermediate
+        // provider states are tracked separately until the merchant receives settlement.
+        if (status === 'partially_paid' || status === 'confirmed' || status === 'confirming' || status === 'sending') {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status: status === 'partially_paid' ? 'partially_paid' : 'awaiting_settlement',
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+            payCurrency: String(payload.pay_currency || ''),
+            payAddress: String(payload.pay_address || ''),
+            updatedAt: receivedAt,
+            credited: false
+          }, { merge: true });
+          return res.json({ received: true, credited: false, reconciliationRequired: status === 'partially_paid' });
+        }
+
+        if (status === 'failed' || status === 'expired' || status === 'refunded' || status === 'cancelled') {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status,
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            payCurrency: String(payload.pay_currency || ''),
+            updatedAt: receivedAt,
+            credited: false
+          }, { merge: true });
+          return res.json({ received: true, credited: false });
+        }
+
+        // Some NOWPayments configurations can report a short payment as FINISHED.
+        // When their fiat valuation is supplied and below the requested USD amount,
+        // fail closed: save a reconciliation case and do not credit the wallet.
+        // If the provider omits the fiat valuation (0), the signed FINISHED status
+        // remains the authoritative settlement signal; configure partial payments
+        // to remain Partially Paid in the NOWPayments dashboard.
+        const actuallyPaidFiat = Number(payload.actually_paid_at_fiat || 0);
+        if (status === 'finished' && actuallyPaidFiat > 0 && actuallyPaidFiat + 0.01 < expectedUsd) {
+          await reconciliationRef.set({
+            provider: 'nowpayments',
+            providerRef: paymentId,
+            userId: uid,
+            orderId,
+            status: 'partially_paid',
+            expectedAmountUsd: expectedUsd,
+            actuallyPaidCrypto: Number(payload.actually_paid || 0),
+            actuallyPaidAtFiatUsd: actuallyPaidFiat,
+            payCurrency: String(payload.pay_currency || ''),
+            payAddress: String(payload.pay_address || ''),
+            updatedAt: receivedAt,
+            credited: false,
+            providerStatus: 'finished',
+            reason: 'settled fiat value is below requested amount'
+          }, { merge: true });
+          return res.json({ received: true, credited: false, reconciliationRequired: true });
+        }
+
+        // FINISHED is the settlement-complete status; CONFIRMED/SENDING alone
+        // do not trigger a wallet credit. A later FINISHED retry can settle a
+        // previously partially-paid reconciliation because it isn't an event marker.
+        if (status === 'finished') {
+          const paymentEventRef = db.collection('paymentWebhookEvents').doc(`nowpayments_${paymentId}`);
+          const userRef = db.collection('users').doc(uid);
+          const depositRef = db.collection('depositRequests').doc();
+          // One provider order represents one wallet top-up. NOWPayments invoices
+          // can be reused and may yield multiple payment IDs; order-level dedupe
+          // prevents a second credit even when a later payment ID is different.
+          const ledgerRef = db.collection('financeLedger').doc(`nowpayments_order_${orderHash}`);
+          let settlementResult: 'credited' | 'duplicate_order_payment' | 'already_processed' = 'credited';
+
+          await db.runTransaction(async (tx) => {
+            const paymentEventSnap = await tx.get(paymentEventRef);
+            const orderEventSnap = await tx.get(orderEventRef);
+            const markerSnap = markerRef ? await tx.get(markerRef) : null;
+            if (paymentEventSnap.exists) {
+              settlementResult = 'already_processed';
+              // Migrate a previously credited legacy payment into the order-level
+              // guard so another payment ID for the same invoice cannot credit again.
+              if (!orderEventSnap.exists) {
+                tx.create(orderEventRef, {
+                  kind: 'deposit_completed',
+                  provider: 'nowpayments',
+                  providerRef: paymentId,
+                  uid,
+                  amount: expectedUsd,
+                  orderId,
+                  migratedFromPaymentEvent: true,
+                  processedAt: receivedAt
+                });
+              }
+              if (markerSnap?.exists) tx.update(markerRef!, { state: 'settled', settledPaymentId: paymentId, settledAt: receivedAt });
+              if (orderData) tx.set(orderRef, { state: 'settled', firstPaymentId: paymentId, updatedAt: receivedAt }, { merge: true });
+              return;
+            }
+
+            if (orderEventSnap.exists) {
+              settlementResult = 'duplicate_order_payment';
+              tx.create(paymentEventRef, {
+                kind: 'duplicate_order_payment',
+                provider: 'nowpayments',
+                providerRef: paymentId,
+                uid,
+                orderId,
+                amount: expectedUsd,
+                credited: false,
+                processedAt: receivedAt
+              });
+              tx.set(reconciliationRef, {
+                provider: 'nowpayments',
+                providerRef: paymentId,
+                userId: uid,
+                orderId,
+                status: 'duplicate_payment_for_order',
+                expectedAmountUsd: expectedUsd,
+                actuallyPaidCrypto: Number(payload.actually_paid || 0),
+                actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+                payCurrency: String(payload.pay_currency || ''),
+                updatedAt: receivedAt,
+                credited: false,
+                reason: 'Another payment ID for this order was already credited.'
+              }, { merge: true });
+              return;
+            }
+
+            tx.create(paymentEventRef, {
+              kind: 'deposit_completed',
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              uid,
+              amount: expectedUsd,
+              orderId,
+              payCurrency: String(payload.pay_currency || ''),
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              processedAt: receivedAt
+            });
+            tx.create(orderEventRef, {
+              kind: 'deposit_completed',
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              uid,
+              amount: expectedUsd,
+              orderId,
+              processedAt: receivedAt
+            });
+            tx.update(userRef, { walletBalance: FieldValue.increment(expectedUsd) });
+            tx.set(depositRef, {
+              userId: uid,
+              amount: expectedUsd,
+              currency: 'USD',
+              method: `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`,
+              status: 'approved',
+              providerRef: paymentId,
+              orderId,
+              createdAt: receivedAt,
+              reviewedAt: receivedAt,
+              automated: true
+            });
+            tx.create(ledgerRef, {
+              userId: uid,
+              requestId: depositRef.id,
+              kind: 'DEPOSIT_CREDIT',
+              amount: expectedUsd,
+              currency: 'USD',
+              direction: 'credit',
+              method: `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`,
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              orderId,
+              status: 'completed',
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+              createdAt: receivedAt
+            });
+            tx.set(db.collection('notifications').doc(), {
+              userId: uid,
+              type: 'system',
+              title: '💰 تم إيداع رصيدك',
+              message: `تمت تسوية دفعة NOWPayments وإضافة ${expectedUsd.toFixed(2)}$ إلى محفظتك.`,
+              isRead: false,
+              createdAt: receivedAt
+            });
+            if (markerSnap?.exists) tx.update(markerRef!, { state: 'settled', settledPaymentId: paymentId, settledAt: receivedAt });
+            if (orderData) tx.set(orderRef, { state: 'settled', firstPaymentId: paymentId, updatedAt: receivedAt }, { merge: true });
+          });
+          if ((settlementResult as string) === 'credited') {
+            await announceToTreasury(db, expectedUsd, `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`, receivedAt);
+          }
+
+          if (settlementResult === 'credited') {
+            await reconciliationRef.set({
+              provider: 'nowpayments',
+              providerRef: paymentId,
+              userId: uid,
+              orderId,
+              status: 'credited',
+              expectedAmountUsd: expectedUsd,
+              actuallyPaidCrypto: Number(payload.actually_paid || 0),
+              actuallyPaidAtFiatUsd: Number(payload.actually_paid_at_fiat || 0) || null,
+              payCurrency: String(payload.pay_currency || ''),
+              updatedAt: receivedAt,
+              credited: true
+            }, { merge: true });
+          }
+        }
         res.json({ received: true });
       } catch (err: any) {
         console.error('NOWPayments webhook error:', err?.message || err);
@@ -291,9 +602,28 @@ async function startServer() {
 
   app.use(express.json());
 
+  // Central server-authoritative finance operations for web and Android clients.
+  registerFinanceRoutes(app);
+
   // Health check API
   // Metadata-only feed: articles enter the Sham AI promotion cycle only after
   // explicit author consent. Never return full article text or account PII.
+  // The treasury reads back one settled top-up by its random reference (server/shamTreasury.ts): amount, method, time.
+  app.get('/api/public/payment-proof/:ref', async (req, res) => {
+    if (!isAdminConfigured()) return res.status(503).json({ error: 'not_configured' });
+    const ref = String(req.params.ref || '');
+    if (!isProofRef(ref)) return res.status(404).json({ error: 'not_found' });
+    try {
+      const snap = await getAdminDb().collection(PROOF_COLLECTION).doc(ref).get();
+      if (!snap.exists) return res.status(404).json({ error: 'not_found' });
+      const p = snap.data() || {};
+      res.json({ ok: true, amountUsd: Number(p.amountUsd), method: String(p.method || ''), at: String(p.at || '') });
+    } catch (err: any) {
+      console.error('payment-proof error:', err?.message || err);
+      res.status(500).json({ error: 'read_failed' });
+    }
+  });
+
   app.get('/api/public/promo-feed', async (req, res) => {
     try {
       if (!isAdminConfigured()) return res.status(503).json({ error: 'not_configured' });
@@ -326,11 +656,19 @@ async function startServer() {
     }
   });
 
+  // Which source commit this host runs, to spot a host that was not republished.
+  // Render sets RENDER_GIT_COMMIT; the AI Studio upload carries release.json.
+  let releaseCommit: string = process.env.RENDER_GIT_COMMIT || 'unknown';
+  if (releaseCommit === 'unknown') {
+    try { releaseCommit = String(JSON.parse(fs.readFileSync('release.json', 'utf8')).commit || 'unknown'); } catch { /* not a packaged release */ }
+  }
+
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
       app: 'LITERIUM',
       version: '1.1.0',
+      commit: releaseCommit,
       timestamp: new Date().toISOString()
     });
   });
@@ -2579,8 +2917,8 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
       }
 
       const clientIdempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
@@ -2630,26 +2968,55 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
+      }
+      const idempotencyKey = readNowPaymentsIdempotencyKey(req);
+      if (!idempotencyKey) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب الدفع بأمان. أعد المحاولة من زر الدفع.' });
+      }
+
+      const reservation = await reserveNowPaymentsOperation(uid, 'invoice', amount, idempotencyKey);
+      if (reservation.action === 'conflict') {
+        return res.status(409).json({ error: 'idempotency_conflict', message: 'مفتاح الدفع مستخدم لعملية مختلفة. أنشئ طلباً جديداً.' });
+      }
+      if (reservation.action === 'cached') return res.json(reservation.response);
+      if (reservation.action === 'blocked') {
+        const settled = reservation.state === 'settled';
+        return res.status(409).json({
+          error: settled ? 'payment_order_already_settled' : 'payment_request_not_replayable',
+          message: settled
+            ? 'تمت تسوية هذا الطلب بالفعل. حدّث رصيد محفظتك قبل إنشاء طلب جديد.'
+            : 'طلب الدفع السابق قيد المعالجة أو يحتاج مطابقة إدارية. لم ننشئ فاتورة ثانية حفاظاً على رصيدك.'
+        });
       }
 
       const baseUrl = (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
-      // ⚠️ لا يُمرَّر ipnCallbackUrl هنا عمداً — راجع التعليق في
-      // createNowPaymentsInvoice. NOWPayments يستخدم رابط IPN المضبوط
-      // يدوياً في لوحته (والذي تحقق المالك من صحته فعلياً)، بدل رابط
-      // مبني تلقائياً من الطلب قد يختلف عن النطاق العام الحقيقي.
-      const result = await createNowPaymentsInvoice({
-        uid,
-        amount,
-        successUrl: `${baseUrl}/?payment=success`,
-        cancelUrl: `${baseUrl}/?payment=cancelled`
-      });
-      res.json({ checkoutUrl: result.invoiceUrl });
+      // Keep the merchant-dashboard IPN URL; do not derive a callback host from
+      // an untrusted request behind a proxy/custom domain.
+      const response = await runNowPaymentsReservedOperation(
+        async () => {
+          const result = await createNowPaymentsInvoice({
+            uid,
+            amount,
+            orderId: reservation.orderId,
+            successUrl: `${baseUrl}/?payment=success`,
+            cancelUrl: `${baseUrl}/?payment=cancelled`
+          });
+          const providerResponse = { checkoutUrl: result.invoiceUrl };
+          await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.invoiceId, providerResponse);
+          return providerResponse;
+        },
+        () => markNowPaymentsOperationUncertain(reservation.markerId, reservation.orderId)
+      );
+      return res.json(response);
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-invoice error:', err?.message || err);
-      res.status(status).json({ error: 'nowpayments_invoice_failed', message: err?.message || 'تعذر بدء عملية الدفع بالعملة الرقمية.' });
+      return res.status(status).json({
+        error: 'nowpayments_invoice_failed',
+        message: 'لم نتمكن من تأكيد نتيجة إنشاء الفاتورة. لم نعد إرسال الطلب تلقائياً لتجنب إنشاء فاتورة ثانية؛ سيبقى الطلب للمطابقة.'
+      });
     }
   });
 
@@ -2667,20 +3034,50 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
     try {
       const { uid } = await verifyRequestAuth(req.headers.authorization);
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 1 || amount > 50000) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'المبلغ يجب أن يكون بين 1 و50,000$.' });
+      if (!Number.isFinite(amount) || amount < MIN_DEPOSIT_USD || amount > 50000) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_DEPOSIT_USD} و50,000$.` });
+      }
+      const idempotencyKey = readNowPaymentsIdempotencyKey(req);
+      if (!idempotencyKey) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب الدفع بأمان. أعد المحاولة من زر الدفع.' });
       }
 
-      const result = await createNowPaymentsDirectPayment({ uid, amount });
-      res.json({
-        payAddress: result.payAddress,
-        payCurrency: result.payCurrency,
-        payAmount: result.payAmount
-      });
+      const reservation = await reserveNowPaymentsOperation(uid, 'direct_payment', amount, idempotencyKey);
+      if (reservation.action === 'conflict') {
+        return res.status(409).json({ error: 'idempotency_conflict', message: 'مفتاح الدفع مستخدم لعملية مختلفة. أنشئ طلباً جديداً.' });
+      }
+      if (reservation.action === 'cached') return res.json(reservation.response);
+      if (reservation.action === 'blocked') {
+        const settled = reservation.state === 'settled';
+        return res.status(409).json({
+          error: settled ? 'payment_order_already_settled' : 'payment_request_not_replayable',
+          message: settled
+            ? 'تمت تسوية هذا الطلب بالفعل. حدّث رصيد محفظتك قبل إنشاء طلب جديد.'
+            : 'طلب الدفع السابق قيد المعالجة أو يحتاج مطابقة إدارية. لم ننشئ عنواناً ثانياً حفاظاً على رصيدك.'
+        });
+      }
+
+      const response = await runNowPaymentsReservedOperation(
+        async () => {
+          const result = await createNowPaymentsDirectPayment({ uid, amount, orderId: reservation.orderId });
+          const providerResponse = {
+            payAddress: result.payAddress,
+            payCurrency: result.payCurrency,
+            payAmount: result.payAmount
+          };
+          await completeNowPaymentsOperation(reservation.markerId, reservation.orderId, result.paymentId, providerResponse);
+          return providerResponse;
+        },
+        () => markNowPaymentsOperationUncertain(reservation.markerId, reservation.orderId)
+      );
+      return res.json(response);
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const status = err?.message === 'missing_auth_token' ? 401 : 502;
       console.error('nowpayments/create-direct-payment error:', err?.message || err);
-      res.status(status).json({ error: 'nowpayments_direct_payment_failed', message: err?.message || 'تعذر إنشاء عنوان استلام الدفع.' });
+      return res.status(status).json({
+        error: 'nowpayments_direct_payment_failed',
+        message: 'لم نتمكن من تأكيد نتيجة إنشاء عنوان الدفع. لم نعد إرسال الطلب تلقائياً لتجنب إنشاء عنوان ثانٍ؛ سيبقى الطلب للمطابقة.'
+      });
     }
   });
 
@@ -2740,10 +3137,18 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
   app.post('/api/payments/payout/create', async (req, res) => {
     if (!requireAutomation(res)) return;
     try {
-      const { uid } = await verifyRequestAuth(req.headers.authorization);
+      const identity = await verifyRequestAuth(req.headers.authorization);
+      if (identity.isAnonymous) return res.status(403).json({ error: 'account_required', message: 'يجب استخدام حساب مسجل لطلب السحب.' });
+      const { uid } = identity;
       const amount = Number(req.body?.amount);
-      if (!Number.isFinite(amount) || amount < 50) {
-        return res.status(400).json({ error: 'invalid_amount', message: 'الحد الأدنى للسحب 50$.' });
+      if (!Number.isFinite(amount) || amount < MIN_PAYOUT_USD || amount > 50000 ||
+          Math.abs(Math.round(amount * 100) / 100 - amount) > 0.000001) {
+        return res.status(400).json({ error: 'invalid_amount', message: `المبلغ يجب أن يكون بين ${MIN_PAYOUT_USD} و50,000 دولار وبمنزلتين عشريتين.` });
+      }
+
+      const idempotencyKey = String(req.header('Idempotency-Key') || req.body?.idempotencyKey || '').trim();
+      if (!/^[A-Za-z0-9_-]{16,100}$/.test(idempotencyKey)) {
+        return res.status(400).json({ error: 'idempotency_key_required', message: 'تعذر تحديد طلب السحب بأمان. أعد المحاولة من التطبيق.' });
       }
 
       const db = getAdminDb();
@@ -2752,81 +3157,292 @@ ${WRITER_MONETIZATION_ENABLED ? `نسب تقاسم الأرباح:
       if (!userSnap.exists) return res.status(404).json({ error: 'user_not_found' });
       const userData = userSnap.data() || {};
 
-      // ⚠️ نفس شرط التوثيق (KYC) المطبَّق على مسار السحب اليدوي — لا نسمح
-      // بمسار آلي "أسهل" يتجاوز التحقق من الهوية.
-      if (userData.kycDetails?.status !== 'verified' && !userData.isKycVerified) {
+      if (userData.kycDetails?.status !== 'verified' && userData.isKycVerified !== true) {
         return res.status(403).json({ error: 'kyc_required', message: 'يجب إتمام التحقق من الهوية (KYC) قبل السحب.' });
       }
-
-      const accountId = userData.stripeConnectedAccountId as string | undefined;
+      const accountId = String(userData.stripeConnectedAccountId || '');
       if (!accountId) {
-        return res.status(409).json({ error: 'payout_account_not_connected', message: 'يجب ربط حساب استلام الأموال أولاً.' });
+        return res.status(409).json({ error: 'payout_account_not_connected', message: 'يجب ربط حساب الاستلام البنكي أولاً.' });
       }
       const accountStatus = await activeProvider.getPayoutAccountStatus(accountId);
       if (!accountStatus.payoutsEnabled) {
-        return res.status(409).json({ error: 'payout_account_not_ready', message: 'حساب استلام الأموال لم يكتمل تفعيله بعد.' });
+        return res.status(409).json({ error: 'payout_account_not_ready', message: 'حساب الاستلام لم يكتمل تفعيله بعد.' });
       }
 
-      // ⚠️ حجز المبلغ ذرّياً (خصمه فوراً) قبل استدعاء Stripe مباشرة — وليس
-      // بعده. كان الكود سابقاً يتحقق من الرصيد بقراءة عادية بلا أي قفل ثم
-      // ينفّذ التحويل الحقيقي فوراً، والخصم الفعلي من availableBalance
-      // يحدث فقط بعد نجاح التحويل. ضغطتان متزامنتان (نقر مزدوج، أو تبويبان)
-      // كانتا تقرآن نفس الرصيد المتاح قبل أن يخصمه أي منهما، فتمرّان معاً
-      // من فحص الرصيد وتُنفّذان تحويلين حقيقيين عبر Stripe يتجاوز مجموعهما
-      // رصيد المستخدم الفعلي — خسارة مالية حقيقية للمنصة لا يمكن التراجع
-      // عنها. الآن: الحجز (الخصم) يحدث أولاً ضمن معاملة Firestore واحدة
-      // (تُسلسل تلقائياً أي طلبين متزامنين لنفس المستخدم فيفشل الثاني هنا
-      // فوراً قبل وصوله لـ Stripe إطلاقاً)، ثم يُستدعى التحويل الحقيقي، وإن
-      // فشل التحويل تُعاد الحجز إلى رصيد المستخدم (معاملة تعويضية).
-      try {
-        await db.runTransaction(async (tx) => {
-          const freshSnap = await tx.get(userRef);
-          if (!freshSnap.exists) throw new Error('user_not_found');
-          const freshAvailable = Number(freshSnap.data()?.availableBalance || 0);
-          if (amount > freshAvailable) {
-            throw new Error('insufficient_balance');
-          }
-          tx.update(userRef, { availableBalance: Number((freshAvailable - amount).toFixed(2)) });
-        });
-      } catch (reserveErr: any) {
-        if (reserveErr?.message === 'insufficient_balance') {
-          return res.status(400).json({ error: 'insufficient_balance', message: 'المبلغ يتجاوز رصيدك المتاح للسحب.' });
-        }
-        throw reserveErr;
-      }
-
-      const payout = await activeProvider.createPayout({ accountId, amount, currency: 'usd', uid });
-      if (!payout.ok) {
-        // فشل التحويل الفعلي — إعادة المبلغ المحجوز لرصيد المستخدم فوراً
-        // (increment ذرّي، بمعزل عن أي تغيّر آخر طرأ على الرصيد في الأثناء).
-        await userRef.update({ availableBalance: FieldValue.increment(amount) });
-        return res.status(502).json({ error: 'payout_failed', message: payout.reason || 'فشل تنفيذ التحويل.' });
-      }
+      const markerRef = db.collection('financeIdempotency').doc(`${uid}_stripe_payout_${idempotencyKey}`);
+      const lockRef = db.collection('stripePayoutLocks').doc(uid);
+      const newRequestRef = db.collection('payoutRequests').doc();
+      const payloadHash = `${amount.toFixed(2)}_${accountId}`;
+      let selected: {
+        requestId: string;
+        providerIdempotencyKey: string;
+        status: string;
+        duplicate: boolean;
+      } | null = null;
 
       await db.runTransaction(async (tx) => {
-        tx.set(db.collection('payoutRequests').doc(), {
+        const [markerSnap, lockSnap, freshUserSnap] = await Promise.all([
+          tx.get(markerRef),
+          tx.get(lockRef),
+          tx.get(userRef)
+        ]);
+
+        if (!freshUserSnap.exists) throw new Error('user_not_found');
+        const freshUser = freshUserSnap.data() || {};
+        if (freshUser.kycDetails?.status !== 'verified' && freshUser.isKycVerified !== true) throw new Error('kyc_required');
+
+        if (markerSnap.exists) {
+          const marker = markerSnap.data() || {};
+          if (marker.kind !== 'stripe_payout' || marker.userId !== uid || marker.payloadHash !== payloadHash) {
+            throw new Error('idempotency_conflict');
+          }
+          const requestId = String(marker.requestId || '');
+          const existingRef = db.collection('payoutRequests').doc(requestId);
+          const existingSnap = await tx.get(existingRef);
+          if (!existingSnap.exists) throw new Error('payout_request_missing');
+          const existing = existingSnap.data() || {};
+          selected = {
+            requestId,
+            providerIdempotencyKey: String(existing.providerIdempotencyKey || ''),
+            status: String(existing.status || 'processing'),
+            duplicate: true
+          };
+          return;
+        }
+
+        if (lockSnap.exists) {
+          const lock = lockSnap.data() || {};
+          if (lock.status === 'processing') {
+            const requestId = String(lock.requestId || '');
+            const existingRef = db.collection('payoutRequests').doc(requestId);
+            const existingSnap = await tx.get(existingRef);
+            if (existingSnap.exists) {
+              const existing = existingSnap.data() || {};
+              if (String(existing.userId || '') !== uid ||
+                  Math.abs(Number(existing.amount || 0) - amount) > 0.001 ||
+                  String(existing.stripeAccountId || '') !== accountId) {
+                throw new Error('payout_in_progress');
+              }
+              const providerIdempotencyKey = String(existing.providerIdempotencyKey || '');
+              if (!providerIdempotencyKey) throw new Error('payout_key_missing');
+              tx.create(markerRef, {
+                userId: uid,
+                kind: 'stripe_payout',
+                requestId,
+                payloadHash,
+                createdAt: new Date().toISOString()
+              });
+              selected = { requestId, providerIdempotencyKey, status: 'processing', duplicate: true };
+              return;
+            }
+          }
+        }
+
+        const freshAvailable = Number(freshUser.availableBalance || 0);
+        if (!Number.isFinite(freshAvailable) || amount > freshAvailable) {
+          throw new Error('insufficient_balance');
+        }
+
+        // The request document ID is also the stable provider idempotency key.
+        // A retry after a timeout therefore resolves to the same Stripe transfer.
+        const providerIdempotencyKey = `literium_stripe_payout_${newRequestRef.id}`;
+        const now = new Date().toISOString();
+        tx.update(userRef, { availableBalance: FieldValue.increment(-amount) });
+        tx.create(newRequestRef, {
           userId: uid,
           amount,
-          method: 'stripe',
-          status: 'completed',
-          providerRef: payout.providerRef,
-          createdAt: new Date().toISOString()
+          currency: 'USD',
+          method: 'stripe_connect',
+          status: 'processing',
+          stripeAccountId: accountId,
+          providerIdempotencyKey,
+          idempotencyKeyHash: payloadHash,
+          balanceReserved: true,
+          reservedAmount: amount,
+          createdAt: now
         });
+        tx.create(db.collection('financeLedger').doc(`payout_reserve_${newRequestRef.id}`), {
+          userId: uid,
+          requestId: newRequestRef.id,
+          kind: 'PAYOUT_RESERVED',
+          amount,
+          currency: 'USD',
+          direction: 'debit',
+          method: 'stripe_connect',
+          status: 'reserved',
+          description: 'حجز رصيد السحب الآلي قبل تحويل Stripe',
+          createdAt: now
+        });
+        tx.create(markerRef, {
+          userId: uid,
+          kind: 'stripe_payout',
+          requestId: newRequestRef.id,
+          payloadHash,
+          createdAt: now
+        });
+        tx.set(lockRef, {
+          userId: uid,
+          requestId: newRequestRef.id,
+          amount,
+          status: 'processing',
+          updatedAt: now
+        });
+        selected = {
+          requestId: newRequestRef.id,
+          providerIdempotencyKey,
+          status: 'processing',
+          duplicate: false
+        };
+      });
+
+      if (!selected) return res.status(500).json({ error: 'payout_request_not_created' });
+      if (selected.status === 'paid') {
+        return res.json({ ok: true, duplicate: true, requestId: selected.requestId, status: 'paid' });
+      }
+      if (selected.status === 'failed' || selected.status === 'rejected') {
+        return res.status(409).json({ error: 'payout_previously_failed', requestId: selected.requestId, message: 'طلب السحب السابق فشل وأُعيد رصيده. أنشئ طلباً جديداً عند الاستعداد للمحاولة مجدداً.' });
+      }
+
+      const payout = await activeProvider.createPayout({
+        accountId,
+        amount,
+        currency: 'usd',
+        uid,
+        idempotencyKey: selected.providerIdempotencyKey
+      });
+
+      if (!payout.ok && payout.uncertain) {
+        // Keep the reserve and stable Stripe key. The user can retry safely;
+        // Stripe's idempotency response will return the original transfer if it succeeded.
+        return res.status(202).json({
+          ok: false,
+          processing: true,
+          requestId: selected.requestId,
+          message: 'لم يصل تأكيد Stripe النهائي بعد. بقي المبلغ محجوزاً مؤقتاً لحمايتك من تكرار التحويل؛ أعد التحقق من نفس الطلب لاحقاً.'
+        });
+      }
+
+      if (!payout.ok) {
+        const now = new Date().toISOString();
+        await db.runTransaction(async (tx) => {
+          const requestRef = db.collection('payoutRequests').doc(selected!.requestId);
+          const refundRef = db.collection('financeLedger').doc(`payout_refund_${selected!.requestId}`);
+          const [requestSnap, freshUserSnap, refundSnap] = await Promise.all([
+            tx.get(requestRef),
+            tx.get(userRef),
+            tx.get(refundRef)
+          ]);
+          if (!requestSnap.exists || !freshUserSnap.exists) throw new Error('payout_refund_state_missing');
+          const current = requestSnap.data() || {};
+          if (current.status !== 'processing') return;
+          if (!refundSnap.exists && current.balanceReserved === true) {
+            tx.update(userRef, { availableBalance: FieldValue.increment(amount) });
+            tx.create(refundRef, {
+              userId: uid,
+              requestId: selected!.requestId,
+              kind: 'PAYOUT_RESERVATION_REFUND',
+              amount,
+              currency: 'USD',
+              direction: 'credit',
+              method: 'stripe_connect',
+              status: 'completed',
+              reason: payout.reason || 'Stripe rejected the transfer',
+              createdAt: now
+            });
+          }
+          tx.update(requestRef, { status: 'failed', balanceReserved: false, reserveStatus: 'refunded', failureReason: String(payout.reason || '').slice(0, 500), failedAt: now });
+          tx.set(lockRef, { userId: uid, requestId: selected!.requestId, amount, status: 'failed', updatedAt: now });
+          tx.set(db.collection('notifications').doc(), {
+            userId: uid,
+            type: 'withdrawal',
+            title: 'تعذر تنفيذ السحب الآلي',
+            message: 'لم يقبل مزود الدفع التحويل، وأُعيد المبلغ المحجوز إلى رصيدك المتاح.',
+            isRead: false,
+            createdAt: now
+          });
+          tx.create(db.collection('financeAudit').doc(), {
+            userId: uid,
+            requestId: selected!.requestId,
+            collection: 'payoutRequests',
+            action: 'failed_refunded',
+            amount,
+            method: 'stripe_connect',
+            performedBy: 'stripe_provider',
+            reason: String(payout.reason || '').slice(0, 500),
+            createdAt: now
+          });
+        });
+        return res.status(502).json({ error: 'payout_failed', requestId: selected.requestId, message: payout.reason || 'فشل تحويل مستحقات السحب؛ أُعيد المبلغ المحجوز.' });
+      }
+
+      const now = new Date().toISOString();
+      const requestRef = db.collection('payoutRequests').doc(selected.requestId);
+      const settledRef = db.collection('financeLedger').doc(`payout_settled_stripe_${selected.requestId}`);
+      await db.runTransaction(async (tx) => {
+        const [requestSnap, settledSnap] = await Promise.all([
+          tx.get(requestRef),
+          tx.get(settledRef)
+        ]);
+        if (!requestSnap.exists) throw new Error('payout_request_missing');
+        const current = requestSnap.data() || {};
+        if (current.status === 'paid' || settledSnap.exists) return;
+        if (current.status !== 'processing') throw new Error('payout_status_changed');
+        tx.update(requestRef, {
+          status: 'paid',
+          balanceReserved: false,
+          paidAt: now,
+          paidBy: 'stripe',
+          providerRef: payout.providerRef || '',
+          payoutDestinationStatus: 'transferred_to_connected_account'
+        });
+        tx.create(settledRef, {
+          userId: uid,
+          requestId: selected!.requestId,
+          kind: 'PAYOUT_SETTLED',
+          amount,
+          currency: 'USD',
+          direction: 'settlement',
+          method: 'stripe_connect',
+          provider: 'stripe',
+          providerRef: payout.providerRef || '',
+          status: 'completed',
+          createdAt: now
+        });
+        tx.set(lockRef, { userId: uid, requestId: selected!.requestId, amount, status: 'paid', providerRef: payout.providerRef || '', updatedAt: now });
         tx.set(db.collection('notifications').doc(), {
           userId: uid,
           type: 'withdrawal',
-          title: '✅ تم تنفيذ عملية السحب',
-          message: `تم تحويل ${amount}$ إلى حسابك المرتبط تلقائياً.`,
+          title: '✅ تم تحويل السحب إلى حساب Stripe المرتبط',
+          message: 'تم تحويل المبلغ إلى حسابك المرتبط في Stripe Connect. يرسل Stripe الأموال إلى حسابك البنكي وفق جدول التحويل المفعّل في حسابك.',
           isRead: false,
-          createdAt: new Date().toISOString()
+          createdAt: now
+        });
+        tx.create(db.collection('financeAudit').doc(), {
+          userId: uid,
+          requestId: selected!.requestId,
+          collection: 'payoutRequests',
+          action: 'paid',
+          amount,
+          method: 'stripe_connect',
+          providerRef: payout.providerRef || '',
+          performedBy: 'stripe_provider',
+          createdAt: now
         });
       });
 
-      res.json({ ok: true, providerRef: payout.providerRef });
+      return res.json({ ok: true, duplicate: selected.duplicate, requestId: selected.requestId, providerRef: payout.providerRef, status: 'paid' });
     } catch (err: any) {
-      const status = err?.message === 'missing_auth_token' ? 401 : 500;
+      const status = err?.message === 'missing_auth_token' ? 401 :
+        err?.message === 'admin_required' ? 403 :
+        ['idempotency_conflict', 'payout_in_progress', 'insufficient_balance', 'kyc_required'].includes(err?.message) ? 409 : 500;
+      const messages: Record<string, string> = {
+        idempotency_conflict: 'مفتاح طلب السحب مستخدم لبيانات مختلفة.',
+        payout_in_progress: 'يوجد طلب سحب آلي قيد المعالجة. لن نسمح بإنشاء تحويل ثانٍ حتى تتضح حالة الأول.',
+        insufficient_balance: 'المبلغ يتجاوز رصيدك المتاح للسحب.',
+        kyc_required: 'يجب إتمام التحقق من الهوية (KYC) قبل السحب.'
+      };
       console.error('payout/create error:', err?.message || err);
-      res.status(status).json({ error: 'payout_create_failed', message: err?.message || 'تعذر تنفيذ عملية السحب.' });
+      return res.status(status).json({ error: err?.message || 'payout_create_failed', message: messages[err?.message || ''] || err?.message || 'تعذر تنفيذ عملية السحب.' });
     }
   });
 

@@ -180,18 +180,26 @@ fun WalletScreen(navController: NavController, viewModel: WalletViewModel = view
                                 }
                             }
                         }
-                        Text(if (state.stripeAutomated) "أو أرسل طلب سحب يدوي بطريقة أخرى" else "اختر طريقة الاستلام", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
-                        listOf(listOf("usdt_crypto" to "USDT TRC20 / BEP20", "bank_wire" to "تحويل بنكي IBAN"), listOf("paypal" to "حساب PayPal", "payoneer" to "حساب Payoneer")).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                row.forEach { (id, label) ->
-                                    val sel = state.withdrawMethod == id
-                                    Box(Modifier.weight(1f).clip(box).background(if (sel) brand.s500.copy(alpha = 0.10f) else Color.Transparent).border(1.dp, if (sel) brand.s500 else line, box).twClickable { viewModel.onWithdrawMethodChange(id) }.padding(12.dp), contentAlignment = Alignment.Center) {
-                                        Text(label, style = twText(12, FontWeight.Bold, 16), color = if (sel) brand.s600 else (if (dark) Tw.slate400 else Tw.slate600))
+                        Text("طرق الاستلام اليدوية المفعّلة", style = twText(12, FontWeight.Bold, 16), color = if (dark) Tw.slate300 else Tw.slate700)
+                        if (state.manualPayoutMethods.isEmpty()) {
+                            Text("لا توجد طريقة سحب يدوي مهيأة حالياً. استخدم السحب البنكي الآلي إذا ظهر لك خيار Stripe Connect.", style = twText(11, FontWeight.Normal, 18), color = Tw.amber500)
+                        } else {
+                            state.manualPayoutMethods.chunked(2).forEach { row ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { item ->
+                                        val sel = state.withdrawMethod == item.id
+                                        Box(Modifier.weight(1f).clip(box).background(if (sel) brand.s500.copy(alpha = 0.10f) else Color.Transparent).border(1.dp, if (sel) brand.s500 else line, box).twClickable { viewModel.onWithdrawMethodChange(item.id) }.padding(12.dp), contentAlignment = Alignment.Center) {
+                                            Text(item.label, style = twText(12, FontWeight.Bold, 16), color = if (sel) brand.s600 else (if (dark) Tw.slate400 else Tw.slate600))
+                                        }
                                     }
+                                    repeat(2 - row.size) { Box(Modifier.weight(1f)) {} }
                                 }
                             }
                         }
-                        TwLabeled(when (state.withdrawMethod) { "usdt_crypto" -> "عنوان محفظة USDT (TRC20 / BEP20)"; "bank_wire" -> "رقم الآيبان البنكي الكامل (IBAN) واسم البنك"; else -> "البريد الإلكتروني المسجل في الحساب" }) {
+                        state.manualPayoutMethods.find { it.id == state.withdrawMethod }?.instructions?.let { instructions ->
+                            Text(instructions, Modifier.fillMaxWidth().clip(box).background(if (dark) Tw.slate800 else Tw.slate50).padding(12.dp), style = twText(11, FontWeight.Normal, 18), color = if (dark) Tw.slate300 else Tw.slate600)
+                        }
+                        TwLabeled(when (state.withdrawMethod) { "usdt_crypto" -> "عنوان محفظة USDT على شبكة TRON / TRC20"; "bank_wire" -> "رقم الآيبان البنكي الكامل (IBAN) واسم البنك"; "paypal" -> "البريد الإلكتروني المسجل في PayPal"; "payoneer" -> "البريد أو بيانات حساب Payoneer"; else -> "بيانات الاستلام" }) {
                             TwInput(state.withdrawAccount, viewModel::onWithdrawAccountChange, ltr = true)
                         }
                         if (state.pendingLargeWithdrawConfirm) {
@@ -202,7 +210,7 @@ fun WalletScreen(navController: NavController, viewModel: WalletViewModel = view
                                 }
                             }
                         }
-                        Btn("إرسال طلب السحب", brand.s600, state.isManualWithdrawSubmitting) { viewModel.submitManualWithdraw() }
+                        Btn("إرسال طلب السحب", brand.s600, state.isManualWithdrawSubmitting || state.manualPayoutMethods.isEmpty()) { viewModel.submitManualWithdraw() }
                     }
                 }
                 WalletTab.HISTORY -> {

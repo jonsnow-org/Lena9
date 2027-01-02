@@ -12,14 +12,9 @@ import studio.ai.literium.literium_app.data.model.User
 import studio.ai.literium.literium_app.data.repository.AuthRepository
 import studio.ai.literium.literium_app.data.repository.WalletRepository
 
-/** Payment method chips offered at checkout — cosmetic only (spec §4.13 note: no real gateway is wired
- *  up for subscriptions; every method funnels into the same pending admin-reviewed purchase request). */
+/** Subscriptions are purchased only from the Literium wallet after a deposit is verified. */
 enum class SubscriptionPaymentMethod(val label: String) {
-    WALLET("محفظة ليتيريوم"),
-    USDT_TRC20("USDT (TRC20)"),
-    USDT_BEP20("USDT (BEP20)"),
-    CARD("Stripe / بطاقة ائتمانية"),
-    PAYPAL("PayPal")
+    WALLET("محفظة ليتيريوم")
 }
 
 data class SubscriptionUiState(
@@ -103,13 +98,13 @@ class SubscriptionViewModel(
                 articleId = articleId,
                 articleTitle = "اشتراك المساعد الذكي ($periodLabel) عبر ${s.paymentMethod.label}",
                 writerId = "",
-                price = plan.price
+                price = plan.price,
             )
             result.fold(
-                onSuccess = {
+                onSuccess = { requestId ->
                     _state.value = _state.value.copy(
                         isSubmitting = false,
-                        successReferenceId = "SUB-${System.currentTimeMillis().toString().takeLast(6)}"
+                        successReferenceId = requestId,
                     )
                 },
                 onFailure = { e ->

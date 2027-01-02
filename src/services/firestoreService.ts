@@ -1667,6 +1667,7 @@ export async function createPurchaseRequest(req: {
   articleTitle?: string;
   writerId: string;
   price: number;
+  paymentReference?: string;
 }): Promise<string> {
   try {
     const payload: Record<string, any> = {
@@ -1679,6 +1680,8 @@ export async function createPurchaseRequest(req: {
       createdAt: new Date().toISOString()
     };
     if (req.articleTitle) payload.articleTitle = req.articleTitle;
+    const paymentReference = typeof req.paymentReference === 'string' ? req.paymentReference.trim().slice(0, 160) : '';
+    if (paymentReference) payload.paymentReference = paymentReference;
     const docRef = await addDoc(collection(db, 'purchaseRequests'), payload);
     return docRef.id;
   } catch (error) {

@@ -7,10 +7,11 @@
     "dev": "tsx server.ts",
     "prebuild": "node scripts/stamp-version.mjs",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
-    "start": "NODE_ENV=production node dist/server.cjs",
+    "start": "NODE_ENV=production node scripts/boot.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:finance": "tsx --test server/nowPaymentsIdempotency.test.ts src/utils/walletPaymentDraftStorage.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

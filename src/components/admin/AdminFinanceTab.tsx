@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   DollarSign,
   ArrowDownToLine,
@@ -18,6 +18,12 @@ import { User, AdCampaign } from '../../types';
 import { evaluateAdEventBatch, calculateEventCost } from '../../utils/fraudFilters';
 import { REVENUE_SHARES } from '../../constants/revenueShares';
 import { SLOT_CONFIG, AdSlotId } from '../AdSlot';
+import {
+  fetchFinanceSummary,
+  fetchPaymentMethods,
+  type FinanceSummary,
+  type PaymentMethodsResponse
+} from '../../services/paymentsApi';
 
 interface AdminFinanceTabProps {
   users: User[];
@@ -77,6 +83,44 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'paid' | 'rejected'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [financeSummary, setFinanceSummary] = useState<FinanceSummary | null>(null);
+  const [financeSummaryError, setFinanceSummaryError] = useState('');
+  const [financeSummaryLoading, setFinanceSummaryLoading] = useState(false);
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsResponse | null>(null);
+  const [paymentMethodsError, setPaymentMethodsError] = useState('');
+  const [paymentMethodsLoading, setPaymentMethodsLoading] = useState(false);
+
+  const refreshFinanceSummary = useCallback(async () => {
+    setFinanceSummaryLoading(true);
+    setFinanceSummaryError('');
+    try {
+      setFinanceSummary(await fetchFinanceSummary());
+    } catch (error: any) {
+      setFinanceSummaryError(error?.message || 'تعذر تحميل دفتر العمليات المالية.');
+    } finally {
+      setFinanceSummaryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFinanceSummary();
+  }, [refreshFinanceSummary]);
+
+  const refreshPaymentMethods = useCallback(async () => {
+    setPaymentMethodsLoading(true);
+    setPaymentMethodsError('');
+    try {
+      setPaymentMethods(await fetchPaymentMethods());
+    } catch (error: any) {
+      setPaymentMethodsError(error?.message || 'تعذر تحميل إعدادات طرق الدفع.');
+    } finally {
+      setPaymentMethodsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPaymentMethods();
+  }, [refreshPaymentMethods]);
 
   // Releasable calculations
   const now = Date.now();
@@ -253,6 +297,211 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
           <li className="list-disc">راجع سجل أرباح الكاتب ومعدل النقرات قبل تحويل أي مبلغ سحب خارجي.</li>
           <li className="list-disc">يتم تسجيل كل تعديل رصيد أو اعتماد مالي في سجل التدقيق الدائم.</li>
         </ul>
+      </div>
+
+      {/* Payment-method registry: exposes configured channels only, never provider credentials. */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-black text-white">طرق الدفع المفعّلة فعلياً</h4>
+            <p className="text-[11px] text-slate-400 mt-1">هذه القائمة مصدرها إعدادات الخادم؛ لا تظهر أي وسيلة غير مكتملة الإعداد.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshPaymentMethods()}
+            disabled={paymentMethodsLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${paymentMethodsLoading ? 'animate-spin' : ''}`} />
+            تحديث الطرق
+          </button>
+        </div>
+        {paymentMethodsError && <p className="text-xs text-rose-300">{paymentMethodsError}</p>}
+        {paymentMethods ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {([
+              { title: 'الإيداع', group: paymentMethods.deposit },
+              { title: 'السحب', group: paymentMethods.payout }
+            ] as Array<{ title: string; group: PaymentMethodsResponse['deposit'] }>).map(({ title, group }) => (
+              <div key={title} className="rounded-xl bg-slate-950 border border-slate-800 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-white">{title}</span>
+                  <span className="text-[10px] text-slate-400">
+                    الحد الأدنى: ${(title === 'الإيداع' ? paymentMethods.minimums.depositUsd : paymentMethods.minimums.payoutUsd).toFixed(2)}
+                  </span>
+                </div>
+                {[...group.manual, ...group.automated].length === 0 ? (
+                  <p className="text-[11px] text-slate-500">لا توجد وسيلة مفعّلة حالياً.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {group.manual.map((method) => (
+                      <div key={`${title}-manual-${method.id}`} className="rounded-lg bg-slate-900 border border-slate-800 p-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-200">{method.label}</span>
+                          <span className="text-[9px] rounded-full bg-amber-500/10 text-amber-300 px-2 py-0.5">مراجعة يدوية</span>
+                        </div>
+                        {method.network && <p className="text-[10px] text-slate-400 mt-1">الشبكة: {method.network}</p>}
+                        {method.address && <p className="text-[10px] text-slate-300 font-mono mt-1 break-all">العنوان: {method.address}</p>}
+                        {method.instructions && <p className="text-[10px] text-slate-400 mt-1 whitespace-pre-wrap break-words">{method.instructions}</p>}
+                        {method.url && <a href={method.url} target="_blank" rel="noreferrer" className="text-[10px] text-sky-300 underline mt-1 inline-block">فتح رابط المزود</a>}
+                      </div>
+                    ))}
+                    {group.automated.map((method) => (
+                      <div key={`${title}-gateway-${method.id}`} className="rounded-lg bg-slate-900 border border-emerald-500/20 p-2 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-200">{method.label}</span>
+                        <span className="text-[9px] rounded-full bg-emerald-500/10 text-emerald-300 px-2 py-0.5">بوابة آلية</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          !paymentMethodsLoading && !paymentMethodsError && <p className="text-xs text-slate-500">لم يتم تحميل إعدادات طرق الدفع بعد.</p>
+        )}
+      </div>
+
+      {/* Server-authoritative ledger and payment reconciliation */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-black text-white">دفتر التسوية المالية</h4>
+            <p className="text-[11px] text-slate-400 mt-1">حركات الإيداع والحجز والاسترداد والتسوية الموثقة من الخادم.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshFinanceSummary()}
+            disabled={financeSummaryLoading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${financeSummaryLoading ? 'animate-spin' : ''}`} />
+            تحديث
+          </button>
+        </div>
+        {financeSummaryError && <p className="text-xs text-rose-300">{financeSummaryError}</p>}
+        {financeSummary ? (
+          <>
+            <p className="rounded-lg border border-amber-700/40 bg-amber-950/30 px-3 py-2 text-[10px] leading-5 text-amber-200">
+              تنبيه المطابقة: بطاقات المبالغ أدناه محسوبة من أحدث 500 قيد فقط، وعدادات الطلبات تعرض حتى 200 طلب من كل نوع، واستثناءات الدفع حتى 100 سجل. هذه عينة تشغيلية للمراجعة وليست إجمالي الخزينة التاريخي أو دليلاً على الرصيد الخارجي أو صافي الربح.
+            </p>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">إيداعات معتمدة</p>
+                <p className="mt-1 font-black font-mono text-emerald-300">{Number(financeSummary.totals.depositCreditsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">أرصدة محجوزة للسحب</p>
+                <p className="mt-1 font-black font-mono text-amber-300">{Number(financeSummary.totals.payoutReservationsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">مبالغ أعيدت للمستخدمين</p>
+                <p className="mt-1 font-black font-mono text-sky-300">{Number(financeSummary.totals.payoutRefundsUsd || 0).toFixed(2)}$</p>
+              </div>
+              <div className="rounded-xl bg-slate-950 p-3">
+                <p className="text-[10px] text-slate-400">حركات الدفتر</p>
+                <p className="mt-1 font-black font-mono text-white">{financeSummary.ledgerEntries}</p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2 text-[11px]">
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">إيداعات معلّقة: {financeSummary.pendingDeposits}</span>
+              <span className="rounded-full bg-amber-500/10 px-3 py-1 text-amber-300">سحوبات معلّقة: {financeSummary.pendingPayouts}</span>
+              <span className={`rounded-full px-3 py-1 ${financeSummary.partialPaymentsAwaitingReview > 0 ? 'bg-rose-500/15 text-rose-300' : 'bg-slate-800 text-slate-300'}`}>حالات دفع تحتاج مراجعة: {financeSummary.partialPaymentsAwaitingReview}</span>
+              <span className={`rounded-full px-3 py-1 ${(financeSummary.uncertainNowPaymentsAwaitingReview || 0) > 0 ? 'bg-amber-500/15 text-amber-300' : 'bg-slate-800 text-slate-300'}`}>طلبات NOWPayments غير محسومة: {financeSummary.uncertainNowPaymentsAwaitingReview || 0}</span>
+            </div>
+            {financeSummary.byMethod && Object.keys(financeSummary.byMethod).length > 0 && (
+              <div className="border-t border-slate-800 pt-3">
+                <p className="text-[10px] font-bold text-slate-400 mb-2">الحركات حسب وسيلة الدفع (آخر 500 حركة)</p>
+                <div className="flex flex-wrap gap-2">
+                  {(Object.entries(financeSummary.byMethod) as Array<[string, { count: number; amountUsd: number }]>).map(([method, summary]) => (
+                    <span key={method} className="rounded-lg bg-slate-950 px-2.5 py-1.5 text-[10px] text-slate-300">
+                      {method}: {summary.count} • {Number(summary.amountUsd || 0).toFixed(2)}$
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!!financeSummary.partialPayments?.length && (
+              <div className="border-t border-rose-500/30 pt-3 space-y-2">
+                <p className="text-[11px] font-black text-rose-300">حالات دفع تحتاج مطابقة يدوية — لا تُضف قيمة هذه الحالة إلى المحفظة تلقائياً</p>
+                <div className="space-y-2">
+                  {financeSummary.partialPayments.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-rose-500/20 bg-rose-500/5 p-3 text-[10px] text-slate-300">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="font-bold text-rose-200">{item.payCurrency || 'Crypto'} · {item.status}</span>
+                        <span className="font-mono text-slate-400">{item.providerRef}</span>
+                      </div>
+                      <div className="mt-1">المطلوب: {Number(item.expectedAmountUsd || 0).toFixed(2)} USD · المدفوع حسب تقييم المزود: {Number(item.actuallyPaidAtFiatUsd || 0).toFixed(2)} USD</div>
+                      <div className="mt-1 break-all">UID: {item.userId} · Order: {item.orderId}</div>
+                      {item.reason && <div className="mt-1 text-rose-200">{item.reason}</div>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!!financeSummary.uncertainNowPayments?.length && (
+              <div className="border-t border-amber-500/30 pt-3 space-y-2">
+                <div>
+                  <p className="text-[11px] font-black text-amber-300">طلبات NOWPayments قيد الإنشاء أو غير محسومة</p>
+                  <p className="mt-1 text-[10px] leading-5 text-amber-200/80">
+                    قد يكون المزوّد أنشأ الفاتورة أو عنوان الدفع رغم عدم وصول تأكيد إلى الخادم. افحص Order ID في لوحة NOWPayments أولاً؛ لا تنشئ عملية بديلة ولا تعتبر هذه السجلات إيداعاً أو رصيداً مستحقاً.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {financeSummary.uncertainNowPayments.map((item) => (
+                    <div key={item.id} className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-[10px] text-slate-300">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span className="font-bold text-amber-200">
+                          {item.operation === 'invoice' ? 'فاتورة عملات رقمية' : item.operation === 'direct_payment' ? 'عنوان USDT مباشر' : 'عملية NOWPayments'}
+                          {' · '}
+                          {item.state === 'creating' ? 'قيد الإنشاء' : 'غير محسومة'}
+                        </span>
+                        <span className="font-mono text-slate-400">{Number(item.amountUsd || 0).toFixed(2)} USD</span>
+                      </div>
+                      <div className="mt-1 break-all">Order ID: {item.orderId} · UID: {item.userId}</div>
+                      <div className="mt-1 text-slate-400">بدأت: {item.createdAt || 'غير متاح'}{item.lastErrorAt ? ` · آخر خطأ: ${item.lastErrorAt}` : ''}</div>
+                      <div className="mt-1 break-all text-slate-500">معرّف سجل المطابقة: {item.id}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!!financeSummary.recentLedger?.length && (
+              <div className="border-t border-slate-800 pt-3 space-y-2">
+                <p className="text-[10px] font-bold text-slate-400">آخر الحركات المثبتة في دفتر الخزينة</p>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[620px] text-[10px] text-start">
+                    <thead className="text-slate-500">
+                      <tr>
+                        <th className="px-2 py-1 text-start">النوع</th>
+                        <th className="px-2 py-1 text-start">المستخدم</th>
+                        <th className="px-2 py-1 text-start">المبلغ</th>
+                        <th className="px-2 py-1 text-start">الوسيلة</th>
+                        <th className="px-2 py-1 text-start">مرجع المزود</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {financeSummary.recentLedger.slice(0, 12).map((entry) => (
+                        <tr key={entry.id} className="border-t border-slate-800 text-slate-300">
+                          <td className="px-2 py-2 font-semibold">{entry.kind}</td>
+                          <td className="px-2 py-2 font-mono">{entry.userId.slice(0, 12)}</td>
+                          <td className="px-2 py-2 font-mono">{Number(entry.amount || 0).toFixed(2)} {entry.currency}</td>
+                          <td className="px-2 py-2">{entry.method || '—'}</td>
+                          <td className="px-2 py-2 font-mono">{entry.providerRef || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          !financeSummaryLoading && !financeSummaryError && <p className="text-xs text-slate-500">لا توجد بيانات تسوية متاحة بعد.</p>
+        )}
       </div>
 
       {/* 1. PAYOUT REQUESTS */}
@@ -495,20 +744,21 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h4 className="font-black text-white text-sm">
-              طلبات شراء ومبيعات المقالات الحصرية ({purchaseRequests.length})
+              طلبات شراء المقالات واشتراكات الذكاء الاصطناعي ({purchaseRequests.length})
             </h4>
           </div>
 
           {purchaseRequests.length === 0 ? (
             <div className="p-10 rounded-2xl bg-slate-900 border border-slate-800 text-center text-sm text-slate-400">
-              لا توجد طلبات شراء مقالات حالياً.
+              لا توجد طلبات شراء أو اشتراكات معلّقة حالياً.
             </div>
           ) : (
             <div className="space-y-3">
               {purchaseRequests.map((req) => {
                 const buyer: any = users.find((x) => x.id === req.buyerId || x.id === req.userId);
                 const writer: any = users.find((x) => x.id === req.writerId);
-                const writerShare = (req.amount || 0) * REVENUE_SHARES.LOCKED_ARTICLES.WRITER;
+                const isSubscriptionRequest = typeof req.articleId === 'string' && req.articleId.startsWith('subscription_');
+                const writerShare = isSubscriptionRequest ? 0 : (req.amount || 0) * REVENUE_SHARES.LOCKED_ARTICLES.WRITER;
                 return (
                   <div
                     key={req.id}
@@ -534,9 +784,15 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                         {req.articleTitle || req.articleId}
                       </div>
                       <div className="text-xs text-slate-400 mt-0.5">
-                        المشتري: {buyer ? buyer.fullName : req.buyerId} • الكاتب:{' '}
-                        {writer ? writer.fullName : req.writerId}
+                        المشتري: {buyer ? buyer.fullName : req.buyerId}
+                        {isSubscriptionRequest ? ' • اشتراك الذكاء الاصطناعي' : <> • الكاتب: {writer ? writer.fullName : req.writerId}</>}
                       </div>
+                      {typeof req.paymentReference === 'string' && req.paymentReference.trim() && (
+                        <div className="mt-2 rounded-lg border border-slate-700 bg-slate-950/70 px-3 py-2 text-xs text-slate-300">
+                          <span className="font-bold text-slate-400">مرجع الدفع:</span>{' '}
+                          <code className="break-all select-all">{req.paymentReference}</code>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0">
@@ -545,7 +801,7 @@ export const AdminFinanceTab: React.FC<AdminFinanceTabProps> = ({
                           ${(req.amount || 0).toFixed(2)}
                         </div>
                         <div className="text-[10px] text-slate-400">
-                          حصة الكاتب 85%: ${writerShare.toFixed(2)}
+                          {isSubscriptionRequest ? 'اشتراك منصة — لا توجد حصة كاتب' : `حصة الكاتب 85%: ${writerShare.toFixed(2)}`}
                         </div>
                       </div>
 
