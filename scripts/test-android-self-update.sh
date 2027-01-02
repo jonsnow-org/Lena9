@@ -21,7 +21,14 @@ wait_for sh -c 'adb logcat -d -s LiteriumUpdate | grep -q "downloaded 2"'
 [ "$(version)" = 1 ] || { echo "ثُبّت التحديث والتطبيق مفتوح"; exit 1; }
 adb shell input keyevent KEYCODE_HOME
 wait_for sh -c "adb shell dumpsys package $PKG | grep -q 'versionCode=2 '"
+sleep 15   # رقم النسخة يظهر قبل أن ينتهي النظام من إيقاف العملية القديمة
+adb logcat -b crash -c
 adb shell am start -W -n $PKG/.MainActivity
-sleep 5
-adb shell pidof $PKG >/dev/null || { echo "النسخة الجديدة لا تعمل"; exit 1; }
+sleep 8
+crashes=$(adb logcat -b crash -d)
+if ! adb shell pidof $PKG >/dev/null || echo "$crashes" | grep -q "$PKG"; then
+  echo "النسخة الجديدة لا تعمل"; echo "$crashes" | tail -60
+  adb logcat -d | grep -E "$PKG|ActivityManager" | tail -40
+  exit 1
+fi
 echo "✓ التطبيق حدّث نفسه من 1 إلى $(version)"
