@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- يُدمج في APK المباشر فقط (الموقع/GitHub)، لا في حزمة Google Play التي تمنع التحديث الذاتي. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <application>
+        <receiver android:name="studio.ai.literium.literium_app.update.InstallResultReceiver" android:exported="false" />
+    </application>
+</manifest>

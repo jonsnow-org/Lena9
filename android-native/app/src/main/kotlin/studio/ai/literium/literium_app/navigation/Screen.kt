@@ -52,6 +52,7 @@ sealed class Screen(val route: String) {
     data object NewConversation : Screen("new_conversation")
 
     data object Notifications : Screen("notifications")
+    data object NotificationSettings : Screen("notification_settings")
     data object FollowList : Screen("follow_list/{userId}/{mode}") {
         fun of(userId: String, followers: Boolean) = "follow_list/$userId/${if (followers) "followers" else "following"}"
     }

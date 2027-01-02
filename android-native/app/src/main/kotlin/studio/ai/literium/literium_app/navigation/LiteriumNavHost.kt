@@ -379,5 +379,8 @@ fun LiteriumNavHost(
             PoliciesScreen(navController = navController, page = page)
         }
         composable(Screen.ErrorLog.route) { ErrorLogScreen(navController) }
+        composable(Screen.NotificationSettings.route) {
+            studio.ai.literium.literium_app.ui.screens.notifications.NotificationSettingsScreen(navController)
+        }
     }
 }

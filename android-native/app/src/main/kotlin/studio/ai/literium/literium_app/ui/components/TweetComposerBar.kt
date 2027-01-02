@@ -2,6 +2,7 @@ package studio.ai.literium.literium_app.ui.components
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,7 +69,7 @@ fun TweetComposerBar(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dark = isDark
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         imageError = null
         uploading = true
@@ -129,7 +130,7 @@ fun TweetComposerBar(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.alpha(if (uploading) 0.4f else 1f).clip(RoundedCornerShape(8.dp)).twClickable(enabled = !uploading, pressScale = 0.90f) { picker.launch("image/*") }.padding(8.dp)) {
+                    Box(Modifier.alpha(if (uploading) 0.4f else 1f).clip(RoundedCornerShape(8.dp)).twClickable(enabled = !uploading, pressScale = 0.90f) { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }.padding(8.dp)) {
                         LuIcon(Lu.Paperclip, 16.dp, Tw.slate400)
                     }
                     Text(

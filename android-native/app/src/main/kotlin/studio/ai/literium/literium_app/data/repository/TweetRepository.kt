@@ -49,7 +49,9 @@ class TweetRepository(
      *  with `setDoc(doc(db, 'tweets', tweet.id), tweet)`, never `addDoc`, so the id always exists up front. */
     suspend fun addTweet(tweet: Tweet): Result<Unit> = safeCall {
         require(tweet.id.isNotBlank()) { "يجب توليد معرّف للتغريدة قبل حفظها." }
-        require(tweet.content.length in 1..280) { "نص التغريدة يجب أن يكون بين 1 و280 حرفاً." }
+        require(tweet.content.length <= 280 && (tweet.content.isNotEmpty() || !tweet.imageUrl.isNullOrEmpty())) {
+            "التغريدة تحتاج نصاً (حتى 280 حرفاً) أو مرفقاً."
+        }
         tweetsCol.document(tweet.id).set(tweet).await()
         Unit
     }

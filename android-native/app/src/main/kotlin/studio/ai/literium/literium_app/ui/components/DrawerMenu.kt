@@ -274,7 +274,7 @@ private fun DrawerPanel(
                 }
                 NavRow(Lu.Scale, Tw.slate400, "السياسات والشروط ومكافحة الاحتيال", chevron = true) { onNavigate(Screen.Policies.of("privacy")); onClose() }
                 if (!guest) {
-                    NavRow(Lu.Bell, Color(0xFFFBBF24), "إعدادات الإشعارات", chevron = true) { onNavigate(Screen.Notifications.route); onClose() }
+                    NavRow(Lu.Bell, Color(0xFFFBBF24), "إعدادات الإشعارات", chevron = true) { onNavigate(Screen.NotificationSettings.route); onClose() }
                 }
                 // استوديو توليد الصور: from-brand-950/60 via-slate-900 to-cyan-950/40 + border cyan-500/30
                 Row(

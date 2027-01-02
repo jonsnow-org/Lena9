@@ -2,6 +2,7 @@ package studio.ai.literium.literium_app.ui.screens.tweet
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import studio.ai.literium.literium_app.util.tweetMediaType
 import studio.ai.literium.literium_app.ui.theme.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -60,7 +62,7 @@ fun TweetComposerScreen(onBack: () -> Unit, onPosted: () -> Unit) {
     val state by viewModel.composerState.collectAsState()
     var content by remember { mutableStateOf("") }
     val context = LocalContext.current
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) viewModel.uploadComposerImage(context, uri)
     }
 
@@ -68,7 +70,7 @@ fun TweetComposerScreen(onBack: () -> Unit, onPosted: () -> Unit) {
 
     val remaining = MAX_TWEET_LENGTH - content.length
     val isOverLimit = remaining < 0
-    val canSubmit = content.isNotBlank() && !isOverLimit && !state.isPosting && !state.isUploadingImage
+    val canSubmit = (content.isNotBlank() || state.imageUrl != null) && !isOverLimit && !state.isPosting && !state.isUploadingImage
 
     Scaffold(
         topBar = {
@@ -115,13 +117,14 @@ fun TweetComposerScreen(onBack: () -> Unit, onPosted: () -> Unit) {
             if (state.isUploadingImage) {
                 Row(modifier = Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BrandTeal)
-                    Text("جاري رفع الصورة...", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
+                    Text("جاري رفع الملف...", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
                 }
             }
 
             state.imageUrl?.let { url ->
                 Box(modifier = Modifier.padding(top = 8.dp), contentAlignment = Alignment.TopEnd) {
-                    AsyncImage(
+                    if (tweetMediaType(url) == "video") Text("🎬 تم إرفاق الفيديو", fontSize = 13.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 12.dp))
+                    else AsyncImage(
                         model = url,
                         contentDescription = null,
                         modifier = Modifier.fillMaxWidth().size(160.dp).clip(RoundedCornerShape(12.dp)),
@@ -136,8 +139,8 @@ fun TweetComposerScreen(onBack: () -> Unit, onPosted: () -> Unit) {
             }
 
             Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { imagePicker.launch("image/*") }, enabled = !state.isUploadingImage) {
-                    Icon(Icons.Filled.Image, contentDescription = "إرفاق صورة", tint = BrandTeal)
+                IconButton(onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, enabled = !state.isUploadingImage) {
+                    Icon(Icons.Filled.Image, contentDescription = "إرفاق صورة أو فيديو", tint = BrandTeal)
                 }
             }
 

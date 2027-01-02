@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import studio.ai.literium.literium_app.util.tweetMediaType
 import studio.ai.literium.literium_app.data.model.AppNotification
 import studio.ai.literium.literium_app.data.model.Article
 import studio.ai.literium.literium_app.data.model.ArticleStatus
@@ -251,7 +252,7 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun postTweet(content: String, imageUrl: String? = null) {
         val user = _uiState.value.currentUser ?: return
-        if (content.isBlank() || content.length > 280) return
+        if ((content.isBlank() && imageUrl == null) || content.length > 280) return
         viewModelScope.launch {
             tweetRepository.addTweet(
                 Tweet(
@@ -263,6 +264,7 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
                     authorRole = user.role,
                     content = content,
                     imageUrl = imageUrl,
+                    mediaType = tweetMediaType(imageUrl),
                     createdAt = Instant.now().toString()
                 )
             )

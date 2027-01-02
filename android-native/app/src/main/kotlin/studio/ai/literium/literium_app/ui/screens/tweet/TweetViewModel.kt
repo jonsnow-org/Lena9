@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import studio.ai.literium.literium_app.util.tweetMediaType
 import studio.ai.literium.literium_app.data.model.CommentReply
 import studio.ai.literium.literium_app.data.model.Tweet
 import studio.ai.literium.literium_app.data.model.TweetComment
@@ -211,7 +212,7 @@ class TweetViewModel(application: Application) : AndroidViewModel(application) {
     fun postTweet(content: String) {
         val user = _composerState.value.currentUser ?: return
         val trimmed = content.trim()
-        if (trimmed.isEmpty() || trimmed.length > 280) {
+        if ((trimmed.isEmpty() && _composerState.value.imageUrl == null) || trimmed.length > 280) {
             _composerState.value = _composerState.value.copy(error = "نص التغريدة يجب أن يكون بين 1 و280 حرفاً.")
             return
         }
@@ -228,6 +229,7 @@ class TweetViewModel(application: Application) : AndroidViewModel(application) {
                     authorRole = user.role,
                     content = trimmed,
                     imageUrl = imageUrl,
+                    mediaType = tweetMediaType(imageUrl),
                     createdAt = Instant.now().toString()
                 )
             ).fold(

@@ -172,6 +172,8 @@ fun ProfileScreen(navController: NavController, viewModel: ProfileViewModel = vi
                     }
                 }
 
+                if (!isAdmin) item { EmailVerificationBanner() }
+
                 if (!isAdmin) item { AdTickerBar(slotId = "profile_top", externalPriority = true, minHeightDp = 56.dp, modifier = Modifier.fillMaxWidth()) }
 
                 if (isAdmin) item {

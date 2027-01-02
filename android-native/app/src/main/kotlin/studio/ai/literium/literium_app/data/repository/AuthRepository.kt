@@ -318,7 +318,16 @@ class AuthRepository(
 
     /** Updates the caller's public outbound social links (spec §4.19a `SocialLinksEditor`). Blank values are dropped. */
     suspend fun updateSocialLinks(userId: String, links: Map<String, String>): Result<Unit> = safeCall {
-        val clean = links.filterValues { it.isNotBlank() }.mapValues { it.value.trim() }
+        // واتساب وتيليجرام يُكتبان رقماً أو معرّفاً ويُحفظان رابطاً كاملاً — SocialLinksEditor.tsx.
+        val clean = links.mapValues { (key, raw) ->
+            val value = raw.trim()
+            when {
+                value.isEmpty() || value.startsWith("http") -> value
+                key == "whatsapp" -> value.filter { it in '0'..'9' }.let { if (it.isEmpty()) "" else "https://wa.me/$it" }
+                key == "telegram" -> "https://t.me/${value.removePrefix("@")}"
+                else -> value
+            }
+        }.filterValues { it.isNotEmpty() }
         usersCol.document(userId).update("socialLinks", clean).await()
         Unit
     }
