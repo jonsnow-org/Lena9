@@ -14,6 +14,7 @@ import {
   verifyRequestAuth,
   FieldValue
 } from './server/firebaseAdmin';
+import { announceToTreasury, isProofRef, PROOF_COLLECTION } from './server/shamTreasury';
 import {
   isMediaUploadConfigured,
   uploadMediaBuffer,
@@ -571,6 +572,9 @@ async function startServer() {
             if (markerSnap?.exists) tx.update(markerRef!, { state: 'settled', settledPaymentId: paymentId, settledAt: receivedAt });
             if (orderData) tx.set(orderRef, { state: 'settled', firstPaymentId: paymentId, updatedAt: receivedAt }, { merge: true });
           });
+          if ((settlementResult as string) === 'credited') {
+            await announceToTreasury(db, expectedUsd, `nowpayments_${String(payload.pay_currency || 'crypto').toLowerCase()}`, receivedAt);
+          }
 
           if (settlementResult === 'credited') {
             await reconciliationRef.set({
@@ -604,6 +608,22 @@ async function startServer() {
   // Health check API
   // Metadata-only feed: articles enter the Sham AI promotion cycle only after
   // explicit author consent. Never return full article text or account PII.
+  // The treasury reads back one settled top-up by its random reference (server/shamTreasury.ts): amount, method, time.
+  app.get('/api/public/payment-proof/:ref', async (req, res) => {
+    if (!isAdminConfigured()) return res.status(503).json({ error: 'not_configured' });
+    const ref = String(req.params.ref || '');
+    if (!isProofRef(ref)) return res.status(404).json({ error: 'not_found' });
+    try {
+      const snap = await getAdminDb().collection(PROOF_COLLECTION).doc(ref).get();
+      if (!snap.exists) return res.status(404).json({ error: 'not_found' });
+      const p = snap.data() || {};
+      res.json({ ok: true, amountUsd: Number(p.amountUsd), method: String(p.method || ''), at: String(p.at || '') });
+    } catch (err: any) {
+      console.error('payment-proof error:', err?.message || err);
+      res.status(500).json({ error: 'read_failed' });
+    }
+  });
+
   app.get('/api/public/promo-feed', async (req, res) => {
     try {
       if (!isAdminConfigured()) return res.status(503).json({ error: 'not_configured' });
