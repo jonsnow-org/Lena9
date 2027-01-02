@@ -38,6 +38,7 @@ export interface NowPaymentsDirectPaymentResult {
 export async function createNowPaymentsInvoice(params: {
   uid: string;
   amount: number;
+  orderId: string;
   successUrl: string;
   cancelUrl: string;
   /**
@@ -56,7 +57,7 @@ export async function createNowPaymentsInvoice(params: {
   const requestBody: Record<string, unknown> = {
     price_amount: params.amount,
     price_currency: 'usd',
-    order_id: `${params.uid}_${Date.now()}`,
+    order_id: params.orderId,
     order_description: 'شحن محفظة ليتيريوم',
     success_url: params.successUrl,
     cancel_url: params.cancelUrl
@@ -90,6 +91,7 @@ export async function createNowPaymentsInvoice(params: {
 export async function createNowPaymentsDirectPayment(params: {
   uid: string;
   amount: number;
+  orderId: string;
   ipnCallbackUrl?: string;
 }): Promise<NowPaymentsDirectPaymentResult> {
   const apiKey = process.env.NOWPAYMENTS_API_KEY;
@@ -99,7 +101,7 @@ export async function createNowPaymentsDirectPayment(params: {
     price_amount: params.amount,
     price_currency: 'usd',
     pay_currency: 'usdttrc20',
-    order_id: `${params.uid}_${Date.now()}`,
+    order_id: params.orderId,
     order_description: 'شحن محفظة ليتيريوم - دفع بالبطاقة عبر وسيط خارجي'
   };
   if (params.ipnCallbackUrl) requestBody.ipn_callback_url = params.ipnCallbackUrl;

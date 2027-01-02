@@ -13,7 +13,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +63,12 @@ fun FinanceTab(
     manualAdjustments: List<ManualBalanceAdjustment>
 ) {
     var subTab by remember { mutableStateOf("payouts") }
+    var payoutRequestToPay by remember { mutableStateOf<String?>(null) }
+    var payoutProviderRef by remember { mutableStateOf("") }
+    val financeActionError by viewModel.financeActionError.collectAsState()
     val now = remember { Instant.now() }
+    val financeSummary by viewModel.financeSummary.collectAsState()
+    LaunchedEffect(Unit) { viewModel.refreshFinanceSummary() }
     val releasable = earningsRecords.filter {
         (it.status == "pending_hold" || it.status == "pending") &&
             runCatching { Instant.parse(it.releasableAt) }.getOrNull()?.isBefore(now) == true
@@ -111,8 +121,83 @@ fun FinanceTab(
             }
         }
 
+        financeActionError?.let { message ->
+            Column(
+                Modifier.fillMaxWidth().clip(s16).background(Adm.rose500.copy(alpha = 0.12f)).border(1.dp, Adm.rose500.copy(alpha = 0.35f), s16).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(message, style = twText(12, FontWeight.SemiBold, 18), color = Adm.rose300)
+                Text("إغلاق", Modifier.twClickable { viewModel.clearFinanceActionError() }, style = twText(11, FontWeight.Bold, 15), color = Adm.rose300)
+            }
+        }
+
+        financeSummary?.let { summary ->
+            AdmCard {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("ملخص دفتر التسوية المالية", style = twText(13, FontWeight.Black, 18), color = Color.White)
+                    Text("تحديث", Modifier.twClickable { viewModel.refreshFinanceSummary() }, style = twText(11, FontWeight.Bold, 15), color = Adm.emerald400)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("إيداعات معتمدة", style = twText(10, FontWeight.Normal, 14), color = Tw.slate400)
+                        Text(Adm.usd(summary.totals["depositCreditsUsd"] ?: 0.0), style = twText(14, FontWeight.Black, 20), color = Adm.emerald400)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("حجوزات سحب قائمة", style = twText(10, FontWeight.Normal, 14), color = Tw.slate400)
+                        Text(Adm.usd(summary.totals["payoutReservationsUsd"] ?: 0.0), style = twText(14, FontWeight.Black, 20), color = Adm.amber400)
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusPill("دفتر الحركات: ${summary.ledgerEntries}", Tw.slate800, Tw.slate200)
+                    StatusPill("إيداعات معلّقة: ${summary.pendingDeposits}", Tw.slate800, Tw.slate200)
+                    StatusPill("سحوبات معلّقة: ${summary.pendingPayouts}", Tw.slate800, Tw.slate200)
+                }
+                if (summary.partialPaymentsAwaitingReview > 0) {
+                    Text(
+                        "⚠ توجد ${summary.partialPaymentsAwaitingReview} حالة دفع تحتاج إلى مطابقة يدوية. لا تُضف قيمة الحالة إلى المحفظة تلقائياً قبل مراجعتها.",
+                        style = twText(11, FontWeight.Bold, 17),
+                        color = Adm.rose300
+                    )
+                    summary.partialPayments.forEach { item ->
+                        val statusLabel = when (item.status) {
+                            "partially_paid" -> "دفعة ناقصة"
+                            "duplicate_payment_for_order" -> "دفعة إضافية لنفس الفاتورة — لا يوجد ائتمان ثانٍ"
+                            "awaiting_settlement" -> "بانتظار التسوية النهائية"
+                            else -> item.status
+                        }
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(Adm.rose500.copy(alpha = 0.08f))
+                                .border(1.dp, Adm.rose500.copy(alpha = 0.25f), RoundedCornerShape(12.dp)).padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("${item.payCurrency} · ${statusLabel} · ${item.providerRef}", style = twText(10, FontWeight.Bold, 15), color = Adm.rose300)
+                            Text("المطلوب: ${Adm.usd(item.expectedAmountUsd)} · القيمة المقومة التي أبلغ عنها المزود: ${Adm.usd(item.actuallyPaidAtFiatUsd)}", style = twText(10, FontWeight.Normal, 15), color = Tw.slate300)
+                            Text("UID: ${item.userId} · Order: ${item.orderId}", style = twText(9, FontWeight.Normal, 14), color = Tw.slate400)
+                            if (item.reason.isNotBlank()) Text(item.reason, style = twText(9, FontWeight.Normal, 14), color = Adm.rose300)
+                        }
+                    }
+                }
+                if (summary.recentLedger.isNotEmpty()) {
+                    Text("آخر حركات دفتر الخزينة", style = twText(11, FontWeight.Black, 15), color = Tw.slate300)
+                    summary.recentLedger.take(8).forEach { entry ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.kind, style = twText(9, FontWeight.Bold, 13), color = Tw.slate300)
+                                Text("${entry.method} · ${entry.userId.take(12)}", style = twText(8, FontWeight.Normal, 12), color = Tw.slate500)
+                            }
+                            Text(Adm.usd(entry.amount), style = twText(10, FontWeight.Bold, 14), color = if (entry.kind == "DEPOSIT_CREDIT" || entry.kind == "PAYOUT_RESERVATION_REFUND") Adm.emerald400 else Adm.amber400)
+                        }
+                    }
+                }
+            }
+        }
+
         when (subTab) {
-            "payouts" -> PayoutsSection(viewModel, payoutRequests, users)
+            "payouts" -> PayoutsSection(viewModel, payoutRequests, users) { requestId ->
+                    payoutRequestToPay = requestId
+                    payoutProviderRef = ""
+                }
             "deposits" -> DepositsSection(viewModel, depositRequests, users)
             "releasable" -> ReleasableSection(viewModel, releasable, users)
             "locked_sales" -> LockedSalesSection(viewModel, purchaseRequests, users)
@@ -120,6 +205,39 @@ fun FinanceTab(
             "audit_log" -> AuditLogSection(manualAdjustments, users)
         }
     }
+    if (payoutRequestToPay != null) {
+        AlertDialog(
+            onDismissRequest = { payoutRequestToPay = null; payoutProviderRef = "" },
+            title = { Text("توثيق تنفيذ السحب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("لا تسجل الطلب كمدفوع قبل تنفيذ التحويل فعلياً. أدخل TxID أو رقم الحوالة/مرجع المزود:")
+                    OutlinedTextField(
+                        value = payoutProviderRef,
+                        onValueChange = { payoutProviderRef = it.take(200) },
+                        singleLine = true,
+                        label = { Text("مرجع التحويل الفعلي") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = payoutProviderRef.trim().isNotEmpty(),
+                    onClick = {
+                        val id = payoutRequestToPay ?: return@TextButton
+                        viewModel.setPayoutRequestStatus(id, "paid", payoutProviderRef.trim())
+                        payoutRequestToPay = null
+                        payoutProviderRef = ""
+                    }
+                ) { Text("تأكيد الدفع") }
+            },
+            dismissButton = {
+                TextButton(onClick = { payoutRequestToPay = null; payoutProviderRef = "" }) { Text("إلغاء") }
+            }
+        )
+    }
+
+
 }
 
 @Composable
@@ -152,7 +270,7 @@ private fun UserName(u: User?, fallback: String) {
 }
 
 @Composable
-private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, users: List<User>) {
+private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, users: List<User>, onRequestPayment: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SectionTitle("طلبات سحب أرباح الكُتّاب (${requests.size} طلب إجمالي)")
         if (requests.isEmpty()) AdmEmpty("لا توجد طلبات سحب حالياً.")
@@ -173,10 +291,15 @@ private fun PayoutsSection(vm: AdminViewModel, requests: List<PayoutRequest>, us
                 if (req.createdAt.isNotBlank()) Text("تاريخ الطلب: ${req.createdAt.take(10)}", style = twText(11, FontWeight.Normal, 16), color = Tw.slate500)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     AmountBlock(req.amount, "مبلغ السحب", Adm.emerald400)
-                    if (req.status != "paid" && req.status != "rejected") {
+                    if (req.status == "pending") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AdmButton("تأكيد الدفع", { vm.setPayoutRequestStatus(req.id, "paid") }, Adm.emerald600)
+                            AdmButton("اعتماد السحب", { vm.setPayoutRequestStatus(req.id, "approved") }, Adm.emerald600)
                             AdmButton("رفض", { vm.setPayoutRequestStatus(req.id, "rejected") }, Tw.slate800, Tw.slate300)
+                        }
+                    } else if (req.status == "approved") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AdmButton("توثيق التحويل", { onRequestPayment(req.id) }, Adm.emerald600)
+                            AdmButton("رفض وإرجاع الرصيد", { vm.setPayoutRequestStatus(req.id, "rejected") }, Tw.slate800, Tw.slate300)
                         }
                     }
                 }
@@ -240,12 +363,13 @@ private fun ReleasableSection(vm: AdminViewModel, releasable: List<EarningRecord
 @Composable
 private fun LockedSalesSection(vm: AdminViewModel, requests: List<PurchaseRequest>, users: List<User>) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        SectionTitle("طلبات شراء ومبيعات المقالات الحصرية (${requests.size})")
-        if (requests.isEmpty()) AdmEmpty("لا توجد طلبات شراء مقالات حالياً.")
+        SectionTitle("طلبات شراء المقالات واشتراكات الذكاء الاصطناعي (${requests.size})")
+        if (requests.isEmpty()) AdmEmpty("لا توجد طلبات شراء أو اشتراكات معلّقة حالياً.")
         else requests.forEach { req ->
             val buyer = users.find { it.id == req.buyerId || it.id == req.userId }
             val writer = users.find { it.id == req.writerId }
-            val writerShare = req.amount * RevenueShares.LOCKED_ARTICLES.writer
+            val isSubscription = req.articleId.startsWith("subscription_")
+            val writerShare = if (isSubscription) 0.0 else req.amount * RevenueShares.LOCKED_ARTICLES.writer
             AdmCard {
                 when (req.status) {
                     "pending" -> StatusPill("بانتظار الاعتماد", Adm.amber500, Tw.slate950)
@@ -253,9 +377,16 @@ private fun LockedSalesSection(vm: AdminViewModel, requests: List<PurchaseReques
                     else -> StatusPill("مرفوض ✗", Adm.rose500, Color.White)
                 }
                 Text(req.articleTitle ?: req.articleId, style = twText(14, FontWeight.Bold, 20), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("المشتري: ${buyer?.fullName ?: req.buyerId} • الكاتب: ${writer?.fullName ?: req.writerId}", style = twText(12, FontWeight.Normal, 16), color = Tw.slate400)
+                Text(
+                    if (isSubscription) "المشتري: ${buyer?.fullName ?: req.buyerId} • اشتراك الذكاء الاصطناعي"
+                    else "المشتري: ${buyer?.fullName ?: req.buyerId} • الكاتب: ${writer?.fullName ?: req.writerId}",
+                    style = twText(12, FontWeight.Normal, 16), color = Tw.slate400
+                )
+                req.paymentReference?.takeIf { it.isNotBlank() }?.let { reference ->
+                    Text("مرجع الدفع: $reference", style = twText(12, FontWeight.Bold, 18), color = Tw.slate300)
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    AmountBlock(req.amount, "حصة الكاتب 85%: ${Adm.usd(writerShare)}", Adm.amber400)
+                    AmountBlock(req.amount, if (isSubscription) "اشتراك منصة — لا توجد حصة كاتب" else "حصة الكاتب 85%: ${Adm.usd(writerShare)}", Adm.amber400)
                     if (req.status == "pending") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AdmButton("اعتماد", { vm.reviewPurchaseRequest(req.id, "approved") }, Adm.emerald600)

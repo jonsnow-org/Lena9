@@ -91,6 +91,26 @@ export function getAdminAuth(): Auth {
 export const FieldValue = AdminFieldValue;
 
 /**
+ * Server-authoritative admin check shared by finance and moderation routes.
+ * Firebase Auth proves identity; the current Firestore user profile determines
+ * the admin role. The existing owner-email fallback is preserved for the
+ * primary Literium owner account, and can be configured without changing code.
+ */
+export async function verifyAdminRequest(
+  authHeader: string | undefined
+): Promise<{ uid: string; email: string | null }> {
+  const identity = await verifyRequestAuth(authHeader);
+  if (identity.isAnonymous) throw new Error('admin_auth_required');
+  const userSnap = await getAdminDb().collection('users').doc(identity.uid).get();
+  const userData = userSnap.exists ? userSnap.data() || {} : {};
+  const profileEmail = String(userData.email || identity.email || '').trim().toLowerCase();
+  const ownerEmail = String(process.env.LITERIUM_OWNER_EMAIL || '').trim().toLowerCase();
+  const isAdmin = userData.role === 'admin' || (!!ownerEmail && profileEmail === ownerEmail);
+  if (!isAdmin) throw new Error('admin_required');
+  return { uid: identity.uid, email: identity.email };
+}
+
+/**
  * يتحقق من رمز هوية Firebase (ID Token) المُرسَل من العميل في ترويسة
  * Authorization: Bearer <token>، ويعيد uid المستخدم الحقيقي — بدل الثقة
  * بأي userId يُرسله العميل ضمن جسم الطلب (يمكن تزويره بسهولة).

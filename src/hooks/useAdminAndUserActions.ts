@@ -1,8 +1,8 @@
 import React from 'react';
 import { User, Article, AdCampaign, FraudFlag } from '../types';
 import { REVENUE_SHARES, WRITER_MONETIZATION_ENABLED } from '../constants/revenueShares';
+import { reviewManualMoneyRequest, reviewSubscriptionPurchaseRequest } from '../services/paymentsApi';
 import { isEligibleForMonetization } from '../utils/creatorEligibility';
-import { applySubscriptionUpgrade } from '../utils/aiQuota';
 import { evaluateAdEventBatch, calculateEventCost } from '../utils/fraudFilters';
 import { SLOT_CONFIG, AdSlotId } from '../components/AdSlot';
 import { ExternalAdsConfig } from '../utils/externalAdsStore';
@@ -15,7 +15,6 @@ import {
   updateUserSocialLinks,
   updateUserProfileInFirestore,
   updateNotificationPrefs,
-  updateUserAiQuotaInFirestore,
   createNotificationInFirestore,
   setMoneyRequestStatus,
   setPromotionStatusInFirestore
@@ -374,39 +373,14 @@ export function useAdminAndUserActions(params: {
       typeof req.articleId === 'string' && req.articleId.startsWith('subscription_');
 
     try {
-      if (status === 'approved' && isSubscriptionRequest) {
-        const buyer: any = users.find((u) => u.id === (req.buyerId || req.userId));
-        const price = req.amount || 0;
-        const plan: 'monthly' | 'annual' = req.articleId.includes('_annual_') ? 'annual' : 'monthly';
-
-        if (!buyer) {
-          alert('تعذر إيجاد صاحب طلب الاشتراك.');
-          return;
-        }
-
-        const isWalletPay = (req.articleTitle || '').includes('محفظة');
-        if (isWalletPay) {
-          const bal = buyer.walletBalance ?? 0;
-          if (bal < price) {
-            alert('رصيد المشترك لا يكفي حالياً. تحقق قبل الاعتماد.');
-            return;
-          }
-          await adminAdjustUserBalance(buyer.id, {
-            walletBalance: Number((bal - price).toFixed(2))
-          });
-        }
-
-        const updatedQuota = applySubscriptionUpgrade(buyer.aiQuota, plan);
-        setUsers((prev) =>
-          prev.map((u) => (u.id === buyer.id ? { ...u, aiQuota: updatedQuota } : u))
-        );
-        await updateUserAiQuotaInFirestore(buyer.id, updatedQuota);
-
-        createNotificationInFirestore({
-          userId: buyer.id,
-          type: 'system',
-          title: '👑 تم تفعيل اشتراك الذكاء الاصطناعي',
-          message: `تمت مراجعة إثبات دفعك واعتماد اشتراكك (${plan === 'monthly' ? 'الباقة الشهرية' : 'الباقة السنوية'}) فعلياً. يمكنك الآن استخدام كل أدوات الذكاء الاصطناعي.`
+      if (isSubscriptionRequest) {
+        const adminNote = status === 'rejected'
+          ? String(window.prompt('سبب رفض طلب الاشتراك (اختياري):') || '').trim().slice(0, 500)
+          : '';
+        await reviewSubscriptionPurchaseRequest({
+          requestId,
+          status,
+          adminNote: adminNote || undefined
         });
       } else if (status === 'approved' && !isSubscriptionRequest) {
         const buyer: any = users.find((u) => u.id === (req.buyerId || req.userId));
@@ -460,71 +434,41 @@ export function useAdminAndUserActions(params: {
   ) => {
     const requestsList = collectionName === 'depositRequests' ? depositRequests : payoutRequests;
     const currentReq = requestsList.find((r) => r.id === requestId);
-    // ⚠️ حماية من الاعتماد المزدوج: نقرتان سريعتان على نفس الطلب.
-    if (!currentReq || currentReq.status !== 'pending' || processingRequestIdsRef.current.has(requestId)) {
+    const canTransition = !!currentReq && (
+      currentReq.status === 'pending' ||
+      (collectionName === 'payoutRequests' && currentReq.status === 'approved' && status !== 'approved')
+    );
+    if (!canTransition || (collectionName === 'depositRequests' && status === 'paid') || processingRequestIdsRef.current.has(requestId)) {
       return;
     }
+
+    let providerRef = '';
+    let adminNote = '';
+    if (collectionName === 'payoutRequests' && status === 'paid') {
+      providerRef = String(window.prompt('أدخل مرجع التحويل الفعلي (TxID أو رقم الحوالة) لتوثيق السحب:') || '').trim();
+      if (!providerRef) {
+        alert('لم يُسجّل السحب كمدفوع. يجب إدخال مرجع التحويل الفعلي أولاً.');
+        return;
+      }
+    }
+    if (status === 'rejected') {
+      adminNote = String(window.prompt('سبب الرفض (اختياري):') || '').trim().slice(0, 500);
+    }
+
     processingRequestIdsRef.current.add(requestId);
     try {
-      await setMoneyRequestStatus(collectionName, requestId, status);
-
-      // تحديث الرصيد الفعلي تلقائياً عند الاعتماد النهائي — كان هذا خطوة
-      // يدوية منفصلة يجب أن يتذكرها الأدمن بنفسه من تبويب آخر (عرضة
-      // للنسيان أو الخطأ البشري)، أصبح الآن تلقائياً ومضموناً.
-      const shouldApplyBalance =
-        (collectionName === 'depositRequests' && status === 'approved') ||
-        (collectionName === 'payoutRequests' && status === 'paid');
-
-      if (shouldApplyBalance) {
-        const req = currentReq;
-        const targetUser = users.find((u) => u.id === req.userId);
-        if (!targetUser) {
-          console.error('تعذر إيجاد صاحب الطلب المالي لتحديث الرصيد:', req.userId);
-          return;
-        }
-
-        if (collectionName === 'depositRequests') {
-          const newWallet = ((targetUser as any).walletBalance || 0) + (req.amount || 0);
-          setUsers((prev) =>
-            prev.map((u) => (u.id === req.userId ? ({ ...u, walletBalance: newWallet } as any) : u))
-          );
-          await adminAdjustUserBalance(req.userId, { walletBalance: newWallet });
-        } else {
-          const newAvailable = Math.max(0, ((targetUser as any).availableBalance || 0) - (req.amount || 0));
-          setUsers((prev) =>
-            prev.map((u) => (u.id === req.userId ? ({ ...u, availableBalance: newAvailable } as any) : u))
-          );
-          await adminAdjustUserBalance(req.userId, { availableBalance: newAvailable });
-        }
-      }
-
-      // إشعار صاحب الطلب بنتيجة المراجعة — يشمل الاعتماد والرفض معاً، حتى
-      // لا يبقى المستخدم بلا أي علم بمصير طلبه المالي إلا بالدخول يدوياً
-      // للتحقق من رصيده كل مرة.
-      const isDeposit = collectionName === 'depositRequests';
-      const notifTitleMap: Record<string, string> = {
-        approved: isDeposit ? '💰 تم إيداع رصيدك' : '✅ تم اعتماد طلب السحب',
-        paid: '✅ تم تنفيذ عملية السحب',
-        rejected: isDeposit ? '❌ تم رفض طلب الإيداع' : '❌ تم رفض طلب السحب'
-      };
-      const notifMessageMap: Record<string, string> = {
-        approved: isDeposit
-          ? `تم إضافة ${currentReq.amount}$ إلى محفظتك بعد تأكيد إدارة المنصة لوصول المبلغ.`
-          : `تمت الموافقة على طلب سحب ${currentReq.amount}$، وسيُحوَّل المبلغ خلال 24-48 ساعة.`,
-        paid: `تم تحويل ${currentReq.amount}$ إلى حسابك بنجاح.`,
-        rejected: isDeposit
-          ? `تعذر اعتماد طلب إيداع ${currentReq.amount}$. تواصل مع الدعم لمعرفة السبب.`
-          : `تعذر اعتماد طلب سحب ${currentReq.amount}$. تواصل مع الدعم لمعرفة السبب.`
-      };
-      createNotificationInFirestore({
-        userId: currentReq.userId,
-        type: isDeposit ? 'system' : 'withdrawal',
-        title: notifTitleMap[status],
-        message: notifMessageMap[status]
+      // The server performs the status transition, balance reservation/refund,
+      // wallet credit, audit event and notification in one Firestore transaction.
+      await reviewManualMoneyRequest({
+        collectionName,
+        requestId,
+        status,
+        providerRef: providerRef || undefined,
+        adminNote: adminNote || undefined
       });
-    } catch (err) {
+    } catch (err: any) {
       console.error('تعذر تحديث حالة الطلب المالي:', err);
-      alert('تعذر تحديث حالة الطلب. تأكد من صلاحيات الأدمن ثم حاول مجدداً.');
+      alert(err?.message || 'تعذر تحديث الطلب. لم يُجرَ أي تعديل مالي غير ذري.');
     } finally {
       processingRequestIdsRef.current.delete(requestId);
     }

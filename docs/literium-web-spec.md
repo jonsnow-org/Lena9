@@ -257,7 +257,7 @@ A lighter-weight promotion flow specifically for boosting an already-published a
 
 ### 4.13 Subscription Modal (`SubscriptionModal`, 865 lines)
 
-AI-feature subscription upsell/management: shows current quota usage (chat messages used/limit, images used/limit), free-tier limits (10 chat messages/day, 3 lifetime images), and two paid tiers — **Monthly ($9.99, 200 uses)** and **Annual ($79.99, unlimited)** — with plan comparison and upgrade CTA (payment handled via whatever payment rail is configured, falling back to manual request if none is).
+AI-feature subscription upsell/management: shows current quota usage (chat messages used/limit, images used/limit), free-tier limits (10 chat messages/day, 3 lifetime images), and two paid tiers — **Monthly ($9.99, 200 uses)** and **Annual ($79.99, unlimited)** — with plan comparison and upgrade CTA. Subscription checkout currently supports the in-app wallet or manual USDT transfer on TRC20/BEP20. It does **not** process card/Stripe/PayPal payments; no card number, expiry, or CVC is collected. External transfers require a transaction reference saved in the pending `purchaseRequests` record and displayed to the admin for manual verification. The success receipt appears only after Firestore confirms the request write; it confirms receipt of a pending request, not activation. The admin review activates the paid quota after checking the transfer.
 
 ### 4.14 AI Assistant Modal (`AiAssistantModal`)
 

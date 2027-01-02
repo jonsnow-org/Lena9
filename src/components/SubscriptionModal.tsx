@@ -5,7 +5,6 @@ import {
   Check,
   Zap,
   ShieldCheck,
-  CreditCard,
   Wallet as WalletIcon,
   Copy,
   CheckCircle2,
@@ -39,8 +38,9 @@ interface SubscriptionModalProps {
   currentUser: User | null;
   onUpgradeSuccess: (
     planId: 'monthly' | 'annual',
-    paymentMethod: PaymentMethod
-  ) => { ok: boolean; error?: string };
+    paymentMethod: PaymentMethod,
+    paymentReference?: string
+  ) => Promise<{ ok: boolean; error?: string; requestId?: string }>;
   onOpenAuth?: () => void;
   onOpenAiAssistant?: () => void;
   initialSelectedPlan?: 'monthly' | 'annual';
@@ -57,9 +57,7 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
 }) => {
   const [selectedPlanId, setSelectedPlanId] = useState<'monthly' | 'annual'>(initialSelectedPlan);
   const [viewMode, setViewMode] = useState<'plans' | 'comparison'>('plans');
-  const [paymentMethod, setPaymentMethod] = useState<'wallet' | 'usdt_trc20' | 'usdt_bep20' | 'card' | 'paypal'>('wallet');
-  const [copiedAddress, setCopiedAddress] = useState(false);
-  const [txHash, setTxHash] = useState('');
+  const paymentMethod: 'wallet' = 'wallet';
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [step, setStep] = useState<'plans' | 'checkout' | 'success'>('plans');
@@ -68,12 +66,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     expiryDate: string;
     newLimit: string;
   } | null>(null);
-
-  // Card details state
-  const [cardNumber, setCardNumber] = useState('');
-  const [cardHolder, setCardHolder] = useState(currentUser?.fullName || '');
-  const [cardExpiry, setCardExpiry] = useState('');
-  const [cardCvc, setCardCvc] = useState('');
 
   // النافذة تبقى مركّبة دون إعادة تحميل بين مرات الفتح (return null فقط
   // أدناه)، فبدون هذا، فتحها مجدداً بعد نجاح طلب سابق كان سيُظهر شاشة
@@ -96,16 +88,6 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
   const hasEnoughWalletBalance = walletBalance >= currentPlan.price;
   const quotaStats = currentUser ? getRemainingAiUses(currentUser.aiQuota) : null;
 
-  const usdtAddressTRC20 = 'TX9qL89KzRtW4mP1vBnQe8Y7xUs31LiteriumTRC';
-  const usdtAddressBEP20 = '0x71C5980a3E5F92716492E88AcBc9177A6e4C9833';
-  const activeCryptoAddress = paymentMethod === 'usdt_bep20' ? usdtAddressBEP20 : usdtAddressTRC20;
-
-  const handleCopyAddress = () => {
-    navigator.clipboard.writeText(activeCryptoAddress);
-    setCopiedAddress(true);
-    setTimeout(() => setCopiedAddress(false), 2500);
-  };
-
   const handleProceedToCheckout = () => {
     if (!currentUser) {
       onClose();
@@ -115,36 +97,35 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
     setStep('checkout');
   };
 
-  const handleConfirmPayment = (e: React.FormEvent) => {
+  const handleConfirmPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     setPaymentError('');
     setIsProcessing(true);
+    try {
+      // Subscription is purchased from the already-funded Literium wallet.
+      // Users fund that wallet first through the configured, verified deposit rails.
+      const result = await onUpgradeSuccess(
+        selectedPlanId,
+        'محفظة ليتيريوم' as PaymentMethod
+      );
 
-    let methodLabel = 'محفظة ليتيريوم';
-    if (paymentMethod === 'usdt_trc20') methodLabel = 'USDT (TRC20)';
-    else if (paymentMethod === 'usdt_bep20') methodLabel = 'USDT (BEP20)';
-    else if (paymentMethod === 'card') methodLabel = 'Stripe / بطاقة ائتمانية';
-    else if (paymentMethod === 'paypal') methodLabel = 'PayPal';
+      if (!result?.ok) {
+        setPaymentError(result?.error || 'تعذر إرسال طلب الاشتراك. يرجى المحاولة مرة أخرى.');
+        return;
+      }
 
-    // لا يوجد أي اتصال حقيقي ببوابة دفع (Stripe/PayPal) في هذه المنصة —
-    // الدفع بوساطة الأدمن حصراً. لا تفعيل فوري ولا محاكاة نجاح وهمية هنا؛
-    // الطلب يُرسَل فوراً وتتولى App.tsx إنشاء طلب معلّق للمراجعة اليدوية،
-    // والشاشة التالية تعرض "تم الاستلام — قيد المراجعة" بصدق، لا "مفعّل الآن".
-    const result = onUpgradeSuccess(selectedPlanId, methodLabel as PaymentMethod);
-
-    if (!result?.ok) {
+      setSuccessDetails({
+        referenceId: result.requestId || '—',
+        expiryDate: '',
+        newLimit: currentPlan.aiLimitLabel
+      });
+      setStep('success');
+    } catch (err) {
+      console.error('تعذر إنشاء طلب الاشتراك:', err);
+      setPaymentError('تعذر حفظ طلب الاشتراك. لم يتم تأكيد الإرسال؛ حاول مرة أخرى.');
+    } finally {
       setIsProcessing(false);
-      setPaymentError(result?.error || 'تعذر إرسال طلب الاشتراك. يرجى المحاولة مرة أخرى.');
-      return;
     }
-
-    setSuccessDetails({
-      referenceId: `SUB-${Date.now().toString().slice(-6)}`,
-      expiryDate: '',
-      newLimit: currentPlan.aiLimitLabel
-    });
-    setIsProcessing(false);
-    setStep('success');
   };
 
   return (
@@ -479,259 +460,29 @@ export const SubscriptionModal: React.FC<SubscriptionModalProps> = ({
                 </div>
               </div>
 
-              {/* Payment Methods Selector */}
-              <div>
-                <label className="block text-xs font-black text-slate-800 dark:text-slate-200 mb-2">
-                  اختر طريقة الدفع المعتمدة:
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {/* Internal Wallet */}
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('wallet')}
-                    className={`p-3 rounded-2xl border text-start transition-all ${
-                      paymentMethod === 'wallet'
-                        ? 'border-teal-600 bg-teal-50/80 dark:bg-teal-950/50 ring-2 ring-teal-500/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <WalletIcon className="w-4 h-4 text-emerald-600" />
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-black">
-                        رصيدك
-                      </span>
-                    </div>
-                    <span className="block text-xs font-bold text-slate-900 dark:text-white truncate">
-                      محفظة التطبيق
-                    </span>
-                    <span className="text-[11px] text-emerald-600 font-black">
-                      {walletBalance.toFixed(2)}$
-                    </span>
-                  </button>
-
-                  {/* USDT TRC20 */}
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('usdt_trc20')}
-                    className={`p-3 rounded-2xl border text-start transition-all ${
-                      paymentMethod === 'usdt_trc20'
-                        ? 'border-teal-600 bg-teal-50/80 dark:bg-teal-950/50 ring-2 ring-teal-500/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-black text-emerald-500">₮</span>
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
-                        TRC20
-                      </span>
-                    </div>
-                    <span className="block text-xs font-bold text-slate-900 dark:text-white">
-                      USDT (TRON)
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      دفع فوري
-                    </span>
-                  </button>
-
-                  {/* Stripe / Credit Card */}
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('card')}
-                    className={`p-3 rounded-2xl border text-start transition-all ${
-                      paymentMethod === 'card'
-                        ? 'border-teal-600 bg-teal-50/80 dark:bg-teal-950/50 ring-2 ring-teal-500/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <CreditCard className="w-4 h-4 text-teal-600" />
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-teal-100 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-bold">
-                        Stripe
-                      </span>
-                    </div>
-                    <span className="block text-xs font-bold text-slate-900 dark:text-white">
-                      بطاقة مصرفية
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      Visa / MasterCard
-                    </span>
-                  </button>
-
-                  {/* PayPal */}
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('paypal')}
-                    className={`p-3 rounded-2xl border text-start transition-all ${
-                      paymentMethod === 'paypal'
-                        ? 'border-teal-600 bg-teal-50/80 dark:bg-teal-950/50 ring-2 ring-teal-500/20'
-                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-black text-cyan-600">PP</span>
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-100 dark:bg-cyan-950 text-cyan-700 dark:text-cyan-300 font-bold">
-                        PayPal
-                      </span>
-                    </div>
-                    <span className="block text-xs font-bold text-slate-900 dark:text-white">
-                      بوابة PayPal
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      حماية المشتري
-                    </span>
-                  </button>
+              {/* Subscription charges only the verified Literium wallet.
+                  All external channels live in Wallet top-up and credit the wallet only after verification. */}
+              <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500">الرصيد المتاح في محفظتك:</span>
+                  <span className="font-extrabold text-slate-900 dark:text-white">{walletBalance.toFixed(2)}$</span>
                 </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-500">قيمة الاشتراك المطلوب:</span>
+                  <span className="font-black text-teal-600">-{currentPlan.price}$</span>
+                </div>
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-black">
+                  <span>الرصيد المتبقي بعد الخصم:</span>
+                  <span className={hasEnoughWalletBalance ? 'text-emerald-600' : 'text-rose-500'}>
+                    {(walletBalance - currentPlan.price).toFixed(2)}$
+                  </span>
+                </div>
+                {!hasEnoughWalletBalance && (
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                    رصيد محفظتك غير كافٍ. اشحنها أولاً من محفظة ليتيريوم؛ ستظهر هناك فقط طرق الدفع المهيأة والمتحقق منها.
+                  </div>
+                )}
               </div>
-
-              {/* Dynamic Payment Details Area */}
-              {paymentMethod === 'wallet' && (
-                <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-500">الرصيد المتاح في محفظتك:</span>
-                    <span className="font-extrabold text-slate-900 dark:text-white">
-                      {walletBalance.toFixed(2)}$
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-500">قيمة الاشتراك المطلوب:</span>
-                    <span className="font-black text-teal-600">
-                      -{currentPlan.price}$
-                    </span>
-                  </div>
-                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-black">
-                    <span>الرصيد المتبقي بعد الخصم:</span>
-                    <span className={hasEnoughWalletBalance ? 'text-emerald-600' : 'text-rose-500'}>
-                      {(walletBalance - currentPlan.price).toFixed(2)}$
-                    </span>
-                  </div>
-
-                  {!hasEnoughWalletBalance && (
-                    <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-                      <span>
-                        رصيد محفظتك غير كافٍ. يرجى اختيار الدفع بـ USDT أو البطاقة المصرفية لإتمام الاشتراك.
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {paymentMethod === 'usdt_trc20' && (
-                <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black text-slate-800 dark:text-slate-200">
-                      أرسل مبلغ <strong className="text-teal-600">{currentPlan.price} USDT</strong> إلى العنوان:
-                    </span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-black">
-                      شبكة TRON (TRC20)
-                    </span>
-                  </div>
-
-                  {/* Copyable Address Box */}
-                  <div className="flex items-center gap-2 p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xs">
-                    <code className="flex-1 text-xs font-mono text-teal-700 dark:text-teal-300 truncate select-all">
-                      {activeCryptoAddress}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={handleCopyAddress}
-                      className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 active:scale-95 transition-all"
-                    >
-                      {copiedAddress ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedAddress ? 'تم النسخ!' : 'نسخ'}</span>
-                    </button>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      معرف المعاملة (TxID / Hash) بعد التحويل لتأكيد الاشتراك الفوري:
-                    </label>
-                    <input
-                      type="text"
-                      value={txHash}
-                      onChange={(e) => setTxHash(e.target.value)}
-                      placeholder="مثال: 9a8f4c2e... أو رقم الحوالة من محفظتك"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono outline-hidden focus:border-teal-500"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {paymentMethod === 'card' && (
-                <div className="p-4 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3.5">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      اسم حامل البطاقة:
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={cardHolder}
-                      onChange={(e) => setCardHolder(e.target.value)}
-                      placeholder="الاسم كما هو مدون على البطاقة"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-hidden focus:border-teal-500 font-bold"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      رقم البطاقة (Stripe Sandbox Secure):
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={cardNumber}
-                      onChange={(e) => setCardNumber(e.target.value)}
-                      placeholder="4242 •••• •••• 4242"
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono outline-hidden focus:border-teal-500"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                        تاريخ الانتهاء:
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={cardExpiry}
-                        onChange={(e) => setCardExpiry(e.target.value)}
-                        placeholder="MM / YY"
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-hidden focus:border-teal-500"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                        رمز الأمان (CVC):
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={cardCvc}
-                        onChange={(e) => setCardCvc(e.target.value)}
-                        placeholder="123"
-                        maxLength={4}
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs outline-hidden focus:border-teal-500 font-mono"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {paymentMethod === 'paypal' && (
-                <div className="p-5 rounded-3xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-center space-y-2">
-                  <div className="w-12 h-12 rounded-2xl bg-cyan-50 dark:bg-cyan-950 text-cyan-600 flex items-center justify-center mx-auto font-black text-xl">
-                    PP
-                  </div>
-                  <h5 className="font-black text-sm text-slate-900 dark:text-white">
-                    الدفع الآمن عبر PayPal
-                  </h5>
-                  <p className="text-xs text-slate-500">
-                    سيتم إرسال طلب اشتراكك بقيمة <strong>{currentPlan.price}$</strong> لمراجعة إدارة المنصة وتفعيله يدوياً خلال 24 إلى 48 ساعة.
-                  </p>
-                </div>
-              )}
 
               {paymentError && (
                 <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-900 dark:text-red-200 flex items-start gap-2">
