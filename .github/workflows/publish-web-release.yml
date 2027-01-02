@@ -1,0 +1,77 @@
+name: Publish web release
+
+# يبني موقع وخادم Literium من main ويضعه على فرع web-release. نسخة AI Studio (scripts/boot.mjs)
+# تجلب هذا الفرع عند تشغيلها، فيكفي الدمج في main لتحديثها. Render يتحدّث من main مباشرة.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'onecore-ai/**'
+      - 'adam/**'
+      - 'docs/**'
+      - 'android-native/**'
+  # ملف APK يضيفه سير بناء أندرويد بـ[skip ci]، فنعيد النشر بعد انتهائه ليصل التنزيل الجديد.
+  workflow_run:
+    workflows: ['Build Kotlin Native Android APK']
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-web-release
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:finance
+
+      - name: Build
+        env:
+          VITE_TELEGRAM_BOT_USERNAME: ${{ secrets.VITE_TELEGRAM_BOT_USERNAME }}
+          # معرّف عام يظهر في كل متصفح؛ القيمة الاحتياطية هي المستخدمة في الموقع المنشور حالياً.
+          VITE_GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.VITE_GOOGLE_OAUTH_CLIENT_ID || '417982388041-fqnpu80gars8811pl6103mk5q47u138o.apps.googleusercontent.com' }}
+        run: npm run build
+
+      - name: Assemble the release
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          cp -r dist package.json package-lock.json "$RUNNER_TEMP/release/"
+          echo "{\"commit\":\"$(git rev-parse HEAD)\",\"builtAt\":\"$(date -u +%FT%TZ)\"}" > "$RUNNER_TEMP/release/release.json"
+
+      - name: Start the release and check it answers
+        run: |
+          cp -r "$RUNNER_TEMP/release" "$RUNNER_TEMP/smoke"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/smoke/node_modules"
+          cd "$RUNNER_TEMP/smoke"
+          PORT=3999 NODE_ENV=production node dist/server.cjs &
+          pid=$!
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused http://localhost:3999/api/health
+          curl -sf http://localhost:3999/ | grep -q 'assets/index-'
+          kill $pid
+
+      - name: Push to web-release
+        run: |
+          cd "$RUNNER_TEMP/release"
+          git init -q -b web-release
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A -f
+          git commit -qm "release $(grep -o '[a-f0-9]\{40\}' release.json)"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" web-release
