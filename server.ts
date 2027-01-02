@@ -659,9 +659,12 @@ async function startServer() {
   // Which source commit this host runs, to spot a host that was not republished.
   // Render sets RENDER_GIT_COMMIT; the AI Studio upload carries release.json.
   let releaseCommit: string = process.env.RENDER_GIT_COMMIT || 'unknown';
-  if (releaseCommit === 'unknown') {
-    try { releaseCommit = String(JSON.parse(fs.readFileSync('release.json', 'utf8')).commit || 'unknown'); } catch { /* not a packaged release */ }
-  }
+  let releaseBuiltAt: string | undefined;
+  try {
+    const release = JSON.parse(fs.readFileSync('release.json', 'utf8'));
+    releaseBuiltAt = release.builtAt;
+    if (releaseCommit === 'unknown') releaseCommit = String(release.commit || 'unknown');
+  } catch { /* not a packaged release */ }
 
   app.get('/api/health', (req, res) => {
     res.json({
@@ -669,6 +672,7 @@ async function startServer() {
       app: 'LITERIUM',
       version: '1.1.0',
       commit: releaseCommit,
+      builtAt: releaseBuiltAt,
       timestamp: new Date().toISOString()
     });
   });

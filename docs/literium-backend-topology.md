@@ -11,6 +11,16 @@
 
 The older version of this document incorrectly described AI Studio as static-only and Render as primary. That is corrected. AI Studio Build is a full-stack environment: frontend plus Node.js server runtime; its Publish flow provides a Cloud Run-backed deployment. The repository's `.env.example` also documents AI Studio injecting `GEMINI_API_KEY` and `APP_URL` into the server runtime. The archived Flutter client used `literium.ai.studio` for API calls.
 
+## How an update reaches both hosts
+
+Merge into `main`. Nothing else is needed.
+
+- **Render** redeploys from `main` by itself.
+- **AI Studio** cannot pull from GitHub. `publish-web-release.yml` builds `main` onto the `web-release` branch, and the published copy's `npm start` (`scripts/boot.mjs`) fetches it at start and checks for a newer one every 10 minutes.
+- **Check:** `/api/health` on either host reports the running `commit`.
+- **Do not** push from AI Studio to `main`: its file copy is older than the repository.
+- Republish in AI Studio only if `scripts/boot.mjs` itself changes or secrets are changed.
+
 ## Keep web and Kotlin separate
 
 | Layer | Current implementation | Purpose |
