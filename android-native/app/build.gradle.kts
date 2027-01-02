@@ -7,6 +7,12 @@ plugins {
     id("com.google.firebase.crashlytics")
 }
 
+// التحديث الذاتي مفعّل في APK المباشر. حزمة Google Play تُبنى بـ -PselfUpdate=false
+// لأن المتجر يمنع التطبيق من تحديث نفسه. -PupdateTest=true لاختبار المحاكي فقط.
+val updateTest = project.findProperty("updateTest") == "true"
+val selfUpdate = project.findProperty("selfUpdate") != "false"
+val buildNumber = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+
 android {
     namespace = "studio.ai.literium.literium_app"
     // ⚠️ نفس مساحة الاسم/applicationId المستخدمة في flutter_app سابقاً عمداً:
@@ -25,8 +31,15 @@ android {
         // فوق نسخة مثبَّتة إن لم يكن رقم إصدارها أعلى صراحة، بصرف النظر عن
         // توقيعها) — نفس الدرس المستفاد من مشكلة حقيقية واجهناها في
         // flutter_app سابقاً. القيمة 1 هنا احتياطية فقط لبناء محلي مباشر.
-        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = "1.0"
+        versionCode = buildNumber
+        versionName = "1.0.$buildNumber"
+        buildConfigField("boolean", "SELF_UPDATE", selfUpdate.toString())
+        buildConfigField(
+            "String", "UPDATE_MANIFEST_URL",
+            "\"" + (if (updateTest) "http://10.0.2.2:8000/latest.json"
+            else "https://github.com/jonsnow-org/Lena9/releases/latest/download/latest.json") + "\""
+        )
+        buildConfigField("int", "UPDATE_IDLE_SECONDS", if (updateTest) "5" else "180")
         vectorDrawables.useSupportLibrary = true
         // الافتراضي (المعتمد منذ 2026-11-16): شاشات Compose الأصلية (ui/screens).
         // -PnativeUi=false فقط لبناء نسخة WebView القديمة للمقارنة.
@@ -34,6 +47,12 @@ android {
             "boolean", "NATIVE_UI",
             ((project.findProperty("nativeUi") as String?) != "false").toString()
         )
+    }
+
+    if (selfUpdate) {
+        sourceSets.getByName("release") {
+            manifest.srcFile(if (updateTest) "src/updatetest/AndroidManifest.xml" else "src/selfupdate/AndroidManifest.xml")
+        }
     }
 
     signingConfigs {
@@ -135,6 +154,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
 
     implementation("androidx.core:core-ktx:1.15.0")
+    // فحص التحديث وتثبيته في الخلفية (update/UpdateController.kt).
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     // ---- تفضيلات محلية على الجهاز (المظهر الداكن/الفاتح، اللغة، الحسابات المحفوظة) —
     // خاصة بكل مستخدم على جهازه، بلا أي مزامنة حية عبر Firestore، خلافاً لقالب الألوان

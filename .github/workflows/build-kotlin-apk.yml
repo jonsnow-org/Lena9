@@ -115,8 +115,11 @@ jobs:
         run: |
           set -o pipefail
           # يُحذف ضجيج stack-trace الخاص بـGradle (أسطر "at ...") ليبقى سجل الفشل مقروءاً (أخطاء Kotlin "e: ...")
-          gradle :app:assembleRelease :app:bundleRelease -PversionCode=${{ github.run_number }} -PnativeUi=${{ (github.event_name == 'workflow_dispatch' && inputs.native_ui == false) && 'false' || 'true' }} --stacktrace 2>&1 | grep -v -E '^[0-9TZ:.-]*\s+at |^\s+at |^\s*\.\.\. [0-9]+ more'
-
+          NATIVE=${{ (github.event_name == 'workflow_dispatch' && inputs.native_ui == false) && 'false' || 'true' }}
+          filter() { grep -v -E '^[0-9TZ:.-]*\s+at |^\s+at |^\s*\.\.\. [0-9]+ more'; }
+          gradle :app:assembleRelease -PversionCode=${{ github.run_number }} -PnativeUi=$NATIVE --stacktrace 2>&1 | filter
+          # حزمة Google Play بلا تحديث ذاتي (المتجر يمنعه ويتولى التحديث بنفسه).
+          gradle :app:bundleRelease -PversionCode=${{ github.run_number }} -PnativeUi=$NATIVE -PselfUpdate=false --stacktrace 2>&1 | filter
 
       - name: Verify built APK's actual versionCode
         run: |
@@ -184,7 +187,12 @@ jobs:
       # رابط ثابت لكل نسخة، وتطبيق Obtainium يتابعها ويحدّث التطبيق تلقائياً.
       - name: Prepare release asset
         if: github.ref_name == 'main' && !(github.event_name == 'workflow_dispatch' && inputs.native_ui == false)
-        run: cp android-native/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Literium.apk"
+        run: |
+          cp android-native/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Literium.apk"
+          # التطبيقات المثبَّتة تقرأ هذا الملف من آخر إصدار لتحدّث نفسها (update/AppUpdater.kt).
+          printf '{"versionCode":%s,"url":"https://github.com/%s/releases/download/v1.0.%s/Literium.apk","sha256":"%s"}\n' \
+            "${{ github.run_number }}" "${{ github.repository }}" "${{ github.run_number }}" \
+            "$(sha256sum "$RUNNER_TEMP/Literium.apk" | cut -d' ' -f1)" > "$RUNNER_TEMP/latest.json"
 
       - name: Publish GitHub Release
         if: github.ref_name == 'main' && !(github.event_name == 'workflow_dispatch' && inputs.native_ui == false)
@@ -193,9 +201,11 @@ jobs:
           tag_name: v1.0.${{ github.run_number }}
           name: Literium 1.0.${{ github.run_number }}
           make_latest: true
-          files: ${{ runner.temp }}/Literium.apk
+          files: |
+            ${{ runner.temp }}/Literium.apk
+            ${{ runner.temp }}/latest.json
           body: |
             تطبيق ليتيريوم — منصة الأدب والفكر العربي.
 
             التثبيت: حمّل ملف Literium.apk أدناه وافتحه على جهاز أندرويد.
-            التحديث التلقائي: أضف رابط هذه الصفحة في تطبيق Obtainium.
+            التحديث: التطبيق يحدّث نفسه تلقائياً بعد تثبيت هذه النسخة.

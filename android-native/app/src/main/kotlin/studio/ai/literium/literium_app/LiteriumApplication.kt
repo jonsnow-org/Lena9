@@ -31,6 +31,7 @@ class LiteriumApplication : Application() {
         instance = this
         Firebase.initialize(this)
         createNotificationChannel()
+        studio.ai.literium.literium_app.update.UpdateController.start(this)
 
         // ⚠️ Start.io عمداً غير مُهيَّأ هنا — كان يُهيَّأ سابقاً عند كل إقلاع بلا شرط، وهذا بالضبط
         // ما جعل شاشة موافقة الخصوصية الخاصة بـStart.io نفسها تظهر تلقائياً لكل مستخدم عند فتح
