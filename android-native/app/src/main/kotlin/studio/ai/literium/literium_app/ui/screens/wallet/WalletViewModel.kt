@@ -22,7 +22,6 @@ import studio.ai.literium.literium_app.data.remote.NetworkModule
 import studio.ai.literium.literium_app.data.repository.AuthRepository
 import studio.ai.literium.literium_app.data.repository.WalletRepository
 import studio.ai.literium.literium_app.util.PayoutRules
-import java.util.UUID
 
 enum class WalletTab { OVERVIEW, DEPOSIT, WITHDRAW, HISTORY }
 
