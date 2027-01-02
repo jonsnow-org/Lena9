@@ -162,22 +162,27 @@ jobs:
           else
             TARGET=public/downloads/Literium.apk
           fi
-          cp android-native/app/build/outputs/apk/release/app-release.apk "$TARGET"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "$TARGET"
-          if git diff --cached --quiet; then
-            echo "No change in the built APK — skipping commit."
-            exit 0
-          fi
-          git commit -m "Sync in-app download with latest Kotlin native APK build [skip ci]"
+          # ملف ثنائي لا يُدمج عند التعارض: نبني الالتزام من جديد فوق رأس الفرع في كل محاولة.
+          BUILT=$(git rev-parse HEAD)
           for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:${{ github.ref_name }}; then
+            git fetch origin ${{ github.ref_name }}
+            # إن تغيّر كود أندرويد بعد هذا البناء فهناك بناء أحدث سينشر ملفه؛ لا نكتب فوقه بنسخة أقدم.
+            if ! git diff --quiet "$BUILT" FETCH_HEAD -- android-native; then
+              echo "A newer Android build is coming — not syncing this one."
               exit 0
             fi
-            echo "Push rejected (attempt $attempt) — rebasing onto latest origin/${{ github.ref_name }} and retrying..."
-            git fetch origin ${{ github.ref_name }}
-            git rebase origin/${{ github.ref_name }}
+            git reset -q --hard FETCH_HEAD
+            cp android-native/app/build/outputs/apk/release/app-release.apk "$TARGET"
+            git add "$TARGET"
+            if git diff --cached --quiet; then
+              echo "No change in the built APK — skipping commit."
+              exit 0
+            fi
+            git commit -q -m "Sync in-app download with latest Kotlin native APK build [skip ci]"
+            git push origin HEAD:${{ github.ref_name }} && exit 0
+            echo "Push rejected (attempt $attempt) — retrying..."
             sleep 3
           done
           echo "::error::Failed to push the synced APK after 5 attempts."
